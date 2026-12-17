@@ -67,6 +67,7 @@ type inspection struct {
 	entryFile       string
 	prismaDir       bool
 	djangoDir       bool
+	django          djangoSettings
 	alembicIni      bool
 	railsBin        bool
 	hasTS           bool
@@ -100,7 +101,6 @@ var (
 	jsEnvBracketPat          = regexp.MustCompile(`process\.env\[['"]([A-Z][A-Z0-9_]*)['"]\]`)
 	goEnvPattern             = regexp.MustCompile(`os\.(?:Getenv|LookupEnv)\(\s*['"]([A-Z][A-Z0-9_]*)['"]\s*\)`)
 	pyEnvPattern             = regexp.MustCompile(`os\.(?:environ(?:\.get)?|getenv)\s*[\(\[]\s*['"]([A-Z][A-Z0-9_]*)['"]`)
-	djangoSQLitePattern      = regexp.MustCompile(`(?m)^[^#\n]*['"]ENGINE['"]\s*:\s*['"]django\.db\.backends\.sqlite3['"]`)
 	djangoURLPattern         = regexp.MustCompile(`(?m)^[^#\n]*['"]DATABASE_URL['"]\s+in\s+os\.environ\b`)
 	rbEnvPattern             = regexp.MustCompile(`ENV\s*(?:\[|\.fetch\()\s*['"]([A-Z][A-Z0-9_]*)['"]`)
 	goRequirePattern         = regexp.MustCompile(`^\s*(?:require\s+)?([^\s/]+(?:/[^\s]+)+)\s+v[0-9]`)
@@ -253,8 +253,7 @@ func (ins *inspection) inspectManifests() {
 		ins.parseRequirements("requirements.txt")
 		ins.parsePyProject("pyproject.toml")
 		if ins.repoFileExists("manage.py") {
-			ins.djangoDir = true
-			ins.addDep("django", "manage.py")
+			ins.inspectDjango()
 		}
 		if ins.repoFileExists("alembic.ini") {
 			ins.alembicIni = true
@@ -341,8 +340,8 @@ func (ins *inspection) walkRepo() {
 	truncated := false
 	var candidates []string
 	var goMains []string
-	var userSeedFile, stubSeedFile string
-	var userScenarioFile, stubScenarioFile string
+	var userSeeds, userScenarios []string
+	var stubSeedFile, stubScenarioFile string
 	var stubSeeds []string
 	var stubScenarios []string
 
@@ -392,10 +391,10 @@ func (ins *inspection) walkRepo() {
 				goMains = append(goMains, rel)
 			case isEntrypointCandidate(rel):
 				candidates = append(candidates, rel)
-			case isSeedCandidate(rel) && userSeedFile == "" && userScriptMatchesRuntime(ins.detected.Runtime, rel):
-				userSeedFile = rel
-			case isScenarioCandidate(rel) && userScenarioFile == "" && userScriptMatchesRuntime(ins.detected.Runtime, rel):
-				userScenarioFile = rel
+			case isSeedCandidate(rel):
+				userSeeds = append(userSeeds, rel)
+			case isScenarioCandidate(rel):
+				userScenarios = append(userScenarios, rel)
 			}
 		}
 		return false
@@ -460,6 +459,7 @@ func (ins *inspection) walkRepo() {
 	if ins.entryFile == "" && len(candidates) > 0 {
 		ins.entryFile = selectEntrypoint(ins.detected.Runtime, candidates)
 	}
+	ins.checkDjangoLibrary()
 
 	stubRT := stubRuntimeFor(ins.detected.Runtime, ins.entryFile)
 	slices.Sort(stubSeeds)
@@ -497,14 +497,14 @@ func (ins *inspection) walkRepo() {
 		}
 	}
 
-	if userSeedFile != "" {
+	if userSeedFile := userScript(ins.detected.Runtime, userSeeds); userSeedFile != "" {
 		ins.seedFile = userSeedFile
 		ins.seedCmd = commandForFile(ins.detected.Runtime, userSeedFile)
 	} else if stubSeedFile != "" {
 		ins.seedFile = stubSeedFile
 		ins.seedCmd = commandForFile(stubRT, stubSeedFile)
 	}
-	if userScenarioFile != "" {
+	if userScenarioFile := userScript(ins.detected.Runtime, userScenarios); userScenarioFile != "" {
 		ins.scenarioFile = userScenarioFile
 		ins.scenarioCmd = commandForFile(ins.detected.Runtime, userScenarioFile)
 	} else if stubScenarioFile != "" {
@@ -550,13 +550,19 @@ func (ins *inspection) scanComposeFile(rel string) {
 }
 
 func (ins *inspection) scanSourceFile(rel string) {
+	if rel == ins.django.file {
+		return
+	}
 	data, err := readRepoFile(ins.dir, rel)
 	if err != nil {
 		return
 	}
-	text := string(data)
-	if ins.djangoDir && path.Base(rel) == "settings.py" {
-		if djangoSQLitePattern.MatchString(text) {
+	ins.scanSourceText(rel, string(data))
+}
+
+func (ins *inspection) scanSourceText(rel, text string) {
+	if ins.djangoDir && ins.django.module == "" && path.Base(rel) == "settings.py" {
+		if djangoDefaultDB(text).backend == "sqlite" {
 			ins.addDep("sqlite3", rel)
 		}
 		if djangoURLPattern.MatchString(text) {
@@ -747,6 +753,16 @@ func (ins *inspection) detectServices() {
 }
 
 func (ins *inspection) detectCommands() {
+	if ins.django.library {
+		return
+	}
+	if ins.djangoDir {
+		ins.migrateCmd = append(ins.django.command(), "migrate", "--noinput")
+		if ins.django.testProject {
+			ins.migrateCmd = []string{pythonCommand(), "-m", "django", "migrate", "--noinput", "--run-syncdb"}
+		}
+		return
+	}
 	recordScript := func(key, raw string) {
 		if redactScriptSecrets(raw) != raw {
 			ins.redactedScripts = appendUnique(ins.redactedScripts, key)
@@ -775,8 +791,6 @@ func (ins *inspection) detectCommands() {
 			} else {
 				ins.migrateCmd = []string{"npx", "--no-install", "prisma", "db", "push"}
 			}
-		case ins.djangoDir:
-			ins.migrateCmd = []string{"python3", "manage.py", "migrate", "--noinput"}
 		case ins.alembicIni:
 			ins.migrateCmd = []string{"alembic", "upgrade", "head"}
 		case ins.railsBin:
@@ -1387,11 +1401,13 @@ func stubMatchesRuntime(runtime, rel string) bool {
 	return false
 }
 
-func userScriptMatchesRuntime(runtime, rel string) bool {
-	if runtime == "unknown" {
-		return true
+func userScript(runtime string, files []string) string {
+	for _, rel := range files {
+		if runtime == "unknown" || stubMatchesRuntime(runtime, rel) {
+			return rel
+		}
 	}
-	return stubMatchesRuntime(runtime, rel)
+	return ""
 }
 
 func selectGoEntrypoint(mains []string) string {
@@ -1551,7 +1567,7 @@ func commandForFile(runtime, rel string) []string {
 		}
 		return []string{"node", rel}
 	case "python":
-		return []string{"python3", rel}
+		return []string{pythonCommand(), rel}
 	case "go":
 		dir := path.Dir(rel)
 		if dir == "." {
@@ -1567,7 +1583,7 @@ func commandForFile(runtime, rel string) []string {
 		case ".js", ".mjs", ".cjs":
 			return []string{"node", rel}
 		case ".py":
-			return []string{"python3", rel}
+			return []string{pythonCommand(), rel}
 		case ".rb":
 			return []string{"ruby", rel}
 		default:

@@ -804,8 +804,8 @@ func TestInitRound3EdgeCases(t *testing.T) {
 		t.Fatal(err)
 	}
 	pyApp := pyOnlyRes.Config["app"].(map[string]any)
-	if !slices.Equal(pyApp["command"].([]string), []string{"python3", "app.py"}) {
-		t.Fatalf("manifest-less app.py command = %v, want [python3 app.py]", pyApp["command"])
+	if !slices.Equal(pyApp["command"].([]string), []string{pythonCommand(), "app.py"}) {
+		t.Fatalf("manifest-less app.py command = %v, want Python running app.py", pyApp["command"])
 	}
 	if !strings.Contains(strings.Join(pyOnlyRes.ManualSteps, "\n"), "Verify app.command") {
 		t.Fatalf("expected Verify app.command manual step for manifest-less app.py: %+v", pyOnlyRes.ManualSteps)
