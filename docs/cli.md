@@ -85,7 +85,10 @@ For a reusable package, identify its demo or test site, check how it creates tab
 allow `127.0.0.1` in local settings and choose an actual route for the seed and
 scenario. A test site with migrations disabled can use `python -m django migrate
 --run-syncdb --noinput` with `DJANGO_SETTINGS_MODULE` set. A readiness probe accepts
-HTTP responses below 500, including 400 and 404. Always inspect the recorded statuses.
+HTTP responses below 500, including 400 and 404. The generated Django scenario
+flags HTTP errors so a bad host or missing route is visible. Other Python starter
+scenarios accept responses below 500 like the seed probe. Check both run results
+and the recorded statuses before treating a match as a successful baseline.
 
 ### Init JSON fields
 

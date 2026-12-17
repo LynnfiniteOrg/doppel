@@ -384,7 +384,7 @@ func buildPlan(ins *inspection, repoDir, cfgDir, cfgRel string) initPlan {
 	if len(ins.scenarioCmd) > 0 {
 		defaultScenarioCmd = ins.scenarioCmd
 	} else {
-		relPath, content, mode, cmd := scenarioStub(stubRT, ins.detected.ReadyPath)
+		relPath, content, mode, cmd := scenarioStub(stubRT, ins.detected.ReadyPath, ins.djangoDir || ins.django.library)
 		stubs = append(stubs, plannedStub{
 			relPath: relPath,
 			absPath: filepath.Join(cfgDir, filepath.FromSlash(relPath)),
@@ -690,7 +690,7 @@ func fakePlaceholder(kind string, cfg fake.Config, suffix string) string {
 
 func chooseAppCommand(ins *inspection) ([]string, bool) {
 	if ins.djangoDir || ins.django.library {
-		return append(ins.django.command(), "runserver", "127.0.0.1:${" + envvars.Port + "}", "--noreload"), ins.django.library
+		return append(ins.django.command(), "runserver", "127.0.0.1:${"+envvars.Port+"}", "--noreload"), ins.django.library
 	}
 	if ins.startCmd != "" {
 		cmd := scriptCommand(ins.detected.PackageManager, ins.startScript, ins.startCmd)
@@ -1158,7 +1158,7 @@ curl -fsS "$BASE%s" >/dev/null
 	}
 }
 
-func scenarioStub(runtime, readyPath string) (relPath, content string, mode os.FileMode, cmd []string) {
+func scenarioStub(runtime, readyPath string, django bool) (relPath, content string, mode os.FileMode, cmd []string) {
 	switch runtime {
 	case "node":
 		relPath = "doppel-scenario.mjs"
@@ -1182,8 +1182,13 @@ try:
         if resp.status >= 500:
             raise RuntimeError(f"request failed: {resp.status}")
 except urllib.error.HTTPError as err:
-    raise RuntimeError(f"request failed: {err.code}. Check the scenario path and allowed hosts") from err
+    if err.code >= 500:
+        raise RuntimeError(f"request failed: {err.code}") from err
 `, envvars.AppURL, readyPath)
+		if django {
+			content += `    raise RuntimeError(f"request failed: {err.code}. Check the scenario path and Django ALLOWED_HOSTS") from err
+`
+		}
 		return relPath, content, 0o644, []string{pythonCommand(), relPath}
 	case "go":
 		relPath = "doppel/scenario/main.go"
