@@ -204,7 +204,7 @@ func (p *Project) codeConfig(codeDir string) (*config.Config, error) {
 	c, err := config.Load(filepath.Join(codeDir, p.ConfigFile))
 	if err != nil {
 		if errors.Is(err, os.ErrNotExist) {
-			return nil, errorf(ErrConfigNotFound, "%v", err)
+			return nil, errorf(ErrConfigNotFound, "%v; --code and --base each need %s in the checkout root. Copy the config and its referenced scripts into %s", err, p.ConfigFile, codeDir)
 		}
 		return nil, errorf(ErrConfigInvalid, "%v", err)
 	}

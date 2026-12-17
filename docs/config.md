@@ -29,7 +29,14 @@
 }
 ```
 
-Top-level optional knobs: `limits.max_concurrent_runs` (`0..256`, overrides `DOPPEL_MAX_CONCURRENT_RUNS` / `--max-concurrent-runs`, excluded from snapshot fingerprint) and `pool.size` (`0..64`, pre-warmed forks per snapshot, overrides `DOPPEL_POOL_SIZE` / `pool warm --size`, excluded from snapshot fingerprint). Commands are argv lists run in the config directory. `${VAR}` expansion is layered (`process env` + doppel vars → `env` → `app.env` → `scenarios.<name>.env` → command argv); keys in the same map cannot reference each other.
+Top-level optional knobs: `limits.max_concurrent_runs` (`0..256`, overrides `DOPPEL_MAX_CONCURRENT_RUNS` / `--max-concurrent-runs`, excluded from snapshot fingerprint) and `pool.size` (`0..64`, pre-warmed forks per snapshot, overrides `DOPPEL_POOL_SIZE` / `pool warm --size`, excluded from snapshot fingerprint).
+
+Commands are argv lists run in the config directory. Doppel expands `${VAR}` in top-level `env`
+against the process environment and generated variables. The server adds `app.env` and each
+scenario adds its own `scenarios.<name>.env` independently. Command arguments see the resulting
+environment. Keys within the same map cannot reference each other. Unknown `DOPPEL_*` references
+in these fields are checked before startup. This check covers names only. Availability depends
+on the backend, phase and enabled fakes. Run `doppel help config` for an example.
 
 Key defaults: `state.databases: ["app.db"]`, `state.database: "app"`, `app.ready: {"path":"/","timeout":"60s"}` (or `tcp: true` or `log: "MARKER"` — set one), `app.idle: {"wait":true,"timeout":"2s"}`, `scenarios.<name>.timeout: "5m"`, `streams: "file"`.
 
@@ -42,7 +49,7 @@ Tracked files automatically include existing files named in `snapshot.setup`/`sn
 ## Variables doppel provides
 
 - **App & scenario:** `DOPPEL_APP_URL` (includes a per-run secret path prefix; append paths cleanly without discarding it; [`/_doppel/wait`](#the-wait-endpoint) and [`/_doppel/inbox`](#the-live-inbox-endpoint) live under it), `DOPPEL_APP_PUBLIC_URL` (set when `app.host` is configured), `DOPPEL_APP_SOCKET` (private app socket or Windows named pipe), `DOPPEL_PORT`.
-- **State & files:** `DOPPEL_STATE_DIR`, `DOPPEL_SQLITE_PATH`, `DOPPEL_DATABASE_URL`, `PG*`, `DOPPEL_FILES_DIR`, `TMPDIR`/`TEMP`/`TMP`. Ephemeral Postgres uses non-durable deterministic settings (incl. `min_wal_size=2MB`), and completed SQLite/eligible Postgres snapshot builds cache owner-only (`0600`) `state.dump.json.gz` dumps.
+- **State & files:** `DOPPEL_STATE_DIR`, `DOPPEL_SQLITE_PATH` (first SQLite database), `DOPPEL_DATABASE_URL` (Postgres), `DOPPEL_PG_HOST`, `DOPPEL_PG_PORT`, `DOPPEL_PG_USER`, `DOPPEL_PG_DATABASE`, `DOPPEL_FILES_DIR`, `TMPDIR`/`TEMP`/`TMP`. Ephemeral Postgres uses non-durable deterministic settings (incl. `min_wal_size=2MB`), and completed SQLite/eligible Postgres snapshot builds cache owner-only (`0600`) `state.dump.json.gz` dumps.
 - **Determinism & outbound:** `DOPPEL_CLOCK`, `DOPPEL_CLOCK_FILE`, `DOPPEL_CLOCK_STEP_MS`, `DOPPEL_SEED`, `DOPPEL_STREAMS`, `DOPPEL_PID`, `DOPPEL_CONTROL`, `DOPPEL_CONTROL_DIR`, `HTTP_PROXY`/`HTTPS_PROXY`/`NO_PROXY`, `DOPPEL_OUTBOUND_PROXY`, `DOPPEL_OUTBOUND_ROUTES`, `DOPPEL_OUTBOUND_APP_HOST`, `NODE_OPTIONS`, `PYTHONPATH`, `PYTHONHASHSEED`, `RUBYLIB`, `RUBYOPT`, plus per-fake `DOPPEL_FAKE_<NAME>_*` vars and TLS trust vars (`NODE_EXTRA_CA_CERTS`, `SSL_CERT_FILE`, `REQUESTS_CA_BUNDLE`, `CURL_CA_BUNDLE`, `AWS_CA_BUNDLE`, `DENO_CERT`).
 - **User-set knobs (not generated):** `DOPPEL_PG_BIN`, `DOPPEL_PG_TEMPLATE_CACHE`, `DOPPEL_PG_SLOTS`, `DOPPEL_CLONE` (`copy` forces file copy over CoW), `DOPPEL_MAX_CONCURRENT_RUNS` (`0..256`), `DOPPEL_POOL_SIZE` (`0..64`).
 

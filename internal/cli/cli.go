@@ -29,6 +29,10 @@ const (
 
 const usage = `doppel: snapshot an app, fork it per agent, run scenarios, diff behavior.
 
+First check: doppel init --dry-run --json previews the config without writing files.
+  doppel help config    SQLite example, state variables, setup, seed and scenario inputs
+  doppel help check     repeat a baseline and compare two checkouts
+
 Usage:
   doppel init [dir] [--dry-run] [--force]      inspect repo and draft doppel.json and stubs
   doppel snapshot [name] [--replace] [--record]           build a snapshot (default name: base)
@@ -40,7 +44,7 @@ Usage:
   doppel check --code d [--base b] [--snapshot s] [--scenario s|all]... [--parallel N] [--max-concurrent-runs N]
                [--keep] [--expect file] [--allow-stale] [--control[=auto|always|off]]
                                                fork twice per scenario, run base and d, diff them;
-                                               a control runs base again to find noise
+                                               --control runs base again to find noise
   doppel list                                  list snapshots, forks, and pools
   doppel rm <fork>... | rm --snapshot <name>   delete forks or a snapshot
   doppel prune --older-than 7d [--dry-run]     delete forks unused for that long
@@ -81,7 +85,17 @@ func Main(args []string, stdout, stderr io.Writer) int {
 		return c.fail(&engine.Error{Code: engine.ErrUsage, Message: "no command given; run doppel help"})
 	}
 	if name == "" || name == "help" || containsAny(args, "-h", "--help", "-help") {
-		fmt.Fprint(stdout, usage)
+		if name == "help" {
+			name, _ = splitCommand(rest)
+		}
+		switch name {
+		case "init", "config", "env", "snapshot":
+			fmt.Fprint(stdout, configHelp)
+		case "check":
+			fmt.Fprint(stdout, checkHelp)
+		default:
+			fmt.Fprint(stdout, usage)
+		}
 		return ExitOK
 	}
 	c := &cmd{original: args, fs: flag.NewFlagSet(name, flag.ContinueOnError), stdout: stdout, stderr: stderr}
@@ -192,7 +206,7 @@ func findConfig() (string, error) {
 		}
 		parent := filepath.Dir(dir)
 		if parent == dir {
-			return "", &engine.Error{Code: engine.ErrConfigNotFound, Message: "no doppel.json in this directory or any parent; pass --config"}
+			return "", &engine.Error{Code: engine.ErrConfigNotFound, Message: "no doppel.json in this directory or any parent; pass --config or preview a draft with doppel init --dry-run"}
 		}
 		dir = parent
 	}

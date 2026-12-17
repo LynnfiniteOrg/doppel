@@ -256,15 +256,15 @@ func (p *Project) Check(ctx context.Context, o CheckOptions) (*CheckResult, erro
 	}
 	res := &CheckResult{Snapshot: o.Snapshot, ControlMode: o.Control, Scenarios: []ScenarioCheckResult{}, Forks: []string{}}
 	defer func() { res.DurationMS = time.Since(start).Milliseconds() }()
+	branchConfig, err := p.codeConfig(o.Code)
+	if err != nil {
+		return res, err
+	}
 	snapStart := time.Now()
 	if err := p.readyCheckSnapshot(ctx, o, res); err != nil {
 		return res, err
 	}
 	snapshotMS := time.Since(snapStart).Milliseconds()
-	branchConfig, err := p.codeConfig(o.Code)
-	if err != nil {
-		return res, err
-	}
 	if len(o.Scenarios) == 1 && o.Scenarios[0] == AllScenarios {
 		var only []string
 		for name := range branchConfig.Scenarios {
@@ -495,6 +495,9 @@ func (p *Project) Check(ctx context.Context, o CheckOptions) (*CheckResult, erro
 		s.Summary = diff.SummarizeScenario(s.Name, s.Diff, outcomes[i].scenario, errCode)
 		if s.Branch != nil && s.Branch.Coverage != nil {
 			s.Coverage = s.Branch.Coverage
+		}
+		if s.Error == nil && s.Base != nil && s.Branch != nil && !s.Base.OK && !s.Branch.OK {
+			res.Warnings = append(res.Warnings, fmt.Sprintf("scenario %q failed in both checkouts. Inspect base.output and branch.output in --json before trusting this comparison.", s.Name))
 		}
 		res.Changed = res.Changed || s.Changed
 		res.Kept = res.Kept || s.Kept

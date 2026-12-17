@@ -8,10 +8,67 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/LynnfiniteOrg/doppel/internal/config"
 	"github.com/LynnfiniteOrg/doppel/internal/diff"
 	"github.com/LynnfiniteOrg/doppel/internal/engine"
 	"github.com/LynnfiniteOrg/doppel/internal/projectinit"
 )
+
+func TestFirstCheckHelp(t *testing.T) {
+	for _, args := range [][]string{{"help", "config"}, {"init", "--help"}, {"snapshot", "-h"}} {
+		var out bytes.Buffer
+		if Main(args, &out, &out) != ExitOK {
+			t.Fatal(out.String())
+		}
+		help := out.String()
+		for _, term := range []string{"snapshot.setup", "snapshot.seed", "DOPPEL_APP_URL", "DOPPEL_DATABASE_URL", "DOPPEL_PG_HOST", "doppel help check"} {
+			if !strings.Contains(help, term) {
+				t.Errorf("%v missing %s", args, term)
+			}
+		}
+		start := strings.Index(help, "\n{\n")
+		end := strings.Index(help, "\n}\n")
+		if start < 0 || end < start {
+			t.Fatal("missing JSON example")
+		}
+		cfg, err := config.Parse([]byte(help[start:end+2]), t.TempDir(), "help config")
+		if err != nil || cfg.Env["DB_NAME"] != "${DOPPEL_SQLITE_PATH}" {
+			t.Fatalf("invalid SQLite example: %v, %v", cfg, err)
+		}
+	}
+	var out bytes.Buffer
+	Main([]string{"check", "--help"}, &out, &out)
+	for _, term := range []string{"check --code .", "--code ../candidate", "base.ok", "coverage.endpoints", "expectations.unexpected"} {
+		if !strings.Contains(out.String(), term) {
+			t.Errorf("missing %q in check help", term)
+		}
+	}
+}
+
+func TestCheckValidatesCandidateBeforeSnapshot(t *testing.T) {
+	base, candidate := t.TempDir(), t.TempDir()
+	path := filepath.Join(base, "custom.json")
+	const cfg = `{"state":{"type":"sqlite"},"app":{"command":["must-not-start"]},"scenarios":{"default":{"command":["test"]}}}`
+	if err := os.WriteFile(path, []byte(cfg), 0600); err != nil {
+		t.Fatal(err)
+	}
+	args := []string{"check", "--config", path, "--code", candidate, "--json"}
+	e := mainError(t, args...)
+	if e.Code != engine.ErrConfigNotFound || !strings.Contains(e.Message, "--code") || !strings.Contains(e.Message, "custom.json") || !strings.Contains(e.Message, "scripts") {
+		t.Fatalf("missing candidate guidance: %+v", e)
+	}
+	bad := strings.Replace(cfg, "must-not-start", "private-${DOPPEL_DB_PATH}", 1)
+	if err := os.WriteFile(filepath.Join(candidate, "custom.json"), []byte(bad), 0600); err != nil {
+		t.Fatal(err)
+	}
+	e = mainError(t, args...)
+	if e.Code != engine.ErrConfigInvalid || !strings.Contains(e.Message, "DOPPEL_SQLITE_PATH") || strings.Contains(e.Message, "private-") {
+		t.Fatalf("missing or unsafe correction: %+v", e)
+	}
+	if _, err := os.Stat(filepath.Join(base, ".doppel", "snapshots")); !os.IsNotExist(err) {
+		t.Fatalf("snapshot started before validation: %v", err)
+	}
+}
 
 func TestInitCLIFlagsAndJSONErrors(t *testing.T) {
 	dir := t.TempDir()

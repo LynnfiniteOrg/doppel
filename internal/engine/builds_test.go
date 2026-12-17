@@ -9,7 +9,6 @@ import (
 	"testing"
 	"time"
 
-	"github.com/LynnfiniteOrg/doppel/internal/config"
 	"github.com/LynnfiniteOrg/doppel/internal/inputs"
 )
 
@@ -201,12 +200,15 @@ func TestPublicationCrashHelper(t *testing.T) {
 	os.Exit(91)
 }
 
+const publicationConfig = `{"state":{"type":"sqlite"},"app":{"command":["unused"]},"scenarios":{"default":{"command":["unused"]}}}`
+
 func TestPublicationRecoversAfterProcessDeath(t *testing.T) {
 	for _, phase := range []string{"journal", "retired", "published"} {
 		for _, action := range []string{"check", "snapshot", "fork", "list", "collect"} {
 			t.Run(phase+"/"+action, func(t *testing.T) {
-				c := &config.Config{Dir: t.TempDir(), State: config.State{Type: "sqlite"}, App: config.App{Command: []string{"unused"}}, Scenarios: map[string]config.Scenario{"default": {Command: []string{"unused"}}}}
-				p := &Project{Store: t.TempDir(), Config: c}
+				p, _ := openProject(t, publicationConfig)
+				p.Store = t.TempDir()
+				c := p.Config
 				first := buildFixture(t, p, "base", time.Now().UTC(), keepExisting)
 				fingerprint, _, err := p.fingerprint()
 				if err != nil {
@@ -305,7 +307,7 @@ func TestSnapshotCorruptMetadataSuggestsReplace(t *testing.T) {
 }
 
 func TestInvalidPublicationJournalStopsAutomaticRebuild(t *testing.T) {
-	p := &Project{Store: t.TempDir(), Config: &config.Config{Dir: t.TempDir(), Scenarios: map[string]config.Scenario{"default": {Command: []string{"unused"}}}}}
+	p, _ := openProject(t, publicationConfig)
 	unlock, err := p.lockSnapshot(context.Background(), "base", true)
 	if err != nil {
 		t.Fatal(err)

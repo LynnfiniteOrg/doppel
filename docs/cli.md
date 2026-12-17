@@ -47,6 +47,9 @@ With `--json`, errors emit `{"error":{"code":"...","message":"..."}}` on stdout;
 
 ## init
 
+Run `doppel help config` for a minimal Django/SQLite config and the inputs to
+setup, seed and scenario commands. `doppel help check` walks through a first comparison.
+
 `doppel init [dir] [--dry-run] [--force]` inspects a project repository (default `.`) and drafts a
 validated `doppel.json` plus starter seed and scenario stubs when none are detected. It reports
 what was detected (runtime, language, package manager, frameworks, databases/ORMs, third-party
@@ -64,6 +67,30 @@ existing project file (`.git`, manifests, source files, or script-referenced fil
 `--force`, an existing destination is overwritten only if it already parses as a valid doppel config
 (`usage` error otherwise). Traversal through symlinks or collisions with existing directories are
 rejected with `usage` before any file is written.
+
+### Django projects
+
+Activate the project's Python environment and install the app or test dependencies.
+When a root `manage.py` identifies Django, `init` prefers it over frontend scripts.
+It follows a literal `DJANGO_SETTINGS_MODULE` before the bounded source scan, without
+running Python. It can recognize a literal default database, a SQLite `NAME` read
+from the environment, and simple `dj_database_url.config` defaults. An optional
+Postgres driver can still appear in `detected.databases`. Check `config.state.type`
+and `config.env` in `doppel init --dry-run --json` for the actual draft.
+
+Review settings imports, conditional overrides and environment selectors manually.
+For a fixed SQLite path, create the local settings module described by `init` in both
+checkouts before migrating. Confirm the database points to `DOPPEL_SQLITE_PATH`.
+For a reusable package, identify its demo or test site, check how it creates tables,
+allow `127.0.0.1` in local settings and choose an actual route for the seed and
+scenario. A test site with migrations disabled can use `python -m django migrate
+--run-syncdb --noinput` with `DJANGO_SETTINGS_MODULE` set. A readiness probe accepts
+HTTP responses below 500, including 400 and 404. The generated Django scenario
+flags HTTP errors so a bad host or missing route is visible. Other Python starter
+scenarios accept responses below 500 like the seed probe. Check both run results
+and the recorded statuses before treating a match as a successful baseline.
+
+### Init JSON fields
 
 | Field | Type | Meaning |
 |---|---|---|
@@ -185,6 +212,18 @@ Built-in fakes may declare dedicated diff sections spliced between `sms` and `re
 `--format markdown` emits deterministic PR-ready Markdown (mutually exclusive with `--json`): `run --format markdown` renders the run verdict (or `**Run incomplete (`<code>`).**`), scenario exit code, recorded calls, warnings, and **Coverage**; `diff` and `check` start with **Same behavior.** / **Behavior changed.**, followed by ranked **Summary** (when changes exist without `--expect`), database/setup/files/calls/emails/sms/responses/blocked sections, and **Coverage** (when non-empty).
 
 ## check
+
+From the unchanged checkout, run `doppel snapshot` and then `doppel check --code . --json`
+twice. Look for `changed: false`, successful `base.ok` and `branch.ok`, and the intended
+paths and statuses in `coverage.endpoints`. Matching failures can exit 0, so read the
+warnings and scenario output too. For several scenarios inspect each entry in `scenarios`.
+
+A snapshot preserves state. Keep the original source checkout and run
+`doppel check --code ../candidate --control=auto --json` from it after editing the other
+checkout. Both `--base` and `--code` load the config by the same filename, including
+when `--config` selects a custom name. Copy the config and referenced scripts into
+both directories and install dependencies in both. Inspect `summary` and `diff` for
+changes. With `--expect`, inspect `expectations.unexpected` and `expectations.unmet`.
 
 `doppel check --code dir [--base dir] [--snapshot name] [--scenario s|all]... [--parallel N] [--max-concurrent-runs N] [--keep] [--expect file.json] [--allow-stale] [--control[=auto|always|off]] [--format text|markdown] [--json]`. Auto-rebuilds stale snapshots unless `--allow-stale` is set (fails on stale `--record` HTTP cassettes without `--allow-stale`), creates/claims isolated forks, runs base and branch code, and diffs them (reporting top-level & per-scenario `summary`, `coverage`, and `cost`). Exit `0` unchanged/as expected, `1` behavior changed/unexpected, `2` failure.
 
