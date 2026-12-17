@@ -202,7 +202,7 @@ func TestPublicationCrashHelper(t *testing.T) {
 
 func TestPublicationRecoversAfterProcessDeath(t *testing.T) {
 	for _, phase := range []string{"journal", "retired", "published"} {
-		for _, action := range []string{"check", "fork", "list", "collect"} {
+		for _, action := range []string{"check", "snapshot", "fork", "list", "collect"} {
 			t.Run(phase+"/"+action, func(t *testing.T) {
 				c := &config.Config{Dir: t.TempDir(), State: config.State{Type: "sqlite"}, App: config.App{Command: []string{"unused"}}, Scenarios: map[string]config.Scenario{"default": {Command: []string{"unused"}}}}
 				p := &Project{Store: t.TempDir(), Config: c}
@@ -244,6 +244,12 @@ func TestPublicationRecoversAfterProcessDeath(t *testing.T) {
 				}
 				c.Seed = "changed since recording"
 				switch action {
+				case "snapshot":
+					c.State.Databases = []string{"app.db"}
+					c.Snapshot.Setup = []config.Command{{filepath.Join(t.TempDir(), "must-not-run")}}
+					if _, err := p.Snapshot(t.Context(), "base", SnapshotOptions{}); !hasCode(err, ErrSnapshotExists) {
+						t.Fatalf("expected existing snapshot before setup, got %v", err)
+					}
 				case "check":
 					result, err := p.Check(context.Background(), CheckOptions{Code: c.Dir})
 					if !hasCode(err, "snapshot_stale") || result == nil || result.SnapshotBuilt {
