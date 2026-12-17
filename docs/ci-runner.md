@@ -4,7 +4,7 @@ All jobs use standard GitHub-hosted runners with read-only repository permission
 Workflows use the pull request event for proposed changes. Do not run contributor code
 with deployment credentials or on personal machines.
 
-- [Linux](../.github/workflows/ci.yml) runs the offline suite with Postgres on code changes. Set `all_backends` on a manual run to exercise both backends.
+- [Linux](../.github/workflows/ci.yml) runs the offline suite with Postgres on code changes. Set `all_backends` on a manual run to exercise both backends. Both Linux offline suites use Ubuntu 24.04. Before upgrading the image, check that the Python socket test can rebind a listener held in a reference cycle.
 - [macOS](../.github/workflows/macos.yml) tests platform-specific packages and the native preload shim on relevant changes.
 - [Windows](../.github/workflows/windows.yml) tests process cleanup, locking, the Win32 shim and Postgres signalling on relevant changes.
 - [Weekly](../.github/workflows/weekly.yml) runs on Mondays at 04:00 UTC or by manual dispatch. It tests both state backends, cross-compilation, Python scripts, public apps, Docker, Node 22.6, XFS reflinks and the full macOS suite.

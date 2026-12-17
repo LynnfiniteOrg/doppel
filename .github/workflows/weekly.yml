@@ -20,7 +20,7 @@ env:
 
 jobs:
   linux-sweep:
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     timeout-minutes: 60
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -97,7 +97,7 @@ jobs:
               echo "network is reachable" >&2
               exit 1
             fi
-            exec sudo --preserve-env -u "$1" env "PATH=$2" "HOME=$3" "TMPDIR=$4" GOPROXY=off go test -json ./... -count=1
+            exec sudo --preserve-env -u "$1" env "PATH=$2" "HOME=$3" "TMPDIR=$4" GOPROXY=off go test -json ./... -count=1 -timeout 40m
           ' _ "$(id -un)" "$PATH" "$HOME" "${TMPDIR:-/tmp}" | tee "${RUNNER_TEMP:-/tmp}/test-results.jsonl" | python3 -c '
           import json, sys
           for line in sys.stdin:

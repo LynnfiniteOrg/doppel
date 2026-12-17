@@ -35,7 +35,7 @@ env:
 
 jobs:
   test-linux:
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     timeout-minutes: 40
     env:
       DOPPEL_ALL_BACKENDS: ${{ inputs.all_backends && '1' || '' }}
@@ -99,7 +99,7 @@ jobs:
               echo "network is reachable" >&2
               exit 1
             fi
-            exec sudo --preserve-env -u "$1" env "PATH=$2" "HOME=$3" "TMPDIR=$4" GOPROXY=off go test -json ./... -count=1
+            exec sudo --preserve-env -u "$1" env "PATH=$2" "HOME=$3" "TMPDIR=$4" GOPROXY=off go test -json ./... -count=1 -timeout 30m
           ' _ "$(id -un)" "$PATH" "$HOME" "${TMPDIR:-/tmp}" | tee "${RUNNER_TEMP:-/tmp}/test-results.jsonl" | python3 -c '
           import json, sys
           for line in sys.stdin:
