@@ -314,7 +314,7 @@ func (c *Config) defaults() error {
 	if c.Pool.Size < 0 || c.Pool.Size > MaxPoolSize {
 		return fmt.Errorf("pool.size must be between 0 and %d", MaxPoolSize)
 	}
-	return nil
+	return c.checkVariables()
 }
 
 func checkInput(pattern string) error {

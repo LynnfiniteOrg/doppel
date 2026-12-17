@@ -3,11 +3,35 @@ package config
 import (
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
 	"github.com/LynnfiniteOrg/doppel/internal/fakes/sms"
 )
+
+func TestDoppelVariableReferences(t *testing.T) {
+	const src = `{
+		"state":{"type":"sqlite"},
+		"env":{"DB_NAME":"${DOPPEL_SQLITE_PATH}", "DOPPEL_LOCAL":"test"},
+		"app":{"command":["python","$DOPPEL_LOCAL"],"env":{"PORT":"$DOPPEL_PORT"}},
+		"snapshot":{"setup":[["setup","$DOPPEL_STATE_DIR"]],"seed":[["seed","$DOPPEL_APP_URL"]]},
+		"run":{"setup":[["setup","$DOPPEL_FILES_DIR"]]},
+		"scenarios":{"default":{"command":["$DOPPEL_SCRIPT","$UNSET"],"env":{"DOPPEL_SCRIPT":"$DOPPEL_EXTERNAL"}}}
+	}`
+	t.Setenv("DOPPEL_EXTERNAL", "script")
+	dir := t.TempDir()
+	if _, err := Parse([]byte(src), dir, "example"); err != nil {
+		t.Fatal(err)
+	}
+	for _, key := range []string{"DOPPEL_SQLITE_PATH", "DOPPEL_LOCAL", "DOPPEL_PORT", "DOPPEL_STATE_DIR", "DOPPEL_APP_URL", "DOPPEL_FILES_DIR", "DOPPEL_SCRIPT", "DOPPEL_EXTERNAL"} {
+		bad := strings.Replace(src, "$"+key, "$DOPPEL_MISSPELLED", 1)
+		bad = strings.Replace(bad, "${"+key+"}", "${DOPPEL_MISSPELLED}", 1)
+		if _, err := Parse([]byte(bad), dir, "example"); err == nil || !strings.Contains(err.Error(), "DOPPEL_MISSPELLED") {
+			t.Errorf("misspelled %s: %v", key, err)
+		}
+	}
+}
 
 func TestReadinessModes(t *testing.T) {
 	for _, tc := range []struct {

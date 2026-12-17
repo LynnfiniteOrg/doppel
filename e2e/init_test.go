@@ -298,4 +298,13 @@ for (const sig of ["SIGINT", "SIGTERM"]) {
 	if !hasHealth {
 		t.Fatalf("Coverage.Endpoints missing GET /health: %+v", chk.Coverage.Endpoints)
 	}
+
+	if err := os.WriteFile(filepath.Join(appDir, "doppel-scenario.mjs"), []byte("process.exit(1)"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	raw, stderr, code = runBin(t, "", nil, "check", "--config", cfgPath, "--store", storeDir, "--code", appDir, "--json")
+	var failed engine.CheckResult
+	if code != 0 || json.Unmarshal(raw, &failed) != nil || failed.Changed || !strings.Contains(strings.Join(failed.Warnings, " "), "failed in both checkouts") {
+		t.Fatalf("matching failures need a warning without changing diff semantics: exit %d, %s %s", code, raw, stderr)
+	}
 }
