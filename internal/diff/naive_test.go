@@ -244,7 +244,25 @@ func (r *Report) compareSectionNaive(s fake.Section, a, b, c []map[string]any, h
 	return r.compareEntriesNaive(s.Name, entries, a, b, c, haveControl, func(item map[string]any) string { return sectionKey(s, item) })
 }
 
-func scoreNaive(x, y *entry) float64 { return similarity(x.leaves, y.leaves) }
+func scoreNaive(x, y *entry) float64 {
+	equal, partial := 0, 0.0
+	for _, k := range sortedKeys(x.leaves) {
+		w, ok := y.leaves[k]
+		if !ok {
+			continue
+		}
+		if canonical(x.leaves[k]) == canonical(w) {
+			equal++
+			continue
+		}
+		a, aok := x.leaves[k].(string)
+		b, bok := w.(string)
+		if aok && bok {
+			partial += 0.9 * likeness(a, b)
+		}
+	}
+	return float64(equal) + partial
+}
 
 func pairUpNaive(xs, ys []*entry, compatible func(x, y *entry) bool) (partner []int, ambiguous []bool) {
 	partner = make([]int, len(xs))

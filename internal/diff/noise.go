@@ -48,7 +48,9 @@ func (e *entry) leafJSON(leaf string) string {
 	return s
 }
 
-func sameLeaf(x, y *entry, leaf string) bool { return x.leafJSON(leaf) == y.leafJSON(leaf) }
+func sameLeaf(x, y *entry, leaf string) bool {
+	return identicalValue(x.leaves[leaf], y.leaves[leaf]) || x.leafJSON(leaf) == y.leafJSON(leaf)
+}
 
 func (e *entry) sortedPaths() []string {
 	if e.paths == nil {
@@ -128,26 +130,6 @@ func atLeastHalf(s float64, x, y *entry, n int) bool {
 		return false
 	}
 	return exactScore(x, y).Cmp(big.NewRat(int64(n), 2)) >= 0
-}
-
-func similarity(xl, yl map[string]any) float64 {
-	equal, partial := 0, 0.0
-	for _, k := range sortedKeys(xl) {
-		w, ok := yl[k]
-		if !ok {
-			continue
-		}
-		if canonical(xl[k]) == canonical(w) {
-			equal++
-			continue
-		}
-		a, aok := xl[k].(string)
-		b, bok := w.(string)
-		if aok && bok {
-			partial += 0.9 * likeness(a, b)
-		}
-	}
-	return float64(equal) + partial
 }
 
 func likeness(a, b string) float64 {
@@ -314,16 +296,9 @@ func misaligned(av, cv any, prefix string, out map[string]bool) {
 		if !ok {
 			return
 		}
-		if len(a) > 1 && len(a) == len(c) {
-			for i := range a {
-				same := elementSimilarity(a[i], c[i])
-				for j := range c {
-					if j != i && elementSimilarity(a[i], c[j]) > same+1e-9 {
-						out[prefix] = true
-						return
-					}
-				}
-			}
+		if len(a) > 1 && len(a) == len(c) && reordered(a, c) {
+			out[prefix] = true
+			return
 		}
 		for i := range a {
 			if i < len(c) {
@@ -333,11 +308,90 @@ func misaligned(av, cv any, prefix string, out map[string]bool) {
 	}
 }
 
-func elementSimilarity(x, y any) float64 {
-	xl, yl := map[string]any{}, map[string]any{}
-	flatten(x, "", xl)
-	flatten(y, "", yl)
-	return similarity(xl, yl)
+func listElement(v any) *entry {
+	e := &entry{leaves: map[string]any{}}
+	flatten(v, "", e.leaves)
+	return e
+}
+
+func reordered(a, c []any) bool {
+	control := controlList{values: c}
+	for i, v := range a {
+		if identicalValue(v, c[i]) {
+			continue
+		}
+		x := listElement(v)
+		current := control.at(i)
+		target := score(x, current) + nearScores
+		maxScore := float64(len(x.leaves))
+		if target >= maxScore {
+			continue
+		}
+		if !control.scanned {
+			for j := range c {
+				if j != i && score(x, control.at(j)) > target {
+					return true
+				}
+			}
+			control.scanned = true
+			continue
+		}
+		candidates := control.entries
+		if target >= maxScore-1 {
+			candidates = control.matchingNonStringLeaf(x)
+		}
+		for _, y := range candidates {
+			if y != current && score(x, y) > target {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+type listLeaf struct{ path, value string }
+
+type controlList struct {
+	values  []any
+	entries []*entry
+	scanned bool
+	byLeaf  map[listLeaf][]*entry
+}
+
+func (l *controlList) at(i int) *entry {
+	if l.entries == nil {
+		l.entries = make([]*entry, len(l.values))
+	}
+	if l.entries[i] == nil {
+		l.entries[i] = listElement(l.values[i])
+	}
+	return l.entries[i]
+}
+
+func (l *controlList) matchingNonStringLeaf(x *entry) []*entry {
+	fewest := l.entries
+	for path, v := range x.leaves {
+		if _, ok := v.(string); ok {
+			continue
+		}
+		if l.byLeaf == nil {
+			l.indexLeaves()
+		}
+		if matches := l.byLeaf[listLeaf{path, x.leafJSON(path)}]; len(matches) < len(fewest) {
+			fewest = matches
+		}
+	}
+	return fewest
+}
+
+func (l *controlList) indexLeaves() {
+	l.byLeaf = make(map[listLeaf][]*entry)
+	for _, y := range l.entries {
+		for p := range y.leaves {
+			k := listLeaf{p, y.leafJSON(p)}
+			l.byLeaf[k] = append(l.byLeaf[k], y)
+		}
+	}
 }
 
 func underAny(leaf string, prefixes map[string]bool) bool {

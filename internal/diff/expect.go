@@ -901,14 +901,57 @@ func (e *Expectations) MatchScenarios(scenarios []ScenarioReport) (*ExpectationR
 	res := &ExpectationResult{Expected: []ExpectedFinding{}, Unexpected: []Finding{}, Unmet: []UnmetExpectation{}}
 	owner := make([]string, len(findings))
 	keys := make([]string, len(findings))
+	type rowID struct{ table, key string }
+	indices := make([]int, len(findings))
+	exact := map[string][]int{}
+	rows := map[rowID][]int{}
+	paths := map[string][]int{}
+	var needExact, needRows, needPaths bool
+	for _, rule := range e.rules {
+		switch {
+		case rule.exact:
+			needExact = true
+		case rule.Section == "database" && rule.Match["key"] != nil:
+			needRows = true
+		case rule.Section == "files":
+			needPaths = true
+		}
+	}
+	row := func(m map[string]any) rowID {
+		table, _ := m["table"].(string)
+		return rowID{table, canonical(m["key"])}
+	}
 	for i, f := range findings {
-		keys[i] = approvalKey(f)
+		indices[i] = i
+		if needExact {
+			keys[i] = approvalKey(f)
+			exact[keys[i]] = append(exact[keys[i]], i)
+		}
+		switch {
+		case needRows && f.Section == "database":
+			k := row(f.Difference)
+			rows[k] = append(rows[k], i)
+		case needPaths && f.Section == "files":
+			path, _ := f.Difference["path"].(string)
+			paths[path] = append(paths[path], i)
+		}
 	}
 	for _, rule := range e.rules {
 		var fits, free []int
 		distinct := map[string]bool{}
 		spans := map[string]bool{}
-		for i, f := range findings {
+		candidates := indices
+		switch {
+		case rule.exact:
+			candidates = exact[rule.key]
+		case rule.Section == "database" && rule.Match["key"] != nil:
+			candidates = rows[row(rule.Match)]
+		case rule.Section == "files":
+			path, _ := rule.Match["path"].(string)
+			candidates = paths[path]
+		}
+		for _, i := range candidates {
+			f := findings[i]
 			if rule.Scenario != "" && rule.Scenario != f.Scenario {
 				continue
 			}

@@ -15,6 +15,10 @@ type preparedSnapshot struct {
 	tables []state.Table
 }
 
+func (p *preparedSnapshot) matches(s *SnapshotMeta) bool {
+	return p != nil && p.name == s.Name && p.built.Equal(s.CreatedAt)
+}
+
 func (p *Project) prepareSnapshot(ctx context.Context, snapshot *SnapshotMeta) (*preparedSnapshot, error) {
 	if snapshot.State.Type != "sqlite" {
 		return nil, nil

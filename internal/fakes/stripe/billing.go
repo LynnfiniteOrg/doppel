@@ -153,9 +153,7 @@ func activeFilter(v string) filter {
 func asFilter(field string) func(string) filter { return func(v string) filter { return eq(field, v) } }
 
 var listers = map[string]func(*Fake, map[string]any) (object, *apiError){
-	"customers": func(f *Fake, p map[string]any) (object, *apiError) {
-		return f.listOf("/v1/customers", "cus", "customer", p, spec{"email": nil}, map[string]func(string) filter{"email": asFilter("email")})
-	},
+	"customers": (*Fake).listCustomers,
 	"payment_intents": func(f *Fake, p map[string]any) (object, *apiError) {
 		return f.listOf("/v1/payment_intents", "pi", "payment_intent", p, spec{"customer": nil}, map[string]func(string) filter{"customer": asFilter("customer")})
 	},
@@ -275,6 +273,9 @@ func (f *Fake) updateCustomer(id string, p map[string]any) (object, *apiError) {
 	}
 	for _, k := range []string{"email", "name", "description", "phone"} {
 		if v, ok := p[k].(string); ok {
+			if k == "email" && v != str(c, k) {
+				f.customersByEmail = nil
+			}
 			c[k] = nullable(v)
 		}
 	}

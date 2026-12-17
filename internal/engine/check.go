@@ -342,10 +342,15 @@ func (p *Project) Check(ctx context.Context, o CheckOptions) (*CheckResult, erro
 	}
 	same := sameCheckout(baseConfig.Dir, branchConfig.Dir)
 	cr := &checkRun{o: o, snap: snap, same: same, baseCheckout: newCheckout(len(baseConfig.Run.Setup) > 0), keeper: &forkKeeper{toFork: len(runnable) - firstWave}, disks: disks}
-	if tbls, ok := readStateDumpQuiet(snap.Path, snap.State); ok {
-		cr.snapCache = runTablesCache{snapTables: tbls, haveSnapTables: true}
+	if len(runnable) > 0 && snap.State.Type == "postgres" {
+		if tbls, ok := readStateDump(snap.Path, snap.State); ok {
+			cr.snapCache = &preparedSnapshot{name: snap.Name, built: snap.CreatedAt, tables: tbls}
+		}
 	}
 	unlockSnapshot()
+	if len(runnable) > 0 && snap.State.Type == "sqlite" {
+		cr.snapCache, _ = p.prepareSnapshot(ctx, snap)
+	}
 	cr.branchCheckout = cr.baseCheckout
 	if !same {
 		cr.branchCheckout = newCheckout(len(branchConfig.Run.Setup) > 0)
@@ -599,7 +604,7 @@ type checkRun struct {
 	o CheckOptions
 
 	snap      *SnapshotMeta
-	snapCache runTablesCache
+	snapCache *preparedSnapshot
 
 	same                         bool
 	baseCheckout, branchCheckout *checkout
@@ -862,14 +867,7 @@ func (p *Project) checkScenario(ctx context.Context, cr *checkRun, i int, s *Sce
 		}
 	}()
 
-	var prepared *preparedSnapshot
-	var prefetch sync.WaitGroup
-	prefetch.Go(func() {
-		if pre, err := p.prepareSnapshot(ctx, snap); err == nil {
-			prepared = pre
-		}
-	})
-	defer prefetch.Wait()
+	prepared := cr.snapCache
 	var baseErr, branchErr, controlErr error
 	var baseDump, branchDump, controlDump preparedFork
 	baseRun := func() {
@@ -918,8 +916,6 @@ func (p *Project) checkScenario(ctx context.Context, cr *checkRun, i int, s *Sce
 	if err := firstError(baseErr, branchErr, controlErr); err != nil {
 		return err
 	}
-
-	prefetch.Wait()
 
 	preparedForks := map[string]preparedFork{
 		f.base:    baseDump,

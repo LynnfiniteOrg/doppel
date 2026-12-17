@@ -39,14 +39,23 @@ func (p *Project) Snapshot(ctx context.Context, name string, o SnapshotOptions) 
 		return nil, err
 	}
 	final := p.snapshotDir(name)
-	if _, err := os.Stat(final); err == nil && !o.Replace {
-		msg := fmt.Sprintf("snapshot %q exists; pass --replace to rebuild it", name)
-		if m, err := p.LoadSnapshot(name); err == nil {
-			if stale, changes := p.staleness(m.Inputs); stale == inputs.Stale {
-				msg = fmt.Sprintf("snapshot %q exists and is stale (%s); pass --replace to rebuild it", name, inputs.Summary(changes))
-			}
+	if !o.Replace {
+		m, err := p.loadSnapshot(ctx, name)
+		if errors.Is(err, errInvalidSnapshotMetadata) {
+			return nil, errorf(ErrSnapshotExists, "snapshot %q exists (%v); pass --replace to rebuild it", name, err)
 		}
-		return nil, errorf(ErrSnapshotExists, "%s", msg)
+		if err != nil && !hasCode(err, ErrSnapshotNotFound) {
+			return nil, err
+		}
+		if _, statErr := os.Stat(final); m != nil || statErr == nil {
+			msg := fmt.Sprintf("snapshot %q exists; pass --replace to rebuild it", name)
+			if m != nil {
+				if stale, changes := p.staleness(m.Inputs); stale == inputs.Stale {
+					msg = fmt.Sprintf("snapshot %q exists and is stale (%s); pass --replace to rebuild it", name, inputs.Summary(changes))
+				}
+			}
+			return nil, errorf(ErrSnapshotExists, "%s", msg)
+		}
 	}
 	c := p.Config
 	fingerprint, fingerprintWarnings, err := p.fingerprint()
@@ -272,7 +281,7 @@ func (p *Project) buildSnapshot(ctx context.Context, running state.Running, dir,
 func (p *Project) setupAndSeed(ctx context.Context, fk *fakes.Set, in *inbox.Inbox, running state.Running, out *outbound.Proxy, act *record.Activity, vars map[string]string, logs string, clk *clock.Clock, warnings *[]string) error {
 	c := p.Config
 	for i, cmd := range c.Snapshot.Setup {
-		argv, env, err := p.command(c, cmd, fmt.Sprintf("setup/%d", i), withClock(vars, clk))
+		argv, env, err := p.command(c, cmd, fmt.Sprintf("setup/%d", i), withSetupClock(vars, clk))
 		if err != nil {
 			return err
 		}

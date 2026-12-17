@@ -1,9 +1,12 @@
 package engine
 
 import (
+	"context"
+	"errors"
 	"os"
 	"path/filepath"
 	"sort"
+	"strings"
 	"time"
 )
 
@@ -24,13 +27,26 @@ func (p *Project) Prune(olderThan time.Duration, dryRun bool) (*PruneResult, err
 		return nil, errorf(ErrUsage, "--older-than must be positive")
 	}
 	res := &PruneResult{DryRun: dryRun, Cutoff: time.Now().UTC().Add(-olderThan), Removed: []PrunedFork{}, Skipped: []PrunedFork{}}
-	l, err := p.List()
-	if err != nil {
+	if err := p.recoverPublications(context.Background()); err != nil {
+		return nil, err
+	}
+	if _, err := os.ReadDir(filepath.Join(p.Store, "snapshots")); err != nil && !errors.Is(err, os.ErrNotExist) {
+		return nil, err
+	}
+	entries, err := os.ReadDir(p.forksRoot())
+	if err != nil && !errors.Is(err, os.ErrNotExist) {
 		return nil, err
 	}
 	var old []PrunedFork
-	for _, f := range l.Forks {
-		used, err := p.lastUsed(f)
+	for _, e := range entries {
+		if !e.IsDir() || strings.HasPrefix(e.Name(), ".") {
+			continue
+		}
+		f, err := p.readForkMeta(e.Name(), e.Name())
+		if err != nil {
+			continue
+		}
+		used, err := p.lastUsed(*f)
 		if err != nil {
 			return nil, err
 		}
@@ -48,10 +64,10 @@ func (p *Project) Prune(olderThan time.Duration, dryRun bool) (*PruneResult, err
 		}
 		var removed bool
 		if dryRun {
-			l, err := p.lockFork(f.Name, false)
+			l, err := p.lockFork(f.Name, true)
 			if err == nil {
 				var m *ForkMeta
-				if m, err = p.LoadFork(f.Name); err == nil {
+				if m, err = p.readForkMeta(f.Name, f.Name); err == nil {
 					var keep bool
 					keep, err = keepFork(*m)
 					removed = !keep

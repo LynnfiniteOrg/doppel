@@ -1,8 +1,11 @@
 package diff
 
 import (
+	"encoding/json"
 	"fmt"
+	"maps"
 	"regexp"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -565,9 +568,36 @@ func (r *Report) compareItems(section string, a, b, c []map[string]any, haveCont
 	return r.compareEntries(section, itemEntries, a, b, c, haveControl, identity)
 }
 
+func identicalValue(a, b any) bool {
+	switch a := a.(type) {
+	case nil, bool, int, string, json.Number:
+		return a == b
+	case map[string]any:
+		b, ok := b.(map[string]any)
+		return ok && identicalObject(a, b)
+	case []any:
+		b, ok := b.([]any)
+		return ok && (a == nil) == (b == nil) && slices.EqualFunc(a, b, identicalValue)
+	}
+	return false
+}
+
+func identicalObject(a, b map[string]any) bool {
+	return (a == nil) == (b == nil) && maps.EqualFunc(a, b, identicalValue)
+}
+
 func (r *Report) compareEntries(section string, entries func([]map[string]any) []*entry, a, b, c []map[string]any, haveControl bool, identity func(map[string]any) string) []ItemDiff {
+	learnNoise := haveControl && !slices.EqualFunc(a, c, identicalObject)
+	if !learnNoise {
+		for len(a) > 0 && len(b) > 0 && identicalObject(a[0], b[0]) {
+			a, b = a[1:], b[1:]
+		}
+		if len(a) == 0 && len(b) == 0 {
+			return []ItemDiff{}
+		}
+	}
 	ea, eb := entries(a), entries(b)
-	if haveControl {
+	if learnNoise {
 		r.learn(section, ea, entries(c), pathsCompatible)
 		r.noiseNames(func(e *entry, leaf string) string {
 			if strings.HasPrefix(leaf, "path/") {
@@ -579,19 +609,25 @@ func (r *Report) compareEntries(section string, entries func([]map[string]any) [
 	n, m := len(ea), len(eb)
 	index := newSameIndex(eb)
 	sameAs := make([][]int, n)
+	var matchRows, matchCols int
 	for i, x := range ea {
-		sameAs[i] = index.of(x)
+		js := index.of(x)
+		sameAs[i] = js
+		if len(js) > 0 {
+			matchRows = i + 1
+			matchCols = max(matchCols, js[len(js)-1]+1)
+		}
 	}
 	same := func(i, j int) bool {
 		k := sort.SearchInts(sameAs[i], j)
 		return k < len(sameAs[i]) && sameAs[i][k] == j
 	}
-	down := make([]uint64, (n*m+63)/64)
-	below, row := make([]int32, m+1), make([]int32, m+1)
-	for i := n - 1; i >= 0; i-- {
-		row[m] = 0
+	down := make([]uint64, (matchRows*matchCols+63)/64)
+	below, row := make([]int32, matchCols+1), make([]int32, matchCols+1)
+	for i := matchRows - 1; i >= 0; i-- {
+		row[matchCols] = 0
 		k := len(sameAs[i]) - 1
-		for j := m - 1; j >= 0; j-- {
+		for j := matchCols - 1; j >= 0; j-- {
 			isSame := k >= 0 && sameAs[i][k] == j
 			if isSame {
 				k--
@@ -600,12 +636,16 @@ func (r *Report) compareEntries(section string, entries func([]map[string]any) [
 				row[j] = max(below[j], row[j+1])
 			}
 			if below[j] >= row[j+1] {
-				down[(i*m+j)/64] |= 1 << ((i*m + j) % 64)
+				pos := i*matchCols + j
+				down[pos/64] |= 1 << (pos % 64)
 			}
 		}
 		below, row = row, below
 	}
-	goesDown := func(i, j int) bool { return down[(i*m+j)/64]&(1<<((i*m+j)%64)) != 0 }
+	goesDown := func(i, j int) bool {
+		pos := i*matchCols + j
+		return i >= matchRows || j >= matchCols || down[pos/64]&(1<<(pos%64)) != 0
+	}
 	out := []ItemDiff{}
 	var onlyA, onlyB []*entry
 	shown := func(e, noiseFrom *entry) map[string]any {

@@ -35,6 +35,14 @@ func withClock(vars map[string]string, clk *clock.Clock) map[string]string {
 	return out
 }
 
+func withSetupClock(vars map[string]string, clk *clock.Clock) map[string]string {
+	out := withClock(vars, clk)
+	if clk.Steps() {
+		out["DOPPEL_INTERNAL_SETUP_CLOCK_FILE"] = out[clock.FileVar]
+	}
+	return out
+}
+
 func runClockBase(c *config.Config, snap SnapshotMeta, fork *ForkMeta) (time.Time, error) {
 	var fc forkClock
 	err := readJSON(filepath.Join(fork.Path, forkClockFile), &fc)

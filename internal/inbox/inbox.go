@@ -48,6 +48,8 @@ type Inbox struct {
 	entries []Entry
 	notify  chan struct{}
 	extract ExtractFunc
+	emails  map[string][]int
+	indexed int
 }
 
 var observedServices = map[string]bool{
@@ -208,6 +210,17 @@ func (in *Inbox) Wait(ctx context.Context, f Filter, count int) ([]Entry, int, b
 
 func (in *Inbox) filterLocked(f Filter) []Entry {
 	out := []Entry{}
+	if f.Kind == KindEmail && f.To != "" {
+		indexes := in.emailIndexes(bareAddress(f.To))
+		f.To = ""
+		for _, i := range indexes {
+			e := in.entries[i]
+			if e.Index > f.After && matches(e, f) {
+				out = append(out, e)
+			}
+		}
+		return out
+	}
 	start := 0
 	if f.After > 0 {
 		start = min(f.After, len(in.entries))
@@ -221,6 +234,33 @@ func (in *Inbox) filterLocked(f Filter) []Entry {
 		}
 	}
 	return out
+}
+
+func (in *Inbox) emailIndexes(address string) []int {
+	if address == "" {
+		return nil
+	}
+	if in.emails == nil {
+		in.emails = make(map[string][]int)
+	}
+	for i := in.indexed; i < len(in.entries); i++ {
+		e := in.entries[i]
+		if e.Kind != KindEmail {
+			continue
+		}
+		for _, field := range []string{"to", "cc", "bcc"} {
+			for _, raw := range stringSlice(e.Item[field]) {
+				for _, mail := range parseAddresses(raw) {
+					ids := in.emails[mail]
+					if len(ids) == 0 || ids[len(ids)-1] != i {
+						in.emails[mail] = append(ids, i)
+					}
+				}
+			}
+		}
+	}
+	in.indexed = len(in.entries)
+	return in.emails[address]
 }
 
 func matches(e Entry, f Filter) bool {

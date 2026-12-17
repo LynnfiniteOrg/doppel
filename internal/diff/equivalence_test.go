@@ -215,3 +215,89 @@ func TestMatchingGivesTheOldReportAtSize(t *testing.T) {
 		})
 	}
 }
+
+func TestReorderedMatchesExhaustiveSearch(t *testing.T) {
+	element := func(v any) *entry {
+		e := &entry{leaves: map[string]any{}}
+		flatten(v, "", e.leaves)
+		return e
+	}
+	exhaustive := func(a, c []any) bool {
+		for i, v := range a {
+			x := element(v)
+			same := scoreNaive(x, element(c[i]))
+			for j, w := range c {
+				if i != j && scoreNaive(x, element(w)) > same+1e-9 {
+					return true
+				}
+			}
+		}
+		return false
+	}
+	rng := rand.New(rand.NewSource(42))
+	values := []any{nil, false, true, 1, n("1"), n("1.0"), "1", "tok-a", "tok-b",
+		[]any{}, map[string]any{}, []any{1, 2}, []any{2, 1}, map[string]any{"path": "/a/b"}}
+	pick := func() any { return values[rng.Intn(len(values))] }
+	for trial := range 500 {
+		a, c := make([]any, 8), make([]any, 8)
+		for i := range a {
+			id, v := rng.Intn(4), pick()
+			a[i] = map[string]any{"id": n(fmt.Sprint(id)), "v": v, "stamp": "2026-01-01"}
+			c[i] = map[string]any{"id": id, "v": v, "stamp": "2026-01-02"}
+			switch rng.Intn(6) {
+			case 0:
+				a[i], c[i] = pick(), pick()
+			case 1:
+				c[i] = map[string]any{"id": id, "v": pick()}
+			case 2:
+				c[i] = a[i]
+			}
+		}
+		if trial%2 == 0 {
+			c[5], c[7] = c[7], c[5]
+		}
+		if got, want := reordered(a, c), exhaustive(a, c); got != want {
+			t.Fatalf("case %d: reordered(%#v, %#v) = %v, want %v", trial, a, c, got, want)
+		}
+	}
+}
+
+func TestReorderedAfterFirstSearch(t *testing.T) {
+	row := func(id any, label string) any {
+		return map[string]any{"id": id, "label": label}
+	}
+	a := []any{row(30, "a"), row(n("1"), "b"), row(1, "b")}
+	c := []any{row(30, "x"), row(1, "x"), row(1, "b")}
+	if !reordered(a, c) {
+		t.Fatal("the last row is a better match among equal numeric IDs")
+	}
+	c[2] = row(2, "b")
+	if reordered(a, c) {
+		t.Fatal("a tie must not count as reordering")
+	}
+	a = []any{"X", "prefix-one", "prefix-two"}
+	c = []any{"Y", "other", "prefix-two"}
+	if !reordered(a, c) {
+		t.Fatal("a partial string match can beat the same-position score")
+	}
+}
+
+func TestMatchingWithIdenticalPrefixAndControl(t *testing.T) {
+	side := func(name string, values ...any) *Side {
+		s := &Side{Name: name}
+		for _, v := range values {
+			s.Calls = append(s.Calls, call("app", record.Response, "GET", "/items", nil, v))
+		}
+		return s
+	}
+	for _, controlled := range []bool{false, true} {
+		equalReports(t, fmt.Sprintf("controlled=%v", controlled), func() (a, b, c *Side) {
+			a = side("a", "same", "same", "other", "same", "end", "removed")
+			b = side("b", "same", "same", "same", "other", "end", "added", "extra")
+			if controlled {
+				c = side("c", "same", "same", "other", "same", "end", "removed")
+			}
+			return a, b, c
+		})
+	}
+}

@@ -5,6 +5,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
@@ -202,7 +203,7 @@ func TestPublicationCrashHelper(t *testing.T) {
 
 func TestPublicationRecoversAfterProcessDeath(t *testing.T) {
 	for _, phase := range []string{"journal", "retired", "published"} {
-		for _, action := range []string{"check", "fork", "list", "collect"} {
+		for _, action := range []string{"check", "snapshot", "fork", "list", "collect"} {
 			t.Run(phase+"/"+action, func(t *testing.T) {
 				c := &config.Config{Dir: t.TempDir(), State: config.State{Type: "sqlite"}, App: config.App{Command: []string{"unused"}}, Scenarios: map[string]config.Scenario{"default": {Command: []string{"unused"}}}}
 				p := &Project{Store: t.TempDir(), Config: c}
@@ -244,6 +245,12 @@ func TestPublicationRecoversAfterProcessDeath(t *testing.T) {
 				}
 				c.Seed = "changed since recording"
 				switch action {
+				case "snapshot":
+					c.State.Databases = []string{"app.db"}
+					c.Snapshot.Setup = []config.Command{{filepath.Join(t.TempDir(), "must-not-run")}}
+					if _, err := p.Snapshot(t.Context(), "base", SnapshotOptions{}); !hasCode(err, ErrSnapshotExists) {
+						t.Fatalf("expected existing snapshot before setup, got %v", err)
+					}
 				case "check":
 					result, err := p.Check(context.Background(), CheckOptions{Code: c.Dir})
 					if !hasCode(err, "snapshot_stale") || result == nil || result.SnapshotBuilt {
@@ -279,6 +286,24 @@ func TestPublicationRecoversAfterProcessDeath(t *testing.T) {
 	}
 }
 
+func TestSnapshotCorruptMetadataSuggestsReplace(t *testing.T) {
+	p := newStore(t)
+	buildFixture(t, p, "base", time.Now().UTC(), keepExisting)
+	path := filepath.Join(p.snapshotDir("base"), "snapshot.json")
+	for _, data := range []string{`{`, `{"created_at":"invalid"}`} {
+		if err := os.WriteFile(path, []byte(data), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		_, err := p.Snapshot(t.Context(), "base", SnapshotOptions{})
+		if !hasCode(err, ErrSnapshotExists) || !strings.Contains(err.Error(), "snapshot.json") || !strings.Contains(err.Error(), "--replace") {
+			t.Fatalf("expected a rebuild hint for %q, got %v", data, err)
+		}
+		if got, err := os.ReadFile(path); err != nil || string(got) != data {
+			t.Fatalf("snapshot metadata changed without --replace: %q, %v", got, err)
+		}
+	}
+}
+
 func TestInvalidPublicationJournalStopsAutomaticRebuild(t *testing.T) {
 	p := &Project{Store: t.TempDir(), Config: &config.Config{Dir: t.TempDir(), Scenarios: map[string]config.Scenario{"default": {Command: []string{"unused"}}}}}
 	unlock, err := p.lockSnapshot(context.Background(), "base", true)
@@ -291,6 +316,16 @@ func TestInvalidPublicationJournalStopsAutomaticRebuild(t *testing.T) {
 	}
 	if _, err := p.Check(context.Background(), CheckOptions{Code: p.Config.Dir}); !hasCode(err, ErrSnapshotRecoveryFailed) {
 		t.Fatalf("invalid journal allowed a rebuild: %v", err)
+	}
+	buildPath := p.snapshotDir("base")
+	if err := os.MkdirAll(buildPath, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := writeJSON(filepath.Join(buildPath, "snapshot.json"), SnapshotMeta{Name: "base"}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := p.Snapshot(t.Context(), "base", SnapshotOptions{}); !hasCode(err, ErrSnapshotRecoveryFailed) {
+		t.Fatalf("existing snapshot masked publication failure: %v", err)
 	}
 	if _, err := os.Stat(p.publicationFile("base")); err != nil {
 		t.Fatalf("invalid journal was discarded: %v", err)

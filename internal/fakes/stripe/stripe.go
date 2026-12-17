@@ -23,22 +23,23 @@ import (
 const WebhookSecret = "whsec_doppel_fake_stripe_signing_secret"
 
 type Fake struct {
-	mu             sync.Mutex
-	file           string
-	data           data
-	clock          func() time.Time
-	rec            *record.Recorder
-	act            *record.Activity
-	hooks          *webhook.Queue
-	recorded       chan struct{}
-	webhook        string
-	appBase        string
-	webhookMu      sync.Mutex
-	client         *http.Client
-	base           string
-	idempotent     map[string]*idempotentResult
-	conn           connectRequest
-	connectWebhook string
+	mu               sync.Mutex
+	file             string
+	data             data
+	customersByEmail map[string][]object
+	clock            func() time.Time
+	rec              *record.Recorder
+	act              *record.Activity
+	hooks            *webhook.Queue
+	recorded         chan struct{}
+	webhook          string
+	appBase          string
+	webhookMu        sync.Mutex
+	client           *http.Client
+	base             string
+	idempotent       map[string]*idempotentResult
+	conn             connectRequest
+	connectWebhook   string
 }
 
 type data struct {
@@ -320,6 +321,9 @@ func (f *Fake) createCustomer(p map[string]any) object {
 		"description": nullable(str(p, "description")), "metadata": metadata(p),
 	}
 	f.data.Objects[c["id"].(string)] = c
+	if f.customersByEmail != nil {
+		f.indexCustomer(c)
+	}
 	return c
 }
 

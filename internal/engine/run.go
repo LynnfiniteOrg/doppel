@@ -20,6 +20,7 @@ import (
 	"github.com/LynnfiniteOrg/doppel/internal/clock"
 	"github.com/LynnfiniteOrg/doppel/internal/clone"
 	"github.com/LynnfiniteOrg/doppel/internal/config"
+	"github.com/LynnfiniteOrg/doppel/internal/diff"
 	"github.com/LynnfiniteOrg/doppel/internal/envvars"
 	"github.com/LynnfiniteOrg/doppel/internal/fakes"
 	"github.com/LynnfiniteOrg/doppel/internal/files"
@@ -174,17 +175,18 @@ type preparedFork struct {
 	runs      int
 	createdAt time.Time
 	tables    []state.Table
+	changes   diff.Changes
+}
+
+func (f preparedFork) matches(fork *ForkMeta, snap *SnapshotMeta, prepared *preparedSnapshot) bool {
+	return f.ok && fork.CreatedAt.Equal(f.createdAt) && fork.Runs == f.runs && fork.FailedRuns == 0 &&
+		(f.changes == nil || prepared.matches(snap))
 }
 
 type RunOptions struct {
 	Scenario          string
 	Code              string
 	MaxConcurrentRuns *int
-}
-
-type runTablesCache struct {
-	snapTables     []state.Table
-	haveSnapTables bool
 }
 
 func (p *Project) Run(ctx context.Context, forkName, scenarioName, codeDir string) (*RunResult, error) {
@@ -210,10 +212,10 @@ func (p *Project) codeConfig(codeDir string) (*config.Config, error) {
 }
 
 func (p *Project) runCoordinated(ctx context.Context, forkName string, opts RunOptions, co *checkout, capture *preparedFork, hooks *diskHooks) (*RunResult, error) {
-	return p.runCoordinatedCached(ctx, forkName, opts, co, capture, hooks, runTablesCache{})
+	return p.runCoordinatedCached(ctx, forkName, opts, co, capture, hooks, nil)
 }
 
-func (p *Project) runCoordinatedCached(ctx context.Context, forkName string, opts RunOptions, co *checkout, capture *preparedFork, hooks *diskHooks, cache runTablesCache) (*RunResult, error) {
+func (p *Project) runCoordinatedCached(ctx context.Context, forkName string, opts RunOptions, co *checkout, capture *preparedFork, hooks *diskHooks, cache *preparedSnapshot) (*RunResult, error) {
 	maxRuns, err := p.ResolveMaxConcurrentRuns(opts.MaxConcurrentRuns)
 	if err != nil {
 		return nil, err
@@ -362,7 +364,7 @@ func (p *Project) runCoordinatedCached(ctx context.Context, forkName string, opt
 	return res, err
 }
 
-func (p *Project) run(ctx context.Context, c *config.Config, snap SnapshotMeta, fork *ForkMeta, scenario config.Scenario, n int, res *RunResult, t *ticket, capture *preparedFork, hooks *diskHooks, cache runTablesCache) (err error) {
+func (p *Project) run(ctx context.Context, c *config.Config, snap SnapshotMeta, fork *ForkMeta, scenario config.Scenario, n int, res *RunResult, t *ticket, capture *preparedFork, hooks *diskHooks, cache *preparedSnapshot) (err error) {
 	base, err := runClockBase(c, snap, fork)
 	if err != nil {
 		return err
@@ -405,13 +407,12 @@ func (p *Project) run(ctx context.Context, c *config.Config, snap SnapshotMeta, 
 		return dumpRunningBefore(ctx, snap.State.Type, st, running, forkStateDir)
 	}
 	var beforeTables []state.Table
-	beforeOK := false
-	if n == 1 && len(c.Run.Setup) == 0 && cache.haveSnapTables {
-		beforeTables, beforeOK = cache.snapTables, true
+	fromSnapshot := n == 1 && len(c.Run.Setup) == 0 && cache.matches(&snap)
+	beforeOK := fromSnapshot
+	if fromSnapshot {
+		beforeTables = cache.tables
 	}
 	runErr := p.runSession(ctx, c, fork, running, dumpBefore, clk, scenario, n, res, t, hooks, &beforeTables, &beforeOK)
-	var liveTables []state.Table
-	haveLiveDump := false
 	var afterTables []state.Table
 	afterOK := false
 	var stopErr error
@@ -420,27 +421,16 @@ func (p *Project) run(ctx context.Context, c *config.Config, snap SnapshotMeta, 
 	if runErr == nil {
 		if ld, ok := running.(state.LiveDumper); ok {
 			dumpCtx, cancel := context.WithTimeout(ctx, 30*time.Second)
-			liveTables, haveLiveDump, stopErr = ld.DumpAndStop(dumpCtx)
+			afterTables, afterOK, stopErr = ld.DumpAndStop(dumpCtx)
 			cancel()
-			if haveLiveDump {
-				afterTables, afterOK = liveTables, true
-			} else if stopErr == nil {
-				if dumpAdapter, aerr := adapters.New(snap.State, nil); aerr == nil {
-					if dumped, derr := dumpState(ctx, dumpAdapter, filepath.Join(fork.Path, "state")); derr == nil {
-						afterTables, afterOK = dumped, true
-						liveTables, haveLiveDump = dumped, true
-					}
-				}
-			}
 		} else {
 			stopErr = running.Stop()
-			if stopErr == nil {
-				if dumpAdapter, aerr := adapters.New(snap.State, nil); aerr == nil {
-					if dumped, derr := dumpState(ctx, dumpAdapter, filepath.Join(fork.Path, "state")); derr == nil {
-						afterTables, afterOK = dumped, true
-						liveTables, haveLiveDump = dumped, true
-					}
-				}
+		}
+		if stopErr == nil && !afterOK {
+			if dumpAdapter, aerr := adapters.New(snap.State, nil); aerr == nil {
+				var derr error
+				afterTables, derr = dumpState(ctx, dumpAdapter, forkStateDir)
+				afterOK = derr == nil
 			}
 		}
 	} else {
@@ -455,19 +445,21 @@ func (p *Project) run(ctx context.Context, c *config.Config, snap SnapshotMeta, 
 	if stopErr != nil {
 		return fmt.Errorf("stop state: %w", stopErr)
 	}
-	if haveLiveDump && capture != nil {
-		*capture = preparedFork{ok: true, runs: n, createdAt: fork.CreatedAt, tables: liveTables}
-	}
 	calls, cerr := record.Load(filepath.Join(res.Dir, "calls.jsonl"))
 	callsOK := cerr == nil
 	if cerr != nil {
 		res.Warnings = append(res.Warnings, "load calls for coverage: "+cerr.Error())
 	}
-	tablesObserved := beforeOK && afterOK
-	if !tablesObserved {
-		beforeTables, afterTables = nil, nil
+	var changes diff.Changes
+	res.Coverage, changes = coverageAndChanges(calls, fakes.ConfiguredServices(c.Fakes), beforeTables, afterTables, callsOK, beforeOK && afterOK)
+	if afterOK && capture != nil {
+		*capture = preparedFork{ok: true, runs: n, createdAt: fork.CreatedAt}
+		if fromSnapshot {
+			capture.changes = changes
+		} else {
+			capture.tables = afterTables
+		}
 	}
-	res.Coverage = BuildCoverage(calls, fakes.ConfiguredServices(c.Fakes), beforeTables, afterTables, callsOK, tablesObserved)
 	return nil
 }
 
@@ -577,7 +569,7 @@ func (p *Project) runSession(ctx context.Context, c *config.Config, fork *ForkMe
 			return err
 		}
 		setupStart := time.Now()
-		err = p.runSetup(ctx, c, n, withClock(vars, clk), res.Dir)
+		err = p.runSetup(ctx, c, n, withSetupClock(vars, clk), res.Dir)
 		setupDone()
 		if res.Cost != nil {
 			res.Cost.Timings.SetupMS = time.Since(setupStart).Milliseconds()

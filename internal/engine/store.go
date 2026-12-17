@@ -155,16 +155,22 @@ func readJSON(path string, v any) error {
 	return json.Unmarshal(b, v)
 }
 
+var errInvalidSnapshotMetadata = errors.New("invalid snapshot.json")
+
 func (p *Project) LoadSnapshot(name string) (*SnapshotMeta, error) {
 	if err := checkName("snapshot", name); err != nil {
 		return nil, err
 	}
-	var m SnapshotMeta
-	if err := readJSON(filepath.Join(p.snapshotDir(name), "snapshot.json"), &m); err != nil {
+	data, err := os.ReadFile(filepath.Join(p.snapshotDir(name), "snapshot.json"))
+	if err != nil {
 		if errors.Is(err, os.ErrNotExist) {
 			return nil, errorf(ErrSnapshotNotFound, "no snapshot named %q", name)
 		}
 		return nil, err
+	}
+	var m SnapshotMeta
+	if err := json.Unmarshal(data, &m); err != nil {
+		return nil, fmt.Errorf("%w: %w", errInvalidSnapshotMetadata, err)
 	}
 	m.Path = p.snapshotDir(name)
 	return &m, nil
@@ -199,6 +205,16 @@ func (p *Project) LoadFork(name string) (*ForkMeta, error) {
 }
 
 func (p *Project) loadFork(name, canon string) (*ForkMeta, error) {
+	m, err := p.readForkMeta(name, canon)
+	if err != nil {
+		return nil, err
+	}
+	done, failed, _ := p.completedRuns(canon)
+	m.Runs, m.FailedRuns = len(done), len(failed)
+	return m, nil
+}
+
+func (p *Project) readForkMeta(name, canon string) (*ForkMeta, error) {
 	if err := p.forkExists(name); err != nil {
 		return nil, err
 	}
@@ -211,8 +227,6 @@ func (p *Project) loadFork(name, canon string) (*ForkMeta, error) {
 	}
 	m.Name = canon
 	m.Path = p.forkDir(canon)
-	done, failed, _ := p.completedRuns(canon)
-	m.Runs, m.FailedRuns = len(done), len(failed)
 	return &m, nil
 }
 
@@ -379,7 +393,7 @@ func (p *Project) removeForkIf(name string, keep func(ForkMeta) (bool, error)) (
 		return false, nil, err
 	}
 	if keep != nil {
-		m, err := p.LoadFork(name)
+		m, err := p.readForkMeta(name, p.canonicalForkName(name))
 		if err == nil {
 			var k bool
 			if k, err = keep(*m); err == nil && k {

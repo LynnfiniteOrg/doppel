@@ -42,6 +42,38 @@ func BenchmarkNewsletterDiff(b *testing.B) {
 	}
 }
 
+func BenchmarkControlResponseList(b *testing.B) {
+	for _, noisy := range []bool{false, true} {
+		b.Run(fmt.Sprintf("500/per_item_noise=%t", noisy), func(b *testing.B) {
+			side := func(name, stamp string, changed bool) *Side {
+				items := make([]any, 500)
+				for i := range items {
+					item := map[string]any{"id": n(fmt.Sprint(i)), "status": "paid", "amount": n("500")}
+					if noisy {
+						item["updated_at"] = stamp
+					}
+					if changed && i == len(items)/2 {
+						item["amount"] = n("550")
+					}
+					items[i] = item
+				}
+				body := map[string]any{"orders": items, "generated_at": stamp}
+				return &Side{Name: name, Calls: []record.Call{call("app", record.Response, "GET", "/orders", nil, body)}}
+			}
+			a := side("a", "2026-01-05T09:00:01Z", false)
+			branch := side("b", "2026-01-05T09:00:02Z", true)
+			control := side("c", "2026-01-05T09:00:03Z", false)
+			b.ReportAllocs()
+			for b.Loop() {
+				r := Compare(a, branch, control)
+				if len(r.Responses) != 1 || len(r.Responses[0].Fields) != 1 || r.Responses[0].Fields[0].Path != "response.orders[250].amount" {
+					b.Fatal("expected only the changed amount")
+				}
+			}
+		})
+	}
+}
+
 func TestLargeSectionDiffsQuickly(t *testing.T) {
 	for _, n := range []int{1000, 5000} {
 		a, same, changed := newsletter(n, "Issue 1"), newsletter(n, "Issue 1"), newsletter(n, "Issue 2")
