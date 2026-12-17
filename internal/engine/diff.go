@@ -229,7 +229,7 @@ func (p *Project) withForkReadPrepared(ctx context.Context, names []string, prep
 			return err
 		}
 		snaps[s.Path] = s
-		forkSnapshots[name] = s
+		forkSnapshots[f.Name] = s
 		status, changed := inputs.Check(s.Inputs, project)
 		stale = inputs.Worse(stale, status)
 		for _, change := range changed {
@@ -265,6 +265,7 @@ func (p *Project) withForkReadPrepared(ctx context.Context, names []string, prep
 		jobs = append(jobs, job{"fork:" + f.Name, forkSnapshots[f.Name], f, f.Path})
 	}
 	tables := map[string][]state.Table{}
+	readyChanges := map[string]diff.Changes{}
 	trees := map[string]*files.Tree{}
 	var mu sync.Mutex
 	var wg sync.WaitGroup
@@ -275,9 +276,10 @@ func (p *Project) withForkReadPrepared(ctx context.Context, names []string, prep
 			defer wg.Done()
 			st, err := adapters.New(j.snapshot.State, nil)
 			var t []state.Table
+			var delta diff.Changes
 			isSnapshot := strings.HasPrefix(j.key, "snapshot:")
 			if err == nil {
-				if isSnapshot && prepared != nil && prepared.name == j.snapshot.Name && prepared.built.Equal(j.snapshot.CreatedAt) {
+				if isSnapshot && prepared.matches(j.snapshot) {
 					t = prepared.tables
 				} else if isSnapshot {
 					if cached, ok := readStateDump(j.dir, j.snapshot.State); ok {
@@ -285,8 +287,9 @@ func (p *Project) withForkReadPrepared(ctx context.Context, names []string, prep
 					} else {
 						t, err = dumpState(ctx, st, filepath.Join(j.dir, "state"))
 					}
-				} else if pf, ok := preparedForks[j.fork.Name]; ok && pf.ok && j.fork.CreatedAt.Equal(pf.createdAt) && j.fork.Runs == pf.runs && j.fork.FailedRuns == 0 {
+				} else if pf := preparedForks[j.fork.Name]; pf.matches(j.fork, j.snapshot, prepared) {
 					t = pf.tables
+					delta = pf.changes
 					if onPreparedForkHit != nil {
 						onPreparedForkHit(j.fork.Name)
 					}
@@ -304,6 +307,9 @@ func (p *Project) withForkReadPrepared(ctx context.Context, names []string, prep
 				firstErr = fmt.Errorf("read %s: %w", j.key, err)
 			}
 			tables[j.key] = t
+			if delta != nil {
+				readyChanges[j.fork.Name] = delta
+			}
 			trees[j.key] = tree
 		}()
 	}
@@ -331,7 +337,10 @@ func (p *Project) withForkReadPrepared(ctx context.Context, names []string, prep
 				errs[i] = fmt.Errorf("read fork %s's baseline: %w", f.Name, err)
 				return
 			}
-			side.Changes = diff.Compute(base, tables["fork:"+f.Name])
+			side.Changes = readyChanges[f.Name]
+			if side.Changes == nil {
+				side.Changes = diff.Compute(base, tables["fork:"+f.Name])
+			}
 			sides[i] = side
 		})
 	}

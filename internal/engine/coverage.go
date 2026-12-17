@@ -68,6 +68,11 @@ func sortedKeysNonNil[K cmp.Ordered](m map[K]bool) []K {
 }
 
 func BuildCoverage(calls []record.Call, configuredFakes []string, before, after []state.Table, callsOK, tablesObserved bool) *Coverage {
+	cov, _ := coverageAndChanges(calls, configuredFakes, before, after, callsOK, tablesObserved)
+	return cov
+}
+
+func coverageAndChanges(calls []record.Call, configuredFakes []string, before, after []state.Table, callsOK, tablesObserved bool) (*Coverage, diff.Changes) {
 	cov := &Coverage{
 		Incomplete:      !callsOK,
 		Endpoints:       []EndpointCoverage{},
@@ -163,6 +168,7 @@ func BuildCoverage(calls []record.Call, configuredFakes []string, before, after 
 		sort.Strings(cov.UnusedFakes)
 	}
 
+	var changes diff.Changes
 	if tablesObserved {
 		known := map[string]bool{}
 		for _, t := range before {
@@ -171,7 +177,7 @@ func BuildCoverage(calls []record.Call, configuredFakes []string, before, after 
 		for _, t := range after {
 			known[t.Name] = true
 		}
-		changes := diff.Compute(before, after)
+		changes = diff.Compute(before, after)
 		touched := map[string]bool{}
 		for _, name := range slices.Sorted(maps.Keys(changes)) {
 			tc := changes[name]
@@ -206,7 +212,7 @@ func BuildCoverage(calls []record.Call, configuredFakes []string, before, after 
 		}
 	}
 
-	return cov
+	return cov, changes
 }
 
 func MergeCoverage(list ...*Coverage) *Coverage {

@@ -232,14 +232,6 @@ func writeStateDump(dir string, st config.State, tables []state.Table) error {
 }
 
 func readStateDump(dir string, st config.State) ([]state.Table, bool) {
-	tables, ok := readStateDumpQuiet(dir, st)
-	if ok && onStateDumpCacheHit != nil {
-		onStateDumpCacheHit(dir)
-	}
-	return tables, ok
-}
-
-func readStateDumpQuiet(dir string, st config.State) ([]state.Table, bool) {
 	if stateDumpEnvBypassed(st) {
 		return nil, false
 	}
@@ -288,6 +280,9 @@ func readStateDumpQuiet(dir string, st config.State) ([]state.Table, bool) {
 	}
 	if !stateFilesMatchMeta(filepath.Join(dir, "state"), d.Files) {
 		return nil, false
+	}
+	if onStateDumpCacheHit != nil {
+		onStateDumpCacheHit(dir)
 	}
 	return d.Tables, true
 }
