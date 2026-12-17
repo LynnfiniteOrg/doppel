@@ -25,8 +25,8 @@ jobs:
     # Only trusted same-repository changes can exercise the private install.
     if: >-
       (github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main') ||
-      (github.event.pull_request.head.repo.id == github.event.repository.id &&
-       contains(fromJSON('["OWNER","MEMBER","COLLABORATOR"]'), github.event.pull_request.author_association))
+      (github.event_name == 'pull_request' &&
+       github.event.pull_request.head.repo.id == github.event.repository.id)
     strategy:
       fail-fast: false
       matrix:
@@ -44,6 +44,9 @@ jobs:
           REV: ${{ github.event.pull_request.base.sha || github.sha }}
           INPUT_RUN: ${{ inputs.package_run }}
         run: |
+          # Private organization membership may be hidden in author_association.
+          access=$(gh api "repos/$GITHUB_REPOSITORY/collaborators/$GITHUB_ACTOR/permission" --jq .permission)
+          [[ "$access" == admin || "$access" == write ]]
           api="repos/$GITHUB_REPOSITORY/actions"
           PACKAGE="$INPUT_RUN"
           if [[ -z "$PACKAGE" ]]; then
