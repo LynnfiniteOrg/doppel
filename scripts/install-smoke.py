@@ -6,7 +6,6 @@ import io
 import json
 import os
 from pathlib import Path
-import re
 import shutil
 import subprocess
 import sys
@@ -42,15 +41,15 @@ def smoke(binary: Path, version: str, project: Path) -> None:
     print(f"{project.name}: verified executable, version {version} and init", flush=True)
 
 
-def pinned_version(binary: Path, rev: str) -> str:
+def pinned_version(binary: Path) -> str:
+    expected = (binary.parent / "module-version").read_text().strip()
     info = subprocess.check_output(["go", "version", "-m", binary], text=True)
     fields = [line.split() for line in info.splitlines()]
     versions = [row[2] for row in fields if row[:2] == ["mod", MODULE]]
-    if (["path", MODULE + "/cmd/doppel"] not in fields or len(versions) != 1 or
-            not re.fullmatch(r"v\d+\.\d+\.\d+-\d{14}-" + rev[:12], versions[0])):
+    if ["path", MODULE + "/cmd/doppel"] not in fields or versions != [expected]:
         raise SystemExit("go install produced the wrong command or module revision")
-    print(f"Private go install: {MODULE} {versions[0]}", flush=True)
-    return versions[0]
+    print(f"Private go install: {MODULE} {expected}", flush=True)
+    return expected
 
 
 def verify(data: bytes, digest: str) -> None:
@@ -99,7 +98,7 @@ def archive(root: Path, version: str) -> None:
 def main() -> None:
     rev, installed = sys.argv[1:]
     binary = Path(installed) / EXE
-    module_version = pinned_version(binary, rev)
+    module_version = pinned_version(binary)
     # Before the pinned-install guide, the CLI always printed dev and the
     # package workflow produced only Unix archives with seven-digit IDs.
     legacy = not Path("source/docs/install.md").exists()

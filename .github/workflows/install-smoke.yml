@@ -104,6 +104,8 @@ jobs:
         run: |
           mkdir "$GOBIN" "$GOMODCACHE" "$GOCACHE"
           go install -trimpath "github.com/LynnfiniteOrg/doppel/cmd/doppel@$REV"
+          # Let Go resolve the full commit, including tags and post-tag pseudo-versions.
+          go list -m -f '{{.Version}}' "github.com/LynnfiniteOrg/doppel@$REV" > "$GOBIN/module-version"
       - name: Build from the clean checkout
         working-directory: source
         env:
