@@ -9,6 +9,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/LynnfiniteOrg/doppel/internal/config"
 	"github.com/LynnfiniteOrg/doppel/internal/inputs"
 )
 
