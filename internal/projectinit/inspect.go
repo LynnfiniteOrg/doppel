@@ -55,6 +55,7 @@ type inspection struct {
 	envHints        map[string]string
 	readyHits       map[string]bool
 	rawScripts      map[string]string
+	nodePkgMgr      string
 	webhookPath     string
 	startScript     string
 	startCmd        string
@@ -214,7 +215,8 @@ func (ins *inspection) inspectManifests() {
 			if ins.repoFileExists("tsconfig.json") || ins.hasDep("typescript") || ins.hasDep("tsx") || ins.hasDep("ts-node") {
 				ins.detected.Language = "typescript"
 			}
-			ins.detected.PackageManager = detectNodePkgMgr(ins.dir)
+			ins.nodePkgMgr = detectNodePkgMgr(ins.dir)
+			ins.detected.PackageManager = ins.nodePkgMgr
 		}
 	}
 
@@ -460,6 +462,10 @@ func (ins *inspection) walkRepo() {
 		ins.entryFile = selectEntrypoint(ins.detected.Runtime, candidates)
 	}
 	ins.checkDjangoLibrary()
+	if ins.detected.Runtime == "node" && ins.railsBin && ins.entryFile == "" && ins.nodeStartScript() == "" {
+		ins.detected.Runtime, ins.detected.Language = "ruby", "ruby"
+		ins.detected.PackageManager = "bundler"
+	}
 
 	stubRT := stubRuntimeFor(ins.detected.Runtime, ins.entryFile)
 	slices.Sort(stubSeeds)
@@ -752,6 +758,15 @@ func (ins *inspection) detectServices() {
 	}
 }
 
+func (ins *inspection) nodeStartScript() string {
+	for _, key := range []string{"start", "serve", "dev"} {
+		if strings.TrimSpace(ins.rawScripts[key]) != "" {
+			return key
+		}
+	}
+	return ""
+}
+
 func (ins *inspection) detectCommands() {
 	if ins.django.library {
 		return
@@ -768,17 +783,14 @@ func (ins *inspection) detectCommands() {
 			ins.redactedScripts = appendUnique(ins.redactedScripts, key)
 		}
 	}
-	for _, key := range []string{"start", "serve", "dev"} {
-		if v, ok := ins.rawScripts[key]; ok && strings.TrimSpace(v) != "" {
-			ins.startScript = key
-			ins.startCmd = v
-			recordScript(key, v)
-			break
-		}
+	if key := ins.nodeStartScript(); key != "" {
+		ins.startScript = key
+		ins.startCmd = ins.rawScripts[key]
+		recordScript(key, ins.startCmd)
 	}
 	for _, key := range []string{"db:migrate", "migrate", "prisma:migrate"} {
 		if v, ok := ins.rawScripts[key]; ok && strings.TrimSpace(v) != "" {
-			ins.migrateCmd = scriptCommand(ins.detected.PackageManager, key, v)
+			ins.migrateCmd = scriptCommand(ins.nodePkgMgr, key, v)
 			recordScript(key, v)
 			break
 		}
@@ -801,7 +813,7 @@ func (ins *inspection) detectCommands() {
 		if v, ok := ins.rawScripts[key]; ok && strings.TrimSpace(v) != "" {
 			ins.seedFile = ""
 			ins.seedScriptBody = v
-			ins.seedCmd = scriptCommand(ins.detected.PackageManager, key, v)
+			ins.seedCmd = scriptCommand(ins.nodePkgMgr, key, v)
 			recordScript(key, v)
 			break
 		}
@@ -809,7 +821,7 @@ func (ins *inspection) detectCommands() {
 	for _, key := range []string{"scenario", "doppel:scenario"} {
 		if v, ok := ins.rawScripts[key]; ok && strings.TrimSpace(v) != "" {
 			ins.scenarioFile = ""
-			ins.scenarioCmd = scriptCommand(ins.detected.PackageManager, key, v)
+			ins.scenarioCmd = scriptCommand(ins.nodePkgMgr, key, v)
 			recordScript(key, v)
 			break
 		}

@@ -167,6 +167,49 @@ func TestInitNodeSQLiteExistingScripts(t *testing.T) {
 	}
 }
 
+func TestInitRailsWithPackageJSON(t *testing.T) {
+	for _, tc := range []struct {
+		name, pkg, entry, runtime, command string
+	}{
+		{"assets", `{"scripts":{"seed":"tsx seed.ts"},"devDependencies":{"tsx":"*"}}`, "", "ruby", "bundle exec rails server -b 127.0.0.1 -p ${DOPPEL_PORT}"},
+		{"script", `{"scripts":{"start":"node api.js"}}`, "", "node", "node api.js"},
+		{"entry", `{}`, "server.js", "node", "node server.js"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := t.TempDir()
+			files := map[string]string{
+				"Gemfile":      "gem 'rails'\ngem 'sqlite3'\n",
+				"bin/rails":    "",
+				"package.json": tc.pkg,
+				"yarn.lock":    "",
+			}
+			if tc.entry != "" {
+				files[tc.entry] = ""
+			}
+			writeTree(t, dir, files)
+			res, err := Run(Options{Dir: dir})
+			if err != nil {
+				t.Fatal(err)
+			}
+			cfg, err := config.Load(res.ConfigPath)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if res.Detected.Runtime != tc.runtime || strings.Join(cfg.App.Command, " ") != tc.command {
+				t.Fatalf("got runtime %q and command %q", res.Detected.Runtime, cfg.App.Command)
+			}
+			if tc.runtime == "ruby" && (res.Detected.Language != "ruby" || res.Detected.PackageManager != "bundler" ||
+				cfg.Env["DATABASE_URL"] != "sqlite3:${DOPPEL_SQLITE_PATH}" ||
+				len(cfg.Snapshot.Setup) != 2 ||
+				!slices.Equal(cfg.Snapshot.Setup[0], []string{"bundle", "exec", "rails", "db:migrate"}) ||
+				!slices.Equal(cfg.Snapshot.Setup[1], []string{"yarn", "run", "seed"}) ||
+				!slices.Equal(cfg.Scenarios["default"].Command, []string{"ruby", "doppel-scenario.rb"})) {
+				t.Fatalf("inconsistent Rails draft: %+v", res)
+			}
+		})
+	}
+}
+
 func TestInitFrameworkSQLiteURLs(t *testing.T) {
 	for _, tc := range []struct {
 		name  string
