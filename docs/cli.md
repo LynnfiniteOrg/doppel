@@ -68,6 +68,27 @@ existing project file (`.git`, manifests, source files, or script-referenced fil
 (`usage` error otherwise). Traversal through symlinks or collisions with existing directories are
 rejected with `usage` before any file is written.
 
+### Django projects
+
+Activate the project's Python environment and install the app or test dependencies.
+When a root `manage.py` identifies Django, `init` prefers it over frontend scripts.
+It follows a literal `DJANGO_SETTINGS_MODULE` before the bounded source scan, without
+running Python. It can recognize a literal default database, a SQLite `NAME` read
+from the environment, and simple `dj_database_url.config` defaults. An optional
+Postgres driver can still appear in `detected.databases`. Check `config.state.type`
+and `config.env` in `doppel init --dry-run --json` for the actual draft.
+
+Review settings imports, conditional overrides and environment selectors manually.
+For a fixed SQLite path, create the local settings module described by `init` in both
+checkouts before migrating. Confirm the database points to `DOPPEL_SQLITE_PATH`.
+For a reusable package, identify its demo or test site, check how it creates tables,
+allow `127.0.0.1` in local settings and choose an actual route for the seed and
+scenario. A test site with migrations disabled can use `python -m django migrate
+--run-syncdb --noinput` with `DJANGO_SETTINGS_MODULE` set. A readiness probe accepts
+HTTP responses below 500, including 400 and 404. Always inspect the recorded statuses.
+
+### Init JSON fields
+
 | Field | Type | Meaning |
 |---|---|---|
 | `dir` | string | Absolute directory path inspected. |

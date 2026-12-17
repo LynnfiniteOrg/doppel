@@ -264,7 +264,10 @@ func buildPlan(ins *inspection, repoDir, cfgDir, cfgRel string) initPlan {
 	if hasPostgres && !hasSQLite {
 		stateType = "postgres"
 	}
-	if hasPostgres && hasSQLite {
+	if ins.django.backend != "" {
+		stateType = ins.django.backend
+		steps = append(steps, fmt.Sprintf("Django settings %s default to %s. To override, change state.type and the matching env mappings together (doppel help config).", ins.django.module, stateType))
+	} else if hasPostgres && hasSQLite {
 		steps = append(steps, "Both sqlite and postgres were detected; drafted sqlite by default (switch state.type to \"postgres\" if preferred).")
 	}
 	if !hasPostgres && !hasSQLite {
@@ -283,6 +286,18 @@ func buildPlan(ins *inspection, repoDir, cfgDir, cfgRel string) initPlan {
 	}
 
 	wireDBEnv(ins, stateType, envMap, wired, &steps)
+	if ins.django.testProject {
+		if envMap["DJANGO_SETTINGS_MODULE"] == "" {
+			envMap["DJANGO_SETTINGS_MODULE"] = ins.django.module
+		}
+		steps = append(steps, "manage.py selects a Django test project. Install its test dependencies and review python -m django migrate --run-syncdb for apps without migrations.",
+			fmt.Sprintf("If the test project only allows localhost, create doppel_settings.py with 'from %s import *' and 'ALLOWED_HOSTS = [\"127.0.0.1\", \"localhost\"]' on separate lines. Set env.DJANGO_SETTINGS_MODULE to doppel_settings and choose a working test URL for readiness, seed and scenario.", ins.django.module))
+	}
+	if ins.djangoDir && ins.hasEnv("ALLOWED_HOSTS") {
+		appEnv["ALLOWED_HOSTS"] = "127.0.0.1,localhost"
+		wired["ALLOWED_HOSTS"] = "app.env.ALLOWED_HOSTS"
+		steps = append(steps, "Check that ALLOWED_HOSTS accepts comma-separated host names for local requests.")
+	}
 	if ins.prismaDir {
 		envMap["CHECKPOINT_DISABLE"] = "1"
 		envMap["PRISMA_HIDE_UPDATE_MESSAGE"] = "1"
@@ -395,15 +410,17 @@ func buildPlan(ins *inspection, repoDir, cfgDir, cfgRel string) initPlan {
 			unwired = append(unwired, name)
 		}
 	}
-	if len(unwired) > 0 {
+	if len(unwired) > 12 {
+		steps = append(steps, fmt.Sprintf("Review %d unwired environment names in detected.env_vars with init --dry-run --json. Supply only required local values in %s env.", len(unwired), cfgRel))
+	} else if len(unwired) > 0 {
 		steps = append(steps, fmt.Sprintf("Review unwired env vars and add deterministic local values in %s env if required at startup: %s.", cfgRel, strings.Join(unwired, ", ")))
 	}
-	nextCmd := "doppel snapshot && doppel check --code . --json"
+	configFlag := ""
 	if cfgRel != config.DefaultFile {
-		arg := shellQuote(cfgRel)
-		nextCmd = fmt.Sprintf("doppel snapshot --config %s && doppel check --config %s --code . --json", arg, arg)
+		configFlag = " --config " + shellQuote(cfgRel)
 	}
-	steps = append(steps, "Build the initial snapshot and run a baseline check: "+nextCmd)
+	steps = append(steps, "After reviewing the config, run doppel snapshot"+configFlag+" from the project directory.",
+		"Run doppel check"+configFlag+" --code . --json twice. Verify both runs succeeded and coverage.endpoints shows the intended paths and statuses. See doppel help check to compare a second checkout.")
 
 	cfg := map[string]any{
 		"name":  ins.detected.Name,
@@ -468,6 +485,23 @@ func buildPlan(ins *inspection, repoDir, cfgDir, cfgRel string) initPlan {
 }
 
 func wireDBEnv(ins *inspection, stateType string, envMap, wired map[string]string, steps *[]string) {
+	if key := ins.django.variable; key != "" {
+		value := "${" + envvars.SQLitePath + "}"
+		if stateType == "postgres" {
+			value = "${" + envvars.DatabaseURL + "}"
+		} else if ins.django.url {
+			value = "sqlite:///" + value
+		}
+		envMap[key] = value
+		wired[key] = "env." + key
+		*steps = append(*steps, fmt.Sprintf("Mapped env.%s to %s for setup, app and scenarios.", key, value))
+		return
+	}
+	if ins.django.needsOverride() {
+		envMap["DJANGO_SETTINGS_MODULE"] = "doppel_settings"
+		*steps = append(*steps, fmt.Sprintf("No SQLite path variable was detected. Before migrations, create doppel_settings.py with 'import os', 'from %s import *' and 'DATABASES[\"default\"][\"NAME\"] = os.environ[%q]' on separate lines. The draft selects it via env.DJANGO_SETTINGS_MODULE.", ins.django.module, envvars.SQLitePath))
+		return
+	}
 	if stateType == "postgres" {
 		anyDB := false
 		if ins.hasEnv("DATABASE_URL") {
@@ -655,6 +689,9 @@ func fakePlaceholder(kind string, cfg fake.Config, suffix string) string {
 }
 
 func chooseAppCommand(ins *inspection) ([]string, bool) {
+	if ins.djangoDir || ins.django.library {
+		return append(ins.django.command(), "runserver", "127.0.0.1:${" + envvars.Port + "}", "--noreload"), ins.django.library
+	}
 	if ins.startCmd != "" {
 		cmd := scriptCommand(ins.detected.PackageManager, ins.startScript, ins.startCmd)
 		return cmd, false
@@ -666,13 +703,10 @@ func chooseAppCommand(ins *inspection) ([]string, bool) {
 	case "node":
 		return []string{"node", "server.js"}, true
 	case "python":
-		if ins.djangoDir {
-			return []string{"python3", "manage.py", "runserver", "127.0.0.1:${" + envvars.Port + "}", "--noreload"}, false
-		}
 		if ins.anyDep("fastapi") {
 			return []string{"uvicorn", "main:app", "--host", "127.0.0.1", "--port", "${" + envvars.Port + "}"}, true
 		}
-		return []string{"python3", "app.py"}, true
+		return []string{pythonCommand(), "app.py"}, true
 	case "go":
 		return []string{"go", "run", "."}, false
 	case "ruby":
@@ -1065,7 +1099,7 @@ except urllib.error.HTTPError as err:
     if err.code >= 500:
         raise RuntimeError(f"seed probe failed: {err.code}") from err
 `, envvars.AppURL, readyPath)
-		return relPath, content, 0o644, []string{"python3", relPath}
+		return relPath, content, 0o644, []string{pythonCommand(), relPath}
 	case "go":
 		relPath = "doppel/seed/main.go"
 		content = fmt.Sprintf(`package main
@@ -1148,10 +1182,9 @@ try:
         if resp.status >= 500:
             raise RuntimeError(f"request failed: {resp.status}")
 except urllib.error.HTTPError as err:
-    if err.code >= 500:
-        raise RuntimeError(f"request failed: {err.code}") from err
+    raise RuntimeError(f"request failed: {err.code}. Check the scenario path and allowed hosts") from err
 `, envvars.AppURL, readyPath)
-		return relPath, content, 0o644, []string{"python3", relPath}
+		return relPath, content, 0o644, []string{pythonCommand(), relPath}
 	case "go":
 		relPath = "doppel/scenario/main.go"
 		content = fmt.Sprintf(`package main
