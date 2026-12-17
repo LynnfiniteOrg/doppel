@@ -199,6 +199,16 @@ func (p *Project) LoadFork(name string) (*ForkMeta, error) {
 }
 
 func (p *Project) loadFork(name, canon string) (*ForkMeta, error) {
+	m, err := p.readForkMeta(name, canon)
+	if err != nil {
+		return nil, err
+	}
+	done, failed, _ := p.completedRuns(canon)
+	m.Runs, m.FailedRuns = len(done), len(failed)
+	return m, nil
+}
+
+func (p *Project) readForkMeta(name, canon string) (*ForkMeta, error) {
 	if err := p.forkExists(name); err != nil {
 		return nil, err
 	}
@@ -211,8 +221,6 @@ func (p *Project) loadFork(name, canon string) (*ForkMeta, error) {
 	}
 	m.Name = canon
 	m.Path = p.forkDir(canon)
-	done, failed, _ := p.completedRuns(canon)
-	m.Runs, m.FailedRuns = len(done), len(failed)
 	return &m, nil
 }
 
@@ -379,7 +387,7 @@ func (p *Project) removeForkIf(name string, keep func(ForkMeta) (bool, error)) (
 		return false, nil, err
 	}
 	if keep != nil {
-		m, err := p.LoadFork(name)
+		m, err := p.readForkMeta(name, p.canonicalForkName(name))
 		if err == nil {
 			var k bool
 			if k, err = keep(*m); err == nil && k {
