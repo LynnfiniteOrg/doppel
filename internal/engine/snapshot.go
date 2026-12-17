@@ -272,7 +272,7 @@ func (p *Project) buildSnapshot(ctx context.Context, running state.Running, dir,
 func (p *Project) setupAndSeed(ctx context.Context, fk *fakes.Set, in *inbox.Inbox, running state.Running, out *outbound.Proxy, act *record.Activity, vars map[string]string, logs string, clk *clock.Clock, warnings *[]string) error {
 	c := p.Config
 	for i, cmd := range c.Snapshot.Setup {
-		argv, env, err := p.command(c, cmd, fmt.Sprintf("setup/%d", i), withClock(vars, clk))
+		argv, env, err := p.command(c, cmd, fmt.Sprintf("setup/%d", i), withSetupClock(vars, clk))
 		if err != nil {
 			return err
 		}

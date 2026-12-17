@@ -577,7 +577,7 @@ func (p *Project) runSession(ctx context.Context, c *config.Config, fork *ForkMe
 			return err
 		}
 		setupStart := time.Now()
-		err = p.runSetup(ctx, c, n, withClock(vars, clk), res.Dir)
+		err = p.runSetup(ctx, c, n, withSetupClock(vars, clk), res.Dir)
 		setupDone()
 		if res.Cost != nil {
 			res.Cost.Timings.SetupMS = time.Since(setupStart).Milliseconds()

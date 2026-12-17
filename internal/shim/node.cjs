@@ -98,6 +98,12 @@ if (!Number.isNaN(clock) && process.env.DOPPEL_CLOCK_FILE && clockStep > 0 && !N
     return Number(Atomics.load(cell, 0));
   };
   clockNow();
+  // Setup runs before the proxy starts. The first read already has the
+  // correct base, including a previous run's final clock on a reused fork.
+  if (process.env.DOPPEL_INTERNAL_SETUP_CLOCK_FILE === process.env.DOPPEL_CLOCK_FILE) {
+    if (fd !== undefined) fs.closeSync(fd);
+    clockNow = () => Number(Atomics.load(cell, 0));
+  }
   clockRequest = (number) => {
     const n = parseInt(number, 10); // "<n>.w<k>", a fake's delivery, keeps request n's time
     if (!(n >= 0)) return;
