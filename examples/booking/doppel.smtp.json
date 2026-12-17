@@ -1,0 +1,48 @@
+{
+  "name": "booking",
+  "state": { "type": "sqlite", "databases": ["booking.db"] },
+  "files": { "dirs": ["receipts"] },
+  "env": {
+    "BOOKING_FILES_DIR": "${DOPPEL_FILES_DIR}",
+    "DATABASE_PATH": "${DOPPEL_SQLITE_PATH}",
+    "STRIPE_API_BASE": "${DOPPEL_FAKE_STRIPE_URL}",
+    "STRIPE_SECRET_KEY": "sk_test_doppel",
+    "STRIPE_WEBHOOK_SECRET": "${DOPPEL_FAKE_STRIPE_WEBHOOK_SECRET}",
+    "SMTP_HOST": "${DOPPEL_FAKE_SMTP_HOST}",
+    "SMTP_PORT": "${DOPPEL_FAKE_SMTP_PORT}",
+    "SMTP_USER": "booking",
+    "SMTP_PASSWORD": "any password",
+    "TWILIO_API_BASE": "${DOPPEL_FAKE_SMS_URL}",
+    "TWILIO_ACCOUNT_SID": "AC00000000000000000000000000000001",
+    "TWILIO_AUTH_TOKEN": "${DOPPEL_FAKE_SMS_AUTH_TOKEN}",
+    "S3_ENDPOINT": "${DOPPEL_FAKE_S3_URL}",
+    "AWS_REGION": "us-east-1",
+    "AWS_ACCESS_KEY_ID": "doppel",
+    "AWS_SECRET_ACCESS_KEY": "doppel-secret"
+  },
+  "snapshot": {
+    "setup": [["node", "--experimental-strip-types", "--experimental-sqlite", "--no-warnings", "src/seed.ts"]],
+    "inputs": ["src/db.ts", "src/files.ts"]
+  },
+  "app": {
+    "command": ["node", "--experimental-strip-types", "--experimental-sqlite", "--no-warnings", "src/server.ts"],
+    "env": { "PORT": "${DOPPEL_PORT}", "PUBLIC_URL": "${DOPPEL_APP_URL}" },
+    "ready": { "path": "/health", "timeout": "30s" }
+  },
+  "scenarios": {
+    "default": {
+      "command": ["node", "--experimental-strip-types", "--experimental-sqlite", "--no-warnings", "scenario.ts"],
+      "env": { "APP_URL": "${DOPPEL_APP_URL}" }
+    },
+    "double-booking": {
+      "command": ["node", "--experimental-strip-types", "--experimental-sqlite", "--no-warnings", "scenario-double-booking.ts"],
+      "env": { "APP_URL": "${DOPPEL_APP_URL}" }
+    }
+  },
+  "fakes": {
+    "stripe": { "webhook_path": "/webhooks/stripe" },
+    "mail": { "provider": "smtp" },
+    "sms": { "provider": "twilio" },
+    "s3": { "buckets": ["invoices"] }
+  }
+}

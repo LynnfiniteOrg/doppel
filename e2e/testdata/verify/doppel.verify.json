@@ -1,0 +1,28 @@
+{
+  "name": "verify",
+  "state": { "type": "sqlite", "databases": ["verify.db"] },
+  "env": {
+    "DATABASE_PATH": "${DOPPEL_SQLITE_PATH}",
+    "TWILIO_API_BASE": "${DOPPEL_FAKE_SMS_URL}",
+    "TWILIO_ACCOUNT_SID": "AC00000000000000000000000000000001",
+    "TWILIO_AUTH_TOKEN": "${DOPPEL_FAKE_SMS_AUTH_TOKEN}"
+  },
+  "snapshot": {
+    "setup": [["node", "--experimental-sqlite", "--no-warnings", "verify/seed.mjs"]],
+    "inputs": ["verify/common.mjs"]
+  },
+  "app": {
+    "command": ["node", "--experimental-sqlite", "--no-warnings", "verify/server.mjs"],
+    "env": { "PORT": "${DOPPEL_PORT}" },
+    "ready": { "path": "/health", "timeout": "30s" }
+  },
+  "scenarios": {
+    "default": {
+      "command": ["node", "--no-warnings", "verify/scenario.mjs"],
+      "env": { "APP_URL": "${DOPPEL_APP_URL}" }
+    }
+  },
+  "fakes": {
+    "sms": { "provider": "twilio" }
+  }
+}

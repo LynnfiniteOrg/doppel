@@ -1,0 +1,10 @@
+/bin/
+.doppel*/
+node_modules/
+*.sqlite
+*.sqlite-*
+.DS_Store
+examples/booking/data/
+examples/booking/.providers/
+__pycache__/
+*.pyc

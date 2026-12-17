@@ -1,0 +1,23 @@
+{
+  "name": "pocketbase",
+  "runtime": { "image": "doppel-runtime:local" },
+  "state": { "type": "sqlite", "databases": ["data.db", "auxiliary.db"] },
+  "env": {
+    "PB_ADMIN_EMAIL": "admin@example.com",
+    "PB_ADMIN_PASSWORD": "doppel-admin-password"
+  },
+  "snapshot": {
+    "setup": [["./pocketbase", "superuser", "upsert", "${PB_ADMIN_EMAIL}", "${PB_ADMIN_PASSWORD}", "--dir", "${DOPPEL_STATE_DIR}"]],
+    "seed": [["node", "seed.mjs"]]
+  },
+  "app": {
+    "command": [
+      "./pocketbase", "serve", "--http", "127.0.0.1:${DOPPEL_PORT}", "--dir", "${DOPPEL_STATE_DIR}",
+      "--hooksDir", "pb_hooks", "--hooksWatch=false", "--migrationsDir", "pb_migrations"
+    ],
+    "ready": { "log": "Server started at", "timeout": "30s" }
+  },
+  "scenarios": {
+    "default": { "command": ["node", "scenario.mjs"], "env": { "APP_URL": "${DOPPEL_APP_URL}" } }
+  }
+}

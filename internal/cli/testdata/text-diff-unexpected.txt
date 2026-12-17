@@ -1,0 +1,19 @@
+a and b: 2 expected, 1 unexpected, 1 unmet expectations
+
+unexpected
+  responses: changed response: GET /robots.txt -> 200
+    response:
+    --- a/response
+    +++ b/response
+    @@ -1,2 +1,2 @@
+     User-agent: *
+    -Allow: /
+    +Disallow: /private
+
+unmet expectations
+  saved:responses:3: responses: changed response: GET /robots.txt -> 200 (1 more expected)
+    no matching difference
+
+expected
+  database: posts id=7, column html (saved:database:1)
+  responses: changed response: GET / -> 200 (saved:responses:2)

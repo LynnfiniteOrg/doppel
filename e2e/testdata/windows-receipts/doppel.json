@@ -1,0 +1,17 @@
+{
+  "name": "receipts",
+  "state": {"type": "sqlite"},
+  "clock": "2025-04-01T01:00:00.125+01:00",
+  "clock_step": "250ms",
+  "snapshot": {
+    "setup": [["cl", "/nologo", "/FI${DOPPEL_WINDOWS_SHIM}", "/Fe${TEMP}\\receipts.exe", "/Fo${TEMP}\\receipts.obj", "receipts.c", "ole32.lib", "bcrypt.lib"]]
+  },
+  "run": {
+    "setup": [["cl", "/nologo", "/FI${DOPPEL_WINDOWS_SHIM}", "/Fe${TEMP}\\receipts.exe", "/Fo${TEMP}\\receipts.obj", "receipts.c", "ole32.lib", "bcrypt.lib"]]
+  },
+  "app": {
+    "command": ["${TEMP}\\receipts.exe"],
+    "ready": {"log": "APP_READY"}
+  },
+  "scenarios": {"default": {"replay": "orders.json"}}
+}

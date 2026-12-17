@@ -1,0 +1,27 @@
+{
+  "name": "scheduler",
+  "state": { "type": "sqlite", "databases": ["scheduler.db"] },
+  "env": {
+    "DATABASE_PATH": "${DOPPEL_SQLITE_PATH}",
+    "GOOGLE_SERVICE_ACCOUNT": "${DOPPEL_FAKE_GCAL_SERVICE_ACCOUNT}"
+  },
+  "snapshot": {
+    "seed": [["node", "--no-warnings", "scheduler/seed.mjs"]]
+  },
+  "app": {
+    "command": ["node", "--experimental-sqlite", "--no-warnings", "scheduler/server.mjs"],
+    "env": { "PORT": "${DOPPEL_PORT}" },
+    "ready": { "path": "/health", "timeout": "30s" }
+  },
+  "scenarios": {
+    "default": {
+      "command": ["node", "--no-warnings", "scheduler/scenario.mjs"],
+      "env": {
+        "APP_URL": "${DOPPEL_APP_URL}",
+        "GCAL_URL": "${DOPPEL_FAKE_GCAL_URL}",
+        "CALENDAR": "firebase-adminsdk-doppel@booking-demo.iam.gserviceaccount.com"
+      }
+    }
+  },
+  "fakes": { "gcal": { "project_id": "booking-demo", "time_zone": "Europe/London" } }
+}

@@ -1,0 +1,66 @@
+{
+  "name": "ghost",
+  "state": { "type": "sqlite", "databases": ["ghost.db"] },
+  "files": { "dirs": ["content/data", "content/images", "content/media", "content/files", "content/settings", "content/public", "content/logs"] },
+  "env": {
+    "NODE_ENV": "development",
+    "GHOST_URL": "${DOPPEL_APP_PUBLIC_URL}",
+    "GHOST_OWNER_EMAIL": "owner@ghost.doppel.test",
+    "GHOST_OWNER_PASSWORD": "Lantern-Orchard-4821",
+    "GHOST_STRIPE_SECRET_KEY": "sk_test_doppelghost",
+    "GHOST_STRIPE_PUBLISHABLE_KEY": "pk_test_doppelghost",
+    "GHOST_SEED_PAID": "16",
+    "GHOST_WEBHOOK_TARGET": "${DOPPEL_FAKE_WEBHOOKS_URL}/ghost",
+    "privacy__useGravatar": "false",
+    "database__client": "better-sqlite3",
+    "database__connection__filename": "${DOPPEL_SQLITE_PATH}"
+  },
+  "snapshot": {
+    "setup": [
+      ["node", "node_modules/knex-migrator/bin/knex-migrator-init"],
+      ["node", "doppel-setup.mjs"]
+    ],
+    "seed": [["node", "doppel-seed.mjs"]],
+    "inputs": ["doppel-lib.mjs"]
+  },
+  "app": {
+    "command": ["node", "index.js"],
+    "host": "ghost.doppel.test",
+    "env": {
+      "url": "${GHOST_URL}",
+      "server__host": "127.0.0.1",
+      "server__port": "${DOPPEL_PORT}",
+      "paths__contentPath": "${DOPPEL_FILES_DIR}/content",
+      "logging__transports": "[\"stdout\"]",
+      "mail__transport": "SMTP",
+      "mail__from": "Doppel Gazette <noreply@ghost.doppel.test>",
+      "mail__options__host": "${DOPPEL_FAKE_SMTP_HOST}",
+      "mail__options__port": "${DOPPEL_FAKE_SMTP_PORT}",
+      "mail__options__secure": "false",
+      "mail__options__ignoreTLS": "true",
+      "milestones__members": "[]",
+      "milestones__arr": "[]",
+      "stripeDirect": "true",
+      "WEBHOOK_SECRET": "${DOPPEL_FAKE_STRIPE_WEBHOOK_SECRET}"
+    },
+    "ready": { "log": "Ghost booted in", "timeout": "180s" }
+  },
+  "scenarios": {
+    "newsletter": { "command": ["node", "doppel-scenario.mjs", "newsletter"] },
+    "signup": { "command": ["node", "doppel-scenario.mjs", "signup"] },
+    "checkout": { "command": ["node", "doppel-scenario.mjs", "checkout"] },
+    "webhook": { "command": ["node", "doppel-scenario.mjs", "webhook"] },
+    "upload": { "command": ["node", "doppel-scenario.mjs", "upload"] },
+    "browse": { "command": ["node", "doppel-scenario.mjs", "browse"] }
+  },
+  "fakes": {
+    "stripe": { "webhook_path": "/members/webhooks/stripe/" },
+    "mail": { "provider": "smtp" },
+    "mailgun": {},
+    "webhooks": {},
+    "slack": {}
+  },
+  "clock": "2026-11-02T09:00:00Z",
+  "clock_step": "1s",
+  "seed": "ghost"
+}

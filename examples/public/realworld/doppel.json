@@ -1,0 +1,26 @@
+{
+  "name": "realworld",
+  "state": { "type": "postgres", "database": "realworld" },
+  "env": {
+    "DATABASE_URL": "${DOPPEL_DATABASE_URL}",
+    "JWT_SECRET": "doppel-jwt-secret",
+    "NODE_ENV": "production",
+    "CHECKPOINT_DISABLE": "1",
+    "PRISMA_HIDE_UPDATE_MESSAGE": "1"
+  },
+  "snapshot": {
+    "setup": [["npx", "--no-install", "prisma", "migrate", "deploy"]],
+    "seed": [["node", "doppel-seed.mjs"]]
+  },
+  "app": {
+    "command": ["node", "dist/api/main.js"],
+    "env": { "PORT": "${DOPPEL_PORT}" },
+    "ready": { "path": "/", "timeout": "60s" }
+  },
+  "scenarios": {
+    "default": {
+      "command": ["node", "doppel-scenario.mjs"],
+      "env": { "APP_URL": "${DOPPEL_APP_URL}" }
+    }
+  }
+}

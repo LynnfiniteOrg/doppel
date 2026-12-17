@@ -1,0 +1,27 @@
+{
+  "name": "stable",
+  "state": { "type": "sqlite", "databases": ["stable.db"] },
+  "env": {
+    "DATABASE_PATH": "${DOPPEL_SQLITE_PATH}",
+    "PROBE_URL": "${DOPPEL_FAKE_PROBE_URL}"
+  },
+  "snapshot": {
+    "setup": [["node", "--experimental-sqlite", "--no-warnings", "stable/migrate.mjs"]],
+    "seed": [["node", "--no-warnings", "stable/seed.mjs"]],
+    "inputs": ["stable/common.mjs"]
+  },
+  "app": {
+    "command": ["node", "--experimental-sqlite", "--no-warnings", "stable/server.mjs"],
+    "env": { "PORT": "${DOPPEL_PORT}" },
+    "ready": { "path": "/health", "timeout": "30s" }
+  },
+  "scenarios": {
+    "default": {
+      "command": ["node", "--no-warnings", "stable/scenario.mjs"],
+      "env": { "APP_URL": "${DOPPEL_APP_URL}" }
+    }
+  },
+  "fakes": {
+    "probe": {}
+  }
+}

@@ -1,0 +1,26 @@
+{
+  "name": "marketplace",
+  "state": { "type": "sqlite", "databases": ["marketplace.db"] },
+  "env": {
+    "DATABASE_PATH": "${DOPPEL_SQLITE_PATH}",
+    "STRIPE_SECRET_KEY": "sk_test_doppel"
+  },
+  "snapshot": {
+    "setup": [["node", "--experimental-sqlite", "--no-warnings", "marketplace/seed.mjs"]],
+    "inputs": ["marketplace/common.mjs"]
+  },
+  "app": {
+    "command": ["node", "--experimental-sqlite", "--no-warnings", "marketplace/server.mjs"],
+    "env": { "PORT": "${DOPPEL_PORT}", "BASE_URL": "${DOPPEL_APP_URL}" },
+    "ready": { "path": "/health", "timeout": "30s" }
+  },
+  "scenarios": {
+    "default": {
+      "command": ["node", "--no-warnings", "marketplace/scenario.mjs"],
+      "env": { "APP_URL": "${DOPPEL_APP_URL}" }
+    }
+  },
+  "fakes": {
+    "stripe": {}
+  }
+}

@@ -1,0 +1,28 @@
+{
+  "name": "billing",
+  "state": { "type": "sqlite", "databases": ["billing.db"] },
+  "env": {
+    "DATABASE_PATH": "${DOPPEL_SQLITE_PATH}",
+    "STRIPE_API_BASE": "${DOPPEL_FAKE_STRIPE_URL}",
+    "STRIPE_SECRET_KEY": "sk_test_doppel",
+    "STRIPE_WEBHOOK_SECRET": "${DOPPEL_FAKE_STRIPE_WEBHOOK_SECRET}"
+  },
+  "snapshot": {
+    "setup": [["node", "--experimental-sqlite", "--no-warnings", "billing/seed.mjs"]],
+    "inputs": ["billing/common.mjs"]
+  },
+  "app": {
+    "command": ["node", "--experimental-sqlite", "--no-warnings", "billing/server.mjs"],
+    "env": { "PORT": "${DOPPEL_PORT}", "BASE_URL": "${DOPPEL_APP_URL}" },
+    "ready": { "path": "/health", "timeout": "30s" }
+  },
+  "scenarios": {
+    "default": {
+      "command": ["node", "--no-warnings", "billing/scenario.mjs"],
+      "env": { "APP_URL": "${DOPPEL_APP_URL}" }
+    }
+  },
+  "fakes": {
+    "stripe": { "webhook_path": "/webhooks/stripe" }
+  }
+}

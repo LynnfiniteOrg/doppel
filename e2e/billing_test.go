@@ -1,0 +1,241 @@
+package e2e
+
+import (
+	"os"
+	"path/filepath"
+	"strconv"
+	"strings"
+	"testing"
+
+	"github.com/LynnfiniteOrg/doppel/internal/record"
+)
+
+func stripeTrace(t *testing.T, r runOut) []string {
+	t.Helper()
+	var out []string
+	for _, c := range serviceCalls(t, filepath.Join(r.Dir, "calls.jsonl"), "stripe") {
+		if c.Kind == record.Webhook {
+			out = append(out, "webhook "+c.Request.(map[string]any)["type"].(string)+" "+strconv.Itoa(c.Status))
+		} else {
+			out = append(out, c.Method+" "+c.Path+" "+strconv.Itoa(c.Status))
+		}
+	}
+	return out
+}
+
+func TestStripeBilling(t *testing.T) {
+	t.Parallel()
+	b := backend{"sqlite", "doppel.billing.json"}
+	e := &env{t: t, b: b, app: fixtureApp(t, "billing", "", "", ""), store: filepath.Join(t.TempDir(), "store")}
+	e.snapshot("base")
+	a := e.run(e.fork("base", "a").Name, "")
+	other := e.run(e.fork("base", "b").Name, "")
+
+	for _, r := range []runOut{a, other} {
+		trace := strings.Join(stripeTrace(t, r), "\n")
+		want := strings.Join([]string{
+			"POST /v1/checkout/sessions 200",
+			"GET /checkout/cs_doppel00000000000001 303",
+			"webhook customer.subscription.created 200",
+			"webhook payment_intent.succeeded 200",
+			"webhook invoice.paid 200",
+			"webhook invoice.payment_succeeded 200",
+			"webhook checkout.session.completed 200",
+			"GET /v1/checkout/sessions/cs_doppel00000000000001 200",
+			"GET /v1/subscriptions/sub_doppel00000000000001 200",
+		}, "\n")
+		if !strings.Contains(trace, want) {
+			t.Fatalf("fork %s: Stripe calls\n%s\nlack\n%s", r.Fork, trace, want)
+		}
+		for _, w := range []string{
+			"GET /checkout/cs_doppel00000000000002/cancel 303",
+			"GET /checkout/cs_doppel00000000000003 303",
+			"POST /v1/subscriptions/sub_doppel00000000000002 200\nwebhook customer.subscription.updated 200",
+			"POST /v1/billing_portal/configurations 200\nPOST /v1/billing_portal/sessions 200\nGET /billing_portal/bps_doppel00000000000001 303",
+			"DELETE /v1/subscriptions/sub_doppel00000000000002 200\nwebhook customer.subscription.deleted 200",
+		} {
+			if !strings.Contains(trace, w) {
+				t.Fatalf("fork %s: Stripe calls\n%s\nlack\n%s", r.Fork, trace, w)
+			}
+		}
+		if !strings.Contains(r.Output, `GET /users/2/invoices [{"id":"in_doppel00000000000002","amount_paid":0,"status":"paid"}]`) {
+			t.Fatalf("fork %s output:\n%s", r.Fork, r.Output)
+		}
+		if !strings.Contains(r.Output, `{"plan":"Plus","status":"active","card":"4242"}`) ||
+			!strings.Contains(r.Output, `{"plan":"Base","status":"trialing","card":"4242"}`) {
+			t.Fatalf("fork %s output:\n%s", r.Fork, r.Output)
+		}
+	}
+	tables := map[string]int{}
+	for _, table := range e.dump(filepath.Join(e.store, "forks", a.Fork, "state")) {
+		tables[table.Name] = len(table.Rows)
+		if table.Name == "users" {
+			for _, row := range table.Rows {
+				if row["status"] == nil || row["plan"] == nil {
+					t.Fatalf("users: %v", table.Rows)
+				}
+			}
+		}
+	}
+	if tables["users"] != 2 || tables["subscriptions"] != 2 || tables["invoices"] != 2 || tables["events"] < 12 {
+		t.Fatalf("tables: %v", tables)
+	}
+	if d := e.diff(a.Fork, other.Fork); !d.Equal {
+		t.Fatalf("the same code must give an empty diff: %+v", d)
+	}
+
+	changed := fixtureApp(t, "billing", "billing/server.mjs", `plus: "plus_monthly"`, `plus: "base_monthly"`)
+	c := e.run(e.fork("base", "c").Name, changed)
+	d := e.diff(a.Fork, c.Fork)
+	if d.Equal || len(d.Calls) == 0 || len(d.Database) == 0 || len(d.Responses) == 0 {
+		t.Fatalf("a different plan must show in the diff: %+v", d)
+	}
+	report, _ := e.doppel("diff", a.Fork, c.Fork)
+	for _, w := range []string{"price_doppel00000000000002", "trialing", "customer.subscription.updated"} {
+		if !strings.Contains(string(report), w) {
+			t.Fatalf("the diff lacks %q:\n%s", w, report)
+		}
+	}
+}
+
+func TestStripeBillingLegacy(t *testing.T) {
+	t.Parallel()
+	b := backend{"sqlite", "doppel.legacy.json"}
+	e := &env{t: t, b: b, app: fixtureApp(t, "billing", "", "", ""), store: filepath.Join(t.TempDir(), "store")}
+	e.snapshot("base")
+	a := e.run(e.fork("base", "a").Name, "")
+	other := e.run(e.fork("base", "b").Name, "")
+
+	for _, r := range []runOut{a, other} {
+		trace := strings.Join(stripeTrace(t, r), "\n")
+		for _, w := range []string{
+			strings.Join([]string{
+				"POST /v1/checkout/sessions 200",
+				"GET /checkout/cs_doppel00000000000001 303",
+				"webhook customer.subscription.created 200",
+				"webhook payment_intent.succeeded 200",
+				"webhook invoice.paid 200",
+				"webhook invoice.payment_succeeded 200",
+				"GET /v1/customers/cus_doppel00000000000001 200",
+				"webhook checkout.session.completed 200",
+				"GET /v1/checkout/sessions/cs_doppel00000000000001 200",
+			}, "\n"),
+			"GET /checkout/cs_doppel00000000000003 303\nwebhook setup_intent.succeeded 200\nGET /v1/setup_intents/seti_doppel00000000000001 200",
+			"POST /v1/payment_methods/pm_doppel00000000000003/attach 200\nPOST /v1/subscriptions/sub_doppel00000000000001 200",
+		} {
+			if !strings.Contains(trace, w) {
+				t.Fatalf("fork %s: Stripe calls\n%s\nlack\n%s", r.Fork, trace, w)
+			}
+		}
+		for _, w := range []string{
+			`{"email":"ada@example.com","status":"active","trial_end":null,"card":"4242","attribution":"/pricing/"}`,
+			`{"email":"bob@example.com","status":"trialing","trial_end":1768813200,"card":"4242","attribution":"/pricing/"}`,
+			`"card":"visa 4242 (pm_doppel00000000000003)"`,
+		} {
+			if !strings.Contains(r.Output, w) {
+				t.Fatalf("fork %s output lacks %s:\n%s", r.Fork, w, r.Output)
+			}
+		}
+	}
+	if d := e.diff(a.Fork, other.Fork); !d.Equal {
+		t.Fatalf("the same code must give an empty diff: %+v", d)
+	}
+
+	changed := fixtureApp(t, "billing", "billing/legacy.mjs", "const TRIAL_DAYS = 14;", "const TRIAL_DAYS = 21;")
+	c := e.run(e.fork("base", "c").Name, changed)
+	d := e.diff(a.Fork, c.Fork)
+	if d.Equal || len(d.Calls) == 0 || len(d.Database) == 0 || len(d.Responses) == 0 {
+		t.Fatalf("a different trial must show in the diff: %+v", d)
+	}
+	report, _ := e.doppel("diff", a.Fork, c.Fork)
+	for _, w := range []string{"trial_period_days", "1769418000"} {
+		if !strings.Contains(string(report), w) {
+			t.Fatalf("the diff lacks %q:\n%s", w, report)
+		}
+	}
+}
+
+func TestStripeIdempotencyKeysAcrossPrograms(t *testing.T) {
+	t.Parallel()
+	e := &env{t: t, b: backend{"sqlite", "doppel.keys.json"}, app: fixtureApp(t, "billing", "", "", ""),
+		store: filepath.Join(t.TempDir(), "store")}
+	s := e.snapshot("base")
+	log, err := os.ReadFile(filepath.Join(s.Path, "logs", "seed-0.log"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	keys := map[string]string{}
+	for _, line := range strings.Split(string(log), "\n") {
+		if f := strings.Fields(line); len(f) == 3 && f[0] == "KEY" {
+			keys[f[1]] = f[2]
+		}
+	}
+	if keys["products"] == "" || keys["payment_intents"] == "" {
+		t.Fatalf("seed log: %s", log)
+	}
+	if keys["products"] == keys["payment_intents"] {
+		t.Fatalf("both programs sent the automatic key %s", keys["products"])
+	}
+	var got []string
+	for _, c := range serviceCalls(t, filepath.Join(s.Path, "logs", "calls.jsonl"), "stripe") {
+		got = append(got, c.Method+" "+c.Path+" "+strconv.Itoa(c.Status))
+	}
+	trace := strings.Join(got, "\n")
+	if !strings.Contains(trace, "POST /v1/products 200\nPOST /v1/payment_intents 200") {
+		t.Fatalf("the seed's Stripe calls:\n%s", trace)
+	}
+}
+
+func TestStripeBillingWebhookEndpoint(t *testing.T) {
+	t.Parallel()
+	e := &env{t: t, b: backend{"sqlite", "doppel.endpoint.json"}, app: fixtureApp(t, "billing", "", "", ""),
+		store: filepath.Join(t.TempDir(), "store")}
+	s := e.snapshot("base")
+	var build []string
+	for _, c := range serviceCalls(t, filepath.Join(s.Path, "logs", "calls.jsonl"), "stripe") {
+		build = append(build, c.Method+" "+c.Path+" "+strconv.Itoa(c.Status))
+	}
+	if !strings.Contains(strings.Join(build, "\n"), "POST /v1/webhook_endpoints 200") {
+		t.Fatalf("the snapshot build's Stripe calls:\n%s", strings.Join(build, "\n"))
+	}
+	a := e.run(e.fork("base", "a").Name, "")
+	other := e.run(e.fork("base", "b").Name, "")
+	for _, r := range []runOut{a, other} {
+		trace := strings.Join(stripeTrace(t, r), "\n")
+		for _, w := range []string{
+			"POST /v1/webhook_endpoints/we_doppel00000000000001 200",
+			strings.Join([]string{
+				"GET /checkout/cs_doppel00000000000001 303",
+				"webhook customer.subscription.created 200",
+				"webhook invoice.payment_succeeded 200",
+				"GET /v1/customers/cus_doppel00000000000001 200",
+				"webhook checkout.session.completed 200",
+			}, "\n"),
+		} {
+			if !strings.Contains(trace, w) {
+				t.Fatalf("fork %s: Stripe calls\n%s\nlack\n%s", r.Fork, trace, w)
+			}
+		}
+		for _, absent := range []string{"webhook payment_intent.succeeded", "webhook invoice.paid", "webhook setup_intent.succeeded", " 400"} {
+			if strings.Contains(trace, absent) {
+				t.Fatalf("fork %s: Stripe calls\n%s\nhave %q", r.Fork, trace, absent)
+			}
+		}
+		if !strings.Contains(r.Output, `{"email":"ada@example.com","status":"active","trial_end":null,"card":"4242","attribution":"/pricing/"}`) {
+			t.Fatalf("fork %s output:\n%s", r.Fork, r.Output)
+		}
+	}
+	if d := e.diff(a.Fork, other.Fork); !d.Equal {
+		t.Fatalf("the same code must give an empty diff: %+v", d)
+	}
+	changed := fixtureApp(t, "billing", "billing/legacy.mjs", `"customer.subscription.deleted", "customer.subscription.updated", "customer.subscription.created",`,
+		`"customer.subscription.deleted", "customer.subscription.updated",`)
+	c := e.run(e.fork("base", "c").Name, changed)
+	if d := e.diff(a.Fork, c.Fork); d.Equal || len(d.Calls) == 0 {
+		t.Fatalf("an event no longer enabled must show in the diff: %+v", d)
+	}
+	report, _ := e.doppel("diff", a.Fork, c.Fork)
+	if !strings.Contains(string(report), "customer.subscription.created") {
+		t.Fatalf("the diff lacks the missing event:\n%s", report)
+	}
+}

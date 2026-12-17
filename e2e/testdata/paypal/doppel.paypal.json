@@ -1,0 +1,28 @@
+{
+  "name": "paypal",
+  "state": { "type": "sqlite", "databases": ["paypal.db"] },
+  "env": {
+    "DATABASE_PATH": "${DOPPEL_SQLITE_PATH}",
+    "PAYPAL_CLIENT_ID": "doppel-client",
+    "PAYPAL_CLIENT_SECRET": "doppel-secret",
+    "PAYPAL_WEBHOOK_ID": "${DOPPEL_FAKE_PAYPAL_WEBHOOK_ID}"
+  },
+  "snapshot": {
+    "setup": [["node", "--experimental-sqlite", "--no-warnings", "paypal/seed.mjs"]],
+    "inputs": ["paypal/common.mjs"]
+  },
+  "app": {
+    "command": ["node", "--experimental-sqlite", "--no-warnings", "paypal/server.mjs"],
+    "env": { "PORT": "${DOPPEL_PORT}", "BASE_URL": "${DOPPEL_APP_URL}" },
+    "ready": { "path": "/health", "timeout": "30s" }
+  },
+  "scenarios": {
+    "default": {
+      "command": ["node", "--no-warnings", "paypal/scenario.mjs"],
+      "env": { "APP_URL": "${DOPPEL_APP_URL}" }
+    }
+  },
+  "fakes": {
+    "paypal": { "webhook_path": "/webhooks/paypal", "client_id": "doppel-client", "client_secret": "doppel-secret" }
+  }
+}

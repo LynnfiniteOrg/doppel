@@ -1,0 +1,22 @@
+{
+  "name": "gzip",
+  "state": { "type": "sqlite", "databases": ["gzip.db"] },
+  "env": {
+    "DATABASE_PATH": "${DOPPEL_SQLITE_PATH}",
+    "CAPTCHA_BASE": "${DOPPEL_FAKE_CAPTCHA_URL}"
+  },
+  "app": {
+    "command": ["node", "--experimental-sqlite", "--no-warnings", "gzip/server.mjs"],
+    "env": { "PORT": "${DOPPEL_PORT}" },
+    "ready": { "path": "/health", "timeout": "30s" }
+  },
+  "scenarios": {
+    "default": {
+      "command": ["node", "--no-warnings", "gzip/scenario.mjs"],
+      "env": { "APP_URL": "${DOPPEL_APP_URL}" }
+    }
+  },
+  "fakes": {
+    "captcha": {}
+  }
+}

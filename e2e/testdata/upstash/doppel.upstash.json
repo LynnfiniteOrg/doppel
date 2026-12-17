@@ -1,0 +1,28 @@
+{
+  "name": "shop",
+  "state": { "type": "sqlite", "databases": ["shop.db"] },
+  "env": {
+    "DATABASE_PATH": "${DOPPEL_SQLITE_PATH}",
+    "UPSTASH_REDIS_REST_URL": "${DOPPEL_FAKE_UPSTASH_URL}",
+    "UPSTASH_REDIS_REST_TOKEN": "${DOPPEL_FAKE_UPSTASH_REDIS_TOKEN}",
+    "QSTASH_URL": "https://qstash.upstash.io",
+    "QSTASH_TOKEN": "${DOPPEL_FAKE_UPSTASH_QSTASH_TOKEN}",
+    "QSTASH_CURRENT_SIGNING_KEY": "${DOPPEL_FAKE_UPSTASH_QSTASH_CURRENT_SIGNING_KEY}",
+    "QSTASH_NEXT_SIGNING_KEY": "${DOPPEL_FAKE_UPSTASH_QSTASH_NEXT_SIGNING_KEY}"
+  },
+  "snapshot": {
+    "seed": [["node", "--no-warnings", "shop/seed.mjs"]]
+  },
+  "app": {
+    "command": ["node", "--experimental-sqlite", "--no-warnings", "shop/server.mjs"],
+    "env": { "PORT": "${DOPPEL_PORT}" },
+    "ready": { "path": "/health", "timeout": "30s" }
+  },
+  "scenarios": {
+    "default": {
+      "command": ["node", "--no-warnings", "shop/scenario.mjs"],
+      "env": { "APP_URL": "${DOPPEL_APP_URL}", "UPSTASH_URL": "${DOPPEL_FAKE_UPSTASH_URL}" }
+    }
+  },
+  "fakes": { "upstash": {} }
+}

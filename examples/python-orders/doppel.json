@@ -1,0 +1,38 @@
+{
+  "name": "python-orders",
+  "state": { "type": "sqlite", "databases": ["orders.db"] },
+  "files": { "dirs": ["receipts"] },
+  "env": {
+    "ORDERS_DB": "${DOPPEL_SQLITE_PATH}",
+    "ORDERS_FILES_DIR": "${DOPPEL_FILES_DIR}",
+    "STRIPE_API_KEY": "sk_test_orders",
+    "STRIPE_WEBHOOK_SECRET": "${DOPPEL_FAKE_STRIPE_WEBHOOK_SECRET}",
+    "RESEND_API_KEY": "re_test_orders",
+    "WEBHOOK_SINK_URL": "${DOPPEL_FAKE_WEBHOOKS_URL}/order-events",
+    "PUBLIC_URL": "${DOPPEL_APP_PUBLIC_URL}"
+  },
+  "snapshot": {
+    "setup": [["python3", "app/seed.py"]],
+    "inputs": ["app/**/*.py"]
+  },
+  "app": {
+    "host": "orders.doppel.test",
+    "command": ["python3", "app/server.py"],
+    "env": { "PORT": "${DOPPEL_PORT}" },
+    "ready": { "path": "/health", "timeout": "30s" }
+  },
+  "scenarios": {
+    "default": {
+      "command": ["python3", "scenario.py"],
+      "env": { "APP_URL": "${DOPPEL_APP_URL}" }
+    }
+  },
+  "fakes": {
+    "stripe": { "webhook_path": "/webhooks/stripe" },
+    "mail": { "provider": "resend" },
+    "webhooks": {}
+  },
+  "clock": "2026-01-05T09:00:00Z",
+  "clock_step": "1s",
+  "seed": "doppel"
+}

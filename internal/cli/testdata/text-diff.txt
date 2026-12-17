@@ -1,0 +1,45 @@
+a and b differ in 3 places
+
+summary
+  1. [medium] changed response: GET / (response)
+  2. [medium] changed response: GET /robots.txt (response)
+  3. [medium] 1 row in posts differs (html)
+
+database
+  posts id=7
+    a: update html "\u003comitted: 2426 bytes, sha256 5f9d8df64be22cd830f8a12f1d63e2062e2e5b7bbe7e96919366d8cb0d0c289f\u003e" -> "\u003comitted: 2447 bytes, sha256 638205b34e12c75b191801772ebcb5a5358b7db493362c7c469602363b8e7641\u003e"
+    b: update html "\u003comitted: 2426 bytes, sha256 5f9d8df64be22cd830f8a12f1d63e2062e2e5b7bbe7e96919366d8cb0d0c289f\u003e" -> "\u003comitted: 2447 bytes, sha256 639997cfd4477255b138ca7bb6c23ce9c439a5d10f50d81076ab4a3361977740\u003e"
+    after.html:
+--- a/after.html
++++ b/after.html
+@@ -39,7 +39,7 @@
+ <p>paragraph 37</p>
+ <p>paragraph 38</p>
+ <p>paragraph 39</p>
+-<p class="a">new</p>
++<p class="b">new</p>
+ <p>paragraph 40</p>
+ <p>paragraph 41</p>
+ <p>paragraph 42</p>
+
+responses
+  changed: GET / -> 200
+    response:
+--- a/response
++++ b/response
+@@ -39,7 +39,6 @@
+ <p>paragraph 37</p>
+ <p>paragraph 38</p>
+ <p>paragraph 39</p>
+-<meta property="og:title" content="Gazette">
+ <p>paragraph 40</p>
+ <p>paragraph 41</p>
+ <p>paragraph 42</p>
+  changed: GET /robots.txt -> 200
+    response:
+--- a/response
++++ b/response
+@@ -1,2 +1,2 @@
+ User-agent: *
+-Allow: /
++Disallow: /

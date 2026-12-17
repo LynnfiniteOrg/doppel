@@ -1,0 +1,44 @@
+{
+  "name": "github-signin",
+  "state": { "type": "sqlite", "databases": ["signin.db"] },
+  "env": {
+    "DATABASE_PATH": "${DOPPEL_SQLITE_PATH}",
+    "GITHUB_URL": "${DOPPEL_FAKE_GITHUB_URL}",
+    "GITHUB_API_URL": "${DOPPEL_FAKE_GITHUB_API_URL}",
+    "GITHUB_CLIENT_ID": "doppel-app",
+    "GITHUB_CLIENT_SECRET": "s3cret"
+  },
+  "snapshot": {
+    "setup": [["node", "--experimental-sqlite", "--no-warnings", "github/seed.mjs"]],
+    "seed": [["node", "--no-warnings", "github/seed-signin.mjs"]],
+    "inputs": ["github/db.mjs", "github/browser.mjs"]
+  },
+  "app": {
+    "command": ["node", "--experimental-sqlite", "--no-warnings", "github/server.mjs"],
+    "env": { "PORT": "${DOPPEL_PORT}", "BASE_URL": "${DOPPEL_APP_URL}" },
+    "ready": { "path": "/health", "timeout": "30s" }
+  },
+  "scenarios": {
+    "default": {
+      "command": ["node", "--no-warnings", "github/scenario.mjs"],
+      "env": { "APP_URL": "${DOPPEL_APP_URL}", "GITHUB_URL": "${DOPPEL_FAKE_GITHUB_URL}" }
+    }
+  },
+  "fakes": {
+    "github": {
+      "users": [
+        {
+          "login": "ada", "name": "Ada Lovelace", "email": "ada@example.com",
+          "emails": [{ "email": "ada@example.com", "verified": true, "visibility": "public" }, { "email": "ada@work.example", "verified": true }],
+          "orgs": [{ "login": "analytical" }, { "login": "engines", "private": true }],
+          "teams": [{ "org": "analytical", "slug": "core", "permission": "admin" }]
+        },
+        {
+          "login": "bob",
+          "emails": [{ "email": "bob@example.com", "primary": true, "verified": true, "visibility": "private" }]
+        }
+      ],
+      "clients": [{ "client_id": "doppel-app", "client_secret": "s3cret", "redirect_uris": ["/auth/github/callback"] }]
+    }
+  }
+}

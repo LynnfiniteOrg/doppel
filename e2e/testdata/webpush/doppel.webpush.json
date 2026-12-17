@@ -1,0 +1,27 @@
+{
+  "name": "alerts",
+  "state": { "type": "sqlite", "databases": ["alerts.db"] },
+  "env": {
+    "DATABASE_PATH": "${DOPPEL_SQLITE_PATH}",
+    "WEBPUSH_URL": "${DOPPEL_FAKE_WEBPUSH_URL}",
+    "VAPID_PUBLIC_KEY": "BMEB-7pLQMQALlqClYROC5w9HrK-k1Vq_24eInXFytjSdw-Jkb2uwvbdNioVMbl6ZOccUnauHW41-S4eSgpBn1A",
+    "VAPID_PRIVATE_KEY": "FCZ002-Ok3FWKG77qiAeGOFvf1sTRkWAGlzquTZK_as",
+    "VAPID_SUBJECT": "mailto:alerts@example.com"
+  },
+  "snapshot": {
+    "seed": [["node", "--no-warnings", "alerts/seed.mjs"]],
+    "inputs": ["alerts/common.mjs"]
+  },
+  "app": {
+    "command": ["node", "--experimental-sqlite", "--no-warnings", "alerts/server.mjs"],
+    "env": { "PORT": "${DOPPEL_PORT}" },
+    "ready": { "path": "/health", "timeout": "30s" }
+  },
+  "scenarios": {
+    "default": {
+      "command": ["node", "--no-warnings", "alerts/scenario.mjs"],
+      "env": { "APP_URL": "${DOPPEL_APP_URL}" }
+    }
+  },
+  "fakes": { "webpush": {} }
+}

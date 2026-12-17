@@ -1,0 +1,43 @@
+{
+  "name": "notifier",
+  "state": { "type": "sqlite", "databases": ["notifier.db"] },
+  "env": {
+    "DATABASE_PATH": "${DOPPEL_SQLITE_PATH}",
+    "SLACK_URL": "${DOPPEL_FAKE_SLACK_URL}",
+    "SLACK_CLIENT_ID": "${DOPPEL_FAKE_SLACK_CLIENT_ID}",
+    "SLACK_CLIENT_SECRET": "${DOPPEL_FAKE_SLACK_CLIENT_SECRET}",
+    "SLACK_ALERTS_WEBHOOK": "${DOPPEL_FAKE_SLACK_WEBHOOK_URL}"
+  },
+  "snapshot": {
+    "setup": [["node", "--experimental-sqlite", "--no-warnings", "notifier/seed.mjs"]],
+    "inputs": ["notifier/common.mjs"]
+  },
+  "app": {
+    "command": ["node", "--experimental-sqlite", "--no-warnings", "notifier/server.mjs"],
+    "env": { "PORT": "${DOPPEL_PORT}", "BASE_URL": "${DOPPEL_APP_URL}" },
+    "ready": { "path": "/health", "timeout": "30s" }
+  },
+  "scenarios": {
+    "default": {
+      "command": ["node", "--no-warnings", "notifier/scenario.mjs"],
+      "env": { "APP_URL": "${DOPPEL_APP_URL}" }
+    }
+  },
+  "fakes": {
+    "slack": {
+      "team": { "name": "Acme" },
+      "users": [
+        { "name": "ada", "real_name": "Ada Lovelace", "email": "ada@acme.test", "admin": true },
+        { "name": "bob", "email": "bob@acme.test" },
+        { "name": "cy", "email": "cy@acme.test" }
+      ],
+      "channels": [
+        { "name": "general" },
+        { "name": "random" },
+        { "name": "deploys", "topic": "Deploy log", "bot_member": false },
+        { "name": "ops", "private": true, "members": ["ada"] }
+      ],
+      "webhook_channel": "ops"
+    }
+  }
+}

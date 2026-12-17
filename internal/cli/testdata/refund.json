@@ -1,0 +1,101 @@
+{
+  "a": "base-run",
+  "b": "refund-bug",
+  "blocked": [],
+  "calls": [
+    {
+      "a": {
+        "headers": null,
+        "kind": "request",
+        "method": "POST",
+        "path": "/v1/refunds",
+        "request": {
+          "payment_intent": "pi_doppel00000000000001"
+        },
+        "response": {
+          "amount": 8000,
+          "charge": "ch_doppel00000000000001",
+          "created": 1767603600,
+          "currency": "usd",
+          "id": "re_doppel00000000000001",
+          "metadata": {},
+          "object": "refund",
+          "payment_intent": "pi_doppel00000000000001",
+          "reason": null,
+          "status": "succeeded"
+        },
+        "service": "stripe",
+        "status": 200
+      },
+      "change": "only_in_a"
+    },
+    {
+      "a": {
+        "headers": null,
+        "kind": "webhook",
+        "method": "POST",
+        "path": "/webhooks/stripe",
+        "request": {
+          "api_version": "doppel-fake",
+          "created": 1767603600,
+          "data": {
+            "object": {
+              "amount": 8000,
+              "amount_refunded": 8000,
+              "captured": true,
+              "created": 1767603600,
+              "currency": "usd",
+              "id": "ch_doppel00000000000001",
+              "livemode": false,
+              "metadata": {
+                "booking_id": "ab006a5d-5cd2-4c16-acff-272932a0abb4"
+              },
+              "object": "charge",
+              "paid": true,
+              "payment_intent": "pi_doppel00000000000001",
+              "payment_method": "pm_card_visa",
+              "refunded": true,
+              "status": "succeeded"
+            }
+          },
+          "id": "evt_doppel00000000000002",
+          "livemode": false,
+          "object": "event",
+          "pending_webhooks": 1,
+          "request": {
+            "id": null,
+            "idempotency_key": null
+          },
+          "type": "charge.refunded"
+        },
+        "response": {
+          "received": true
+        },
+        "service": "stripe",
+        "status": 200
+      },
+      "change": "only_in_a"
+    }
+  ],
+  "database": [],
+  "emails": [
+    {
+      "a": {
+        "from": "Booking \u003cbookings@example.com\u003e",
+        "subject": "Refund issued",
+        "text": "We refunded 8000 cents for booking ab006a5d-5cd2-4c16-acff-272932a0abb4.",
+        "to": [
+          "sam.rivera@example.com"
+        ]
+      },
+      "change": "only_in_a"
+    }
+  ],
+  "equal": false,
+  "files": [],
+  "noise": [],
+  "responses": [],
+  "setup": [],
+  "stale": false,
+  "warnings": []
+}

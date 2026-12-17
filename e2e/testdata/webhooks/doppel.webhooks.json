@@ -1,0 +1,31 @@
+{
+  "name": "shop",
+  "state": { "type": "sqlite", "databases": ["shop.db"] },
+  "env": {
+    "DATABASE_PATH": "${DOPPEL_SQLITE_PATH}",
+    "WEBHOOK_SECRET": "whsec_shop_fixture",
+    "WEBHOOK_BASE": "${DOPPEL_FAKE_WEBHOOKS_URL}"
+  },
+  "snapshot": {
+    "setup": [["node", "--experimental-sqlite", "--no-warnings", "shop/seed.mjs"]],
+    "inputs": ["shop/common.mjs"]
+  },
+  "app": {
+    "command": ["node", "--experimental-sqlite", "--no-warnings", "shop/server.mjs"],
+    "env": { "PORT": "${DOPPEL_PORT}" },
+    "ready": { "path": "/health", "timeout": "30s" }
+  },
+  "scenarios": {
+    "default": {
+      "command": ["node", "--no-warnings", "shop/scenario.mjs"],
+      "env": { "APP_URL": "${DOPPEL_APP_URL}" }
+    }
+  },
+  "fakes": {
+    "webhooks": {
+      "responses": [
+        { "path": "/flaky", "status": 503, "times": 1, "headers": { "Retry-After": "0" }, "body": { "error": "busy" } }
+      ]
+    }
+  }
+}

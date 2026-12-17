@@ -1,0 +1,29 @@
+{
+  "name": "dns-ssrf",
+  "state": { "type": "sqlite", "databases": ["dns.db"] },
+  "env": {
+    "SLACK_WEBHOOK_URL": "${DOPPEL_FAKE_SLACK_WEBHOOK_URL}"
+  },
+  "snapshot": {
+    "inputs": ["dns/server.mjs"]
+  },
+  "app": {
+    "command": ["node", "--no-warnings", "dns/server.mjs"],
+    "env": { "PORT": "${DOPPEL_PORT}" },
+    "host": "site.doppel.test",
+    "ready": { "path": "/health", "timeout": "30s" }
+  },
+  "scenarios": {
+    "default": {
+      "command": ["node", "--no-warnings", "dns/scenario.mjs"],
+      "env": { "APP_URL": "${DOPPEL_APP_URL}" }
+    }
+  },
+  "fakes": {
+    "webhooks": {},
+    "slack": {
+      "channels": [{ "name": "ops" }],
+      "webhook_channel": "ops"
+    }
+  }
+}

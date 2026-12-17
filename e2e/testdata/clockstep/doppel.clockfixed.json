@@ -1,0 +1,21 @@
+{
+  "name": "clockfixed",
+  "state": { "type": "sqlite", "databases": ["events.db"] },
+  "env": { "DATABASE_PATH": "${DOPPEL_SQLITE_PATH}", "STRIPE_URL": "${DOPPEL_FAKE_STRIPE_URL}" },
+  "snapshot": {
+    "seed": [["node", "--no-warnings", "clockstep/seed.mjs"]],
+    "inputs": ["clockstep/client.mjs"]
+  },
+  "app": {
+    "command": ["node", "--experimental-sqlite", "--no-warnings", "clockstep/server.mjs"],
+    "env": { "PORT": "${DOPPEL_PORT}" },
+    "ready": { "path": "/health", "timeout": "30s" }
+  },
+  "scenarios": {
+    "default": {
+      "command": ["node", "--no-warnings", "clockstep/scenario.mjs"],
+      "env": { "APP_URL": "${DOPPEL_APP_URL}" }
+    }
+  },
+  "fakes": { "stripe": {} }
+}

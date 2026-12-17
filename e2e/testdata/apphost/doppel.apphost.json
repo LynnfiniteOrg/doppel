@@ -1,0 +1,25 @@
+{
+  "name": "apphost",
+  "state": { "type": "sqlite", "databases": ["site.db"] },
+  "env": {
+    "DATABASE_PATH": "${DOPPEL_SQLITE_PATH}",
+    "SITE_URL": "${DOPPEL_APP_PUBLIC_URL}"
+  },
+  "snapshot": {
+    "setup": [["node", "--experimental-sqlite", "--no-warnings", "site/migrate.mjs"]],
+    "seed": [["node", "--no-warnings", "site/seed.mjs"]],
+    "inputs": ["site/common.mjs"]
+  },
+  "app": {
+    "command": ["node", "--experimental-sqlite", "--no-warnings", "site/server.mjs"],
+    "env": { "PORT": "${DOPPEL_PORT}" },
+    "host": "site.doppel.test",
+    "ready": { "path": "/health", "timeout": "30s" }
+  },
+  "scenarios": {
+    "default": {
+      "command": ["node", "--no-warnings", "site/scenario.mjs"],
+      "env": { "APP_URL": "${DOPPEL_APP_URL}" }
+    }
+  }
+}

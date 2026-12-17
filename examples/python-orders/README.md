@@ -1,0 +1,21 @@
+# Python orders demo app
+
+A small pure-stdlib Python 3 order-processing app used to exercise doppel's Python shim without third-party packages:
+
+| Feature | Layer it tests |
+|---|---|
+| SQLite database (`orders.db`) | Snapshot and fork |
+| `clock` + `clock_step` | Deterministic advancing timestamps in Python and Stripe webhooks |
+| Seeded `uuid4`, `secrets`, `PYTHONHASHSEED`, fixed `os.getpid()` | Deterministic IDs, hashes, signer child process, and `email.utils.make_msgid()` without `--control` |
+| Request streams & per-file streams | Isolating extra random draws to their request/file |
+| Child subprocess (`app/sign.py`) | Separate deterministic child seed and fixed PPID/PID |
+| Stripe & Resend real host HTTPS routes | `https://api.stripe.com` and `https://api.resend.com` with `SSL_CERT_FILE` |
+| `http.client` direct socket routes | `DOPPEL_OUTBOUND_ROUTES` (`doppel-fake-webhooks`) and `app.host` (`orders.doppel.test` via `DOPPEL_APP_SOCKET` / Windows named pipe) |
+| Receipt files (`ORDERS_FILES_DIR`) | Copy-on-write files and diff |
+
+## With doppel
+
+```sh
+doppel snapshot
+doppel check --code ../agent-worktree/examples/python-orders
+```

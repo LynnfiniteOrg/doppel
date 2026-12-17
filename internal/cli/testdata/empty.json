@@ -1,0 +1,15 @@
+{
+  "a": "base-run",
+  "b": "same-run",
+  "blocked": [],
+  "calls": [],
+  "database": [],
+  "emails": [],
+  "equal": true,
+  "files": [],
+  "noise": [],
+  "responses": [],
+  "setup": [],
+  "stale": false,
+  "warnings": []
+}

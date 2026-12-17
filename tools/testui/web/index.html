@@ -1,0 +1,64 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>doppel tests</title>
+<link rel="icon" href="data:,">
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+<header class="top">
+  <div class="brand"><span class="brand-mark" aria-hidden="true"></span>doppel <span class="brand-sub">tests</span></div>
+  <div class="root" id="root" title=""></div>
+  <div class="pill" id="state-pill" role="status"><span class="ico" aria-hidden="true"></span><span class="txt">Idle</span></div>
+</header>
+
+<section class="bar" aria-label="Run">
+  <div class="actions">
+    <button class="primary" id="run" disabled>Run selected</button>
+    <button id="rerun" disabled>Rerun failed</button>
+    <button class="danger" id="stop" hidden>Stop</button>
+  </div>
+  <div class="progress-wrap">
+    <div class="progress" id="progress" role="progressbar" aria-label="Tests finished" aria-valuemin="0" aria-valuemax="0" aria-valuenow="0">
+      <span class="seg pass"></span><span class="seg fail"></span><span class="seg skip"></span><span class="seg running"></span>
+    </div>
+    <div class="summary" id="summary">Choose tests, then run them.</div>
+  </div>
+</section>
+
+<section class="filters" aria-label="Filter">
+  <input type="search" id="search" placeholder="Filter by package or test name" aria-label="Filter by package or test name" autocomplete="off" spellcheck="false">
+  <div class="seg-control" role="group" aria-label="Show tests" id="status-filter">
+    <button aria-pressed="true" data-f="all">All</button>
+    <button aria-pressed="false" data-f="fail">Failed <span class="n">0</span></button>
+    <button aria-pressed="false" data-f="running">Running <span class="n">0</span></button>
+    <button aria-pressed="false" data-f="pass">Passed <span class="n">0</span></button>
+    <button aria-pressed="false" data-f="skip">Skipped <span class="n">0</span></button>
+    <button aria-pressed="false" data-f="notrun">Not run <span class="n">0</span></button>
+  </div>
+  <div class="select-tools">
+    <span id="selected-count">0 selected</span>
+    <button class="link" id="select-all">Select all</button>
+    <button class="link" id="select-none">Clear</button>
+    <button class="link" id="collapse-all">Expand all</button>
+    <button class="link" id="refresh" title="Read the test files again">Reload list</button>
+  </div>
+</section>
+
+<main class="split">
+  <section class="tree-pane" aria-label="Tests">
+    <div id="tree" class="tree"><p class="empty">Reading the test files…</p></div>
+  </section>
+  <section class="detail-pane" aria-label="Output" id="detail">
+    <div class="detail-empty">
+      <p>Select a test to see its output.</p>
+      <p class="hint">Failed tests open here on their own when a run ends.</p>
+    </div>
+  </section>
+</main>
+<div class="sr-only" aria-live="polite" id="announce"></div>
+<script src="app.js"></script>
+</body>
+</html>

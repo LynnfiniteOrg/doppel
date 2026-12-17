@@ -1,0 +1,1044 @@
+package engine
+
+import (
+	"context"
+	"crypto/rand"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"maps"
+	"os"
+	"path/filepath"
+	"regexp"
+	"runtime"
+	"sort"
+	"strconv"
+	"strings"
+	"sync"
+	"time"
+
+	"github.com/LynnfiniteOrg/doppel/internal/clone"
+	"github.com/LynnfiniteOrg/doppel/internal/config"
+	"github.com/LynnfiniteOrg/doppel/internal/diff"
+	"github.com/LynnfiniteOrg/doppel/internal/inputs"
+)
+
+func init() {
+	diff.RegisterCheckSchema[CheckResult, ScenarioCheckResult]()
+}
+
+const (
+	ControlOff    = "off"
+	ControlAuto   = "auto"
+	ControlAlways = "always"
+)
+
+const AllScenarios = "all"
+
+type CheckOptions struct {
+	Snapshot string
+
+	Scenarios []string
+
+	Parallel int
+
+	Code string
+
+	Base string
+
+	Keep bool
+
+	Expect *diff.Expectations
+
+	AllowStale bool
+
+	Control string
+
+	MaxConcurrentRuns *int
+}
+
+func DefaultCheckParallel() int { return min(4, max(1, runtime.GOMAXPROCS(0)/2)) }
+
+type CheckTimings struct {
+	SnapshotMS int64 `json:"snapshot_ms,omitempty"`
+	ForkMS     int64 `json:"fork_ms"`
+	RunMS      int64 `json:"run_ms"`
+	DiffMS     int64 `json:"diff_ms"`
+}
+
+type CheckCost struct {
+	ForksCreated   int          `json:"forks_created"`
+	PooledForks    int          `json:"pooled_forks,omitempty"`
+	CloneMethod    clone.Method `json:"clone_method,omitempty"`
+	TotalDiskBytes int64        `json:"total_disk_bytes"`
+	DeltaDiskBytes int64        `json:"delta_disk_bytes"`
+	PeakDiskBytes  int64        `json:"peak_disk_bytes"`
+	Timings        CheckTimings `json:"timings"`
+}
+
+type ScenarioCheckResult struct {
+	Name string `json:"name"`
+
+	Changed bool       `json:"changed"`
+	Base    *RunResult `json:"base"`
+	Branch  *RunResult `json:"branch"`
+
+	Control               *RunResult `json:"control"`
+	ControlChangedOutcome bool       `json:"control_changed_outcome"`
+
+	Diff *diff.Report `json:"diff"`
+
+	Summary  *diff.Summary `json:"summary,omitempty"`
+	Coverage *Coverage     `json:"coverage,omitempty"`
+
+	Expectations *diff.ExpectationResult `json:"expectations,omitempty"`
+
+	Forks []string `json:"forks"`
+	Kept  bool     `json:"kept"`
+
+	Error      *Error     `json:"error"`
+	DurationMS int64      `json:"duration_ms"`
+	Cost       *CheckCost `json:"cost,omitempty"`
+}
+
+type CheckResult struct {
+	Changed               bool             `json:"changed"`
+	Snapshot              string           `json:"snapshot"`
+	SnapshotBuilt         bool             `json:"snapshot_built"`
+	SnapshotRebuiltReason string           `json:"snapshot_rebuilt_reason,omitempty"`
+	Stale                 inputs.Staleness `json:"stale"`
+	StaleInputs           []inputs.Change  `json:"stale_inputs,omitempty"`
+	Warnings              []string         `json:"warnings,omitempty"`
+
+	Base   *RunResult `json:"base"`
+	Branch *RunResult `json:"branch"`
+
+	Control *RunResult `json:"control"`
+
+	ControlMode string `json:"control_mode"`
+
+	ControlChangedOutcome bool `json:"control_changed_outcome"`
+
+	Diff *diff.Report `json:"diff"`
+
+	Summary  *diff.Summary `json:"summary,omitempty"`
+	Coverage *Coverage     `json:"coverage,omitempty"`
+
+	Expectations *diff.ExpectationResult `json:"expectations,omitempty"`
+
+	Scenarios []ScenarioCheckResult `json:"scenarios"`
+
+	Forks      []string   `json:"forks"`
+	Kept       bool       `json:"kept"`
+	DurationMS int64      `json:"duration_ms"`
+	Cost       *CheckCost `json:"cost,omitempty"`
+}
+
+func (r CheckResult) MarshalJSON() ([]byte, error) {
+	type plain CheckResult
+	if len(r.Scenarios) <= 1 {
+		return json.Marshal(plain(r))
+	}
+
+	return json.Marshal(struct {
+		plain
+		Base                  *RunResult   `json:"base,omitempty"`
+		Branch                *RunResult   `json:"branch,omitempty"`
+		Control               *RunResult   `json:"control,omitempty"`
+		ControlChangedOutcome bool         `json:"control_changed_outcome,omitempty"`
+		Diff                  *diff.Report `json:"diff,omitempty"`
+	}{plain: plain(r)})
+}
+
+type scenarioPick struct{ name, request string }
+
+func checkScenarios(c *config.Config, path string, names []string) ([]scenarioPick, error) {
+	if len(names) == 0 {
+		name, err := c.DefaultScenario()
+		if err != nil {
+			return nil, errorf(ErrScenarioRequired, "%v", err)
+		}
+
+		return []scenarioPick{{name, ""}}, nil
+	}
+	for _, name := range names {
+		if name == AllScenarios && len(names) > 1 {
+			return nil, errorf(ErrUsage, "--scenario all checks every scenario; give it once, without other --scenario values")
+		}
+	}
+	if names[0] == AllScenarios {
+		picks := make([]scenarioPick, 0, len(c.Scenarios))
+		for name := range c.Scenarios {
+			picks = append(picks, scenarioPick{name, name})
+		}
+		sort.Slice(picks, func(i, j int) bool { return picks[i].name < picks[j].name })
+		return picks, nil
+	}
+	seen := map[string]bool{}
+	var picks []scenarioPick
+	for _, name := range names {
+		if _, ok := c.Scenarios[name]; !ok {
+			return nil, errorf(ErrScenarioNotFound, "%s has no scenario named %q", path, name)
+		}
+		if !seen[name] {
+			picks = append(picks, scenarioPick{name, name})
+			seen[name] = true
+		}
+	}
+	return picks, nil
+}
+
+type checkFork struct{ base, branch, control string }
+
+var forkPart = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._-]{0,39}$`)
+
+func checkForkNames(prefix string, picks []scenarioPick) []checkFork {
+	parts := make([]string, len(picks))
+	if len(picks) > 1 {
+		seen := map[string]bool{}
+		usable := true
+		for i, s := range picks {
+			parts[i] = s.name
+			lower := strings.ToLower(s.name)
+			usable = usable && forkPart.MatchString(s.name) && !seen[lower]
+			seen[lower] = true
+		}
+		if !usable {
+			for i := range parts {
+				parts[i] = strconv.Itoa(i + 1)
+			}
+		}
+	}
+	out := make([]checkFork, len(picks))
+	for i := range picks {
+		p := prefix
+		if parts[i] != "" {
+			p += "-" + parts[i]
+		}
+		out[i] = checkFork{p + "-base", p + "-branch", p + "-control"}
+	}
+	return out
+}
+
+func (p *Project) Check(ctx context.Context, o CheckOptions) (*CheckResult, error) {
+	start := time.Now()
+	if o.Snapshot == "" {
+		o.Snapshot = "base"
+	}
+	switch o.Control {
+	case "":
+		o.Control = ControlOff
+	case ControlOff, ControlAuto, ControlAlways:
+	default:
+		return nil, errorf(ErrUsage, "--control is auto, always or off, not %q", o.Control)
+	}
+	if o.Code == "" {
+		return nil, errorf(ErrUsage, "check needs --code: the checkout to check")
+	}
+	if o.Parallel < 0 {
+		return nil, errorf(ErrUsage, "--parallel must be at least 1")
+	}
+	if o.Parallel == 0 {
+		o.Parallel = DefaultCheckParallel()
+	}
+	if _, err := p.ResolveMaxConcurrentRuns(o.MaxConcurrentRuns); err != nil {
+		return nil, err
+	}
+
+	baseConfig, err := p.codeConfig(o.Base)
+	if err != nil {
+		return nil, err
+	}
+	picks, err := checkScenarios(baseConfig, filepath.Join(baseConfig.Dir, p.ConfigFile), o.Scenarios)
+	if err != nil {
+		return nil, err
+	}
+	res := &CheckResult{Snapshot: o.Snapshot, ControlMode: o.Control, Scenarios: []ScenarioCheckResult{}, Forks: []string{}}
+	defer func() { res.DurationMS = time.Since(start).Milliseconds() }()
+	snapStart := time.Now()
+	if err := p.readyCheckSnapshot(ctx, o, res); err != nil {
+		return res, err
+	}
+	snapshotMS := time.Since(snapStart).Milliseconds()
+	branchConfig, err := p.codeConfig(o.Code)
+	if err != nil {
+		return res, err
+	}
+	if len(o.Scenarios) == 1 && o.Scenarios[0] == AllScenarios {
+		var only []string
+		for name := range branchConfig.Scenarios {
+			if _, ok := baseConfig.Scenarios[name]; !ok {
+				only = append(only, name)
+			}
+		}
+		sort.Strings(only)
+		for _, name := range only {
+			res.Warnings = append(res.Warnings, fmt.Sprintf("scenario %q is only in the branch's config, so it wasn't checked: base has nothing to compare it with", name))
+		}
+	}
+
+	unlockSnapshot, err := p.lockSnapshot(ctx, o.Snapshot, false)
+	if err != nil {
+		return res, err
+	}
+	snap, err := p.LoadSnapshot(o.Snapshot)
+	if err != nil {
+		unlockSnapshot()
+		return res, err
+	}
+	res.Stale, res.StaleInputs = p.staleness(snap.Inputs)
+	token := make([]byte, 4)
+	if _, err := rand.Read(token); err != nil {
+		unlockSnapshot()
+		return res, err
+	}
+	names := checkForkNames("check-"+hex.EncodeToString(token), picks)
+	res.Scenarios = make([]ScenarioCheckResult, len(picks))
+	errs := make([]error, len(picks))
+	var runnable []int
+	for i, pick := range picks {
+		res.Scenarios[i] = ScenarioCheckResult{Name: pick.name, Forks: []string{}}
+
+		if _, ok := branchConfig.Scenarios[pick.request]; pick.request != "" && !ok {
+			errs[i] = errorf(ErrScenarioNotFound, "%s has no scenario named %q", filepath.Join(branchConfig.Dir, p.ConfigFile), pick.request)
+			continue
+		}
+		runnable = append(runnable, i)
+	}
+	if err := ctx.Err(); err != nil {
+		unlockSnapshot()
+		return res, err
+	}
+	outcomes := make([]scenarioOutcome, len(picks))
+	disks := newDiskTracker()
+	recordFork := func(out *scenarioOutcome, fStart time.Time, m *ForkMeta, err error) error {
+		if err != nil || m == nil {
+			return err
+		}
+		out.forksCreated++
+		if m.Pooled {
+			out.pooledForks++
+		}
+		if out.cloneMethod == "" {
+			out.cloneMethod = m.Method
+		}
+		out.forkMS += time.Since(fStart).Milliseconds()
+		out.initialDisk += m.DiskBytes
+		if out.forkBytes == nil {
+			out.forkBytes = map[string]int64{}
+		}
+		out.forkBytes[m.Name] = m.DiskBytes
+		disks.set(m.Name, m.DiskBytes)
+		return nil
+	}
+	firstWave := min(o.Parallel, len(runnable))
+	for _, i := range runnable[:firstWave] {
+		errs[i] = forkScenario(&res.Scenarios[i], names[i], o.Control, func(name string) error {
+			fStart := time.Now()
+			m, err := p.forkSnapshot(snap, name)
+			return recordFork(&outcomes[i], fStart, m, err)
+		})
+	}
+	same := sameCheckout(baseConfig.Dir, branchConfig.Dir)
+	cr := &checkRun{o: o, snap: snap, same: same, baseCheckout: newCheckout(len(baseConfig.Run.Setup) > 0), keeper: &forkKeeper{toFork: len(runnable) - firstWave}, disks: disks}
+	if tbls, ok := readStateDumpQuiet(snap.Path, snap.State); ok {
+		cr.snapCache = runTablesCache{snapTables: tbls, haveSnapTables: true}
+	}
+	unlockSnapshot()
+	cr.branchCheckout = cr.baseCheckout
+	if !same {
+		cr.branchCheckout = newCheckout(len(branchConfig.Run.Setup) > 0)
+	}
+
+	cleanupErrs := make([]error, len(picks))
+	remove := func(held []heldForks) {
+		for _, h := range held {
+			for _, name := range h.forks {
+				if err := p.dropFork(name); err != nil {
+					if cleanupErrs[h.scenario] == nil {
+						cleanupErrs[h.scenario] = err
+					}
+				} else {
+					disks.drop(name)
+				}
+			}
+		}
+	}
+	slots := make(chan struct{}, o.Parallel)
+	var wg sync.WaitGroup
+	for n, i := range runnable {
+		slots <- struct{}{}
+		var held []heldForks
+		if err := ctx.Err(); err != nil && errs[i] == nil {
+			errs[i] = err
+			if n >= firstWave {
+				held = cr.keeper.forked(false)
+			}
+			s := &res.Scenarios[i]
+			s.Kept = o.Keep && len(s.Forks) > 0
+			for _, name := range s.Forks {
+				if !o.Keep {
+					if p.dropFork(name) != nil {
+						s.Kept = true
+					} else {
+						disks.drop(name)
+					}
+				}
+			}
+			if !s.Kept {
+				s.Forks = []string{}
+			}
+		} else if n >= firstWave {
+			errs[i] = forkScenario(&res.Scenarios[i], names[i], o.Control, func(name string) error {
+				fStart := time.Now()
+				m, err := p.forkBuildOf(ctx, snap, name)
+				return recordFork(&outcomes[i], fStart, m, err)
+			})
+			held = cr.keeper.forked(errs[i] == nil)
+		}
+		if errs[i] == nil {
+			wg.Go(func() {
+				defer func() { <-slots }()
+				started := time.Now()
+				s := &res.Scenarios[i]
+				errs[i] = p.checkScenario(ctx, cr, i, s, picks[i].request, names[i], &outcomes[i])
+				s.DurationMS = time.Since(started).Milliseconds()
+			})
+		} else {
+			<-slots
+		}
+		remove(held)
+	}
+	wg.Wait()
+	remove(cr.keeper.drain())
+	for i, err := range cleanupErrs {
+		if err != nil {
+			res.Scenarios[i].Kept = true
+			if errs[i] == nil {
+				errs[i] = err
+			}
+		}
+	}
+
+	if o.Expect != nil {
+		var reports []diff.ScenarioReport
+		var owners []int
+		for i := range res.Scenarios {
+			if s := &res.Scenarios[i]; s.Diff != nil {
+				reports = append(reports, diff.ScenarioReport{Name: s.Name, Report: s.Diff, Outcome: outcomes[i].scenario})
+				owners = append(owners, i)
+			}
+		}
+		if len(reports) > 0 {
+			overall, each := o.Expect.MatchScenarios(reports)
+			res.Expectations = overall
+			for j, i := range owners {
+				res.Scenarios[i].Diff.Expectations = each[j]
+				res.Scenarios[i].Expectations = each[j]
+			}
+		}
+	}
+	failed, firstFailed := 0, -1
+	totalCost := &CheckCost{Timings: CheckTimings{SnapshotMS: snapshotMS}}
+	var maxScenarioPeak int64
+	for i := range res.Scenarios {
+		s := &res.Scenarios[i]
+		if s.Cost == nil && outcomes[i].forksCreated > 0 {
+			var total int64
+			for _, b := range outcomes[i].forkBytes {
+				total += b
+			}
+			s.Cost = &CheckCost{
+				ForksCreated:   outcomes[i].forksCreated,
+				PooledForks:    outcomes[i].pooledForks,
+				CloneMethod:    outcomes[i].cloneMethod,
+				TotalDiskBytes: total,
+				PeakDiskBytes:  max(outcomes[i].initialDisk, total),
+				Timings:        CheckTimings{ForkMS: outcomes[i].forkMS},
+			}
+		}
+		if s.Cost != nil {
+			totalCost.ForksCreated += s.Cost.ForksCreated
+			totalCost.PooledForks += s.Cost.PooledForks
+			if totalCost.CloneMethod == "" {
+				totalCost.CloneMethod = s.Cost.CloneMethod
+			}
+			totalCost.TotalDiskBytes += s.Cost.TotalDiskBytes
+			totalCost.DeltaDiskBytes += s.Cost.DeltaDiskBytes
+			if s.Cost.PeakDiskBytes > maxScenarioPeak {
+				maxScenarioPeak = s.Cost.PeakDiskBytes
+			}
+			totalCost.Timings.ForkMS += s.Cost.Timings.ForkMS
+			totalCost.Timings.RunMS += s.Cost.Timings.RunMS
+			totalCost.Timings.DiffMS += s.Cost.Timings.DiffMS
+		}
+		if s.Diff != nil {
+			p.saveComparison(s.Diff, outcomes[i].took)
+		}
+		if errs[i] != nil {
+			s.Error = checkError(errs[i])
+			failed++
+			if firstFailed < 0 {
+				firstFailed = i
+			}
+		}
+		errCode := ""
+		if s.Error != nil {
+			errCode = string(s.Error.Code)
+		}
+		s.Summary = diff.SummarizeScenario(s.Name, s.Diff, outcomes[i].scenario, errCode)
+		if s.Branch != nil && s.Branch.Coverage != nil {
+			s.Coverage = s.Branch.Coverage
+		}
+		res.Changed = res.Changed || s.Changed
+		res.Kept = res.Kept || s.Kept
+		res.Forks = append(res.Forks, s.Forks...)
+	}
+	totalCost.PeakDiskBytes = max(disks.peakBytes(), maxScenarioPeak)
+	res.Cost = totalCost
+	if len(res.Scenarios) == 1 {
+		s := res.Scenarios[0]
+		res.Base, res.Branch, res.Control, res.ControlChangedOutcome, res.Diff, res.Summary, res.Coverage = s.Base, s.Branch, s.Control, s.ControlChangedOutcome, s.Diff, s.Summary, s.Coverage
+		if firstFailed == 0 {
+			return res, errs[0]
+		}
+	} else if len(res.Scenarios) > 1 {
+		sumInputs := make([]diff.ScenarioSummaryInput, len(res.Scenarios))
+		covs := make([]*Coverage, len(res.Scenarios))
+		for i := range res.Scenarios {
+			s := &res.Scenarios[i]
+			errCode := ""
+			if s.Error != nil {
+				errCode = string(s.Error.Code)
+			}
+			sumInputs[i] = diff.ScenarioSummaryInput{
+				Name:      s.Name,
+				Report:    s.Diff,
+				Outcome:   outcomes[i].scenario,
+				ErrorCode: errCode,
+			}
+			covs[i] = s.Coverage
+		}
+		res.Summary = diff.SummarizeCheck(sumInputs)
+		res.Coverage = MergeCoverage(covs...)
+	}
+	if firstFailed >= 0 {
+		s := res.Scenarios[firstFailed]
+		msg := fmt.Sprintf("scenario %q: %s", s.Name, s.Error.Message)
+		if failed > 1 {
+			msg += fmt.Sprintf(" (%d more scenarios failed; see check.scenarios)", failed-1)
+		}
+		return res, &Error{Code: s.Error.Code, Message: msg}
+	}
+	return res, nil
+}
+
+func (p *Project) readyCheckSnapshot(ctx context.Context, o CheckOptions, res *CheckResult) error {
+	if build, _, _, err := p.checkSnapshotNeeds(ctx, o, res); err != nil || !build {
+		return err
+	}
+	unlock, err := p.lockBuild(ctx, o.Snapshot)
+	if err != nil {
+		return err
+	}
+	defer unlock()
+
+	build, replace, reason, err := p.checkSnapshotNeeds(ctx, o, res)
+	if err != nil || !build {
+		return err
+	}
+
+	if _, err := p.Snapshot(ctx, o.Snapshot, SnapshotOptions{Replace: replace, UnlessSame: replace}); err != nil && !hasCode(err, ErrSnapshotExists) {
+		return err
+	} else if err == nil {
+		res.SnapshotBuilt = true
+		res.SnapshotRebuiltReason = reason
+	}
+	return nil
+}
+
+func (p *Project) checkSnapshotNeeds(ctx context.Context, o CheckOptions, res *CheckResult) (build, replace bool, reason string, err error) {
+	snap, err := p.loadSnapshot(ctx, o.Snapshot)
+	if err != nil && !hasCode(err, ErrSnapshotNotFound) {
+		return false, false, "", err
+	}
+	if err == nil {
+		res.Stale, res.StaleInputs = p.staleness(snap.Inputs)
+		if res.Stale == inputs.Stale {
+			if o.AllowStale {
+				res.Warnings = append(res.Warnings, staleWarning(o.Snapshot, res.StaleInputs)+"; using it because --allow-stale was passed")
+			} else {
+				if snap.HTTPRecorded {
+					return false, false, "", errorf(ErrSnapshotStale, "snapshot %q is stale (%s) and has HTTP recordings; rebuild explicitly with snapshot %s --replace --record, or pass --allow-stale", o.Snapshot, inputs.Summary(res.StaleInputs), o.Snapshot)
+				}
+				return true, true, inputs.Summary(res.StaleInputs), nil
+			}
+		}
+		return false, false, "", nil
+	}
+	return true, false, "", nil
+}
+
+func forkScenario(s *ScenarioCheckResult, f checkFork, control string, fork func(name string) error) error {
+	names := []string{f.base, f.branch}
+	if control == ControlAlways {
+		names = append(names, f.control)
+	}
+	for _, name := range names {
+		if err := fork(name); err != nil {
+			s.Kept = len(s.Forks) > 0
+			return err
+		}
+		s.Forks = append(s.Forks, name)
+	}
+	return nil
+}
+
+type checkRun struct {
+	o CheckOptions
+
+	snap      *SnapshotMeta
+	snapCache runTablesCache
+
+	same                         bool
+	baseCheckout, branchCheckout *checkout
+	keeper                       *forkKeeper
+	disks                        *diskTracker
+}
+
+type diskHooks struct {
+	enterRun func(fork, forkPath, tempDir string)
+	leaveRun func(fork string)
+	sample   func(fork string, forkBytes, tempBytes int64)
+}
+
+type activeRunPaths struct {
+	forkPath string
+	tempDir  string
+}
+
+type diskTracker struct {
+	mu     sync.Mutex
+	live   map[string]int64
+	active map[string]activeRunPaths
+	peak   int64
+}
+
+func newDiskTracker() *diskTracker {
+	return &diskTracker{live: map[string]int64{}, active: map[string]activeRunPaths{}}
+}
+
+func (d *diskTracker) enterRun(name, forkPath, tempDir string) {
+	if d == nil || name == "" {
+		return
+	}
+	d.mu.Lock()
+	d.active[name] = activeRunPaths{forkPath: forkPath, tempDir: tempDir}
+	d.mu.Unlock()
+}
+
+func (d *diskTracker) leaveRun(name string) {
+	if d == nil || name == "" {
+		return
+	}
+	d.mu.Lock()
+	delete(d.active, name)
+	d.mu.Unlock()
+}
+
+func (d *diskTracker) set(name string, bytes int64) {
+	if d == nil || name == "" {
+		return
+	}
+	d.mu.Lock()
+	d.live[name] = bytes
+	if len(d.active) == 0 {
+		var cur int64
+		for _, v := range d.live {
+			cur += v
+		}
+		if cur > d.peak {
+			d.peak = cur
+		}
+		d.mu.Unlock()
+		return
+	}
+	liveSnap := maps.Clone(d.live)
+	activeSnap := maps.Clone(d.active)
+	d.mu.Unlock()
+	d.updatePeakFromSnapshot(name, bytes, 0, liveSnap, activeSnap)
+}
+
+func (d *diskTracker) sample(name string, forkBytes, tempBytes int64) {
+	if d == nil || name == "" {
+		return
+	}
+	d.mu.Lock()
+	d.live[name] = forkBytes
+	liveSnap := maps.Clone(d.live)
+	activeSnap := maps.Clone(d.active)
+	d.mu.Unlock()
+	d.updatePeakFromSnapshot(name, forkBytes, tempBytes, liveSnap, activeSnap)
+}
+
+func (d *diskTracker) updatePeakFromSnapshot(name string, forkBytes, tempBytes int64, liveSnap map[string]int64, activeSnap map[string]activeRunPaths) {
+	var total int64
+	for k, cached := range liveSnap {
+		if k == name {
+			total += forkBytes + tempBytes
+			continue
+		}
+		if ap, ok := activeSnap[k]; ok {
+			if ap.forkPath != "" {
+				total += dirBytes(ap.forkPath)
+			} else {
+				total += cached
+			}
+			if ap.tempDir != "" {
+				total += dirBytes(ap.tempDir)
+			}
+		} else {
+			total += cached
+		}
+	}
+
+	d.mu.Lock()
+	if total > d.peak {
+		d.peak = total
+	}
+	d.mu.Unlock()
+}
+
+func (d *diskTracker) peakBytes() int64 {
+	if d == nil {
+		return 0
+	}
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	return d.peak
+}
+
+func (d *diskTracker) drop(name string) {
+	if d == nil || name == "" {
+		return
+	}
+	d.mu.Lock()
+	delete(d.live, name)
+	delete(d.active, name)
+	d.mu.Unlock()
+}
+
+type forkKeeper struct {
+	mu sync.Mutex
+
+	toFork int
+	held   []heldForks
+}
+
+type heldForks struct {
+	scenario int
+	forks    []string
+}
+
+func (k *forkKeeper) hold(scenario int, forks []string) bool {
+	k.mu.Lock()
+	defer k.mu.Unlock()
+	if k.toFork == 0 {
+		return false
+	}
+	k.held = append(k.held, heldForks{scenario, forks})
+	return true
+}
+
+func (k *forkKeeper) forked(ok bool) []heldForks {
+	k.mu.Lock()
+	defer k.mu.Unlock()
+	k.toFork--
+	if !ok && k.toFork > 0 {
+		return nil
+	}
+	held := k.held
+	k.held = nil
+	return held
+}
+
+func (k *forkKeeper) drain() []heldForks {
+	k.mu.Lock()
+	defer k.mu.Unlock()
+	held := k.held
+	k.held = nil
+	return held
+}
+
+type scenarioOutcome struct {
+	scenario *diff.Finding
+
+	took time.Duration
+
+	forksCreated int
+	pooledForks  int
+	cloneMethod  clone.Method
+	forkMS       int64
+	initialDisk  int64
+	forkBytes    map[string]int64
+}
+
+func (p *Project) checkScenario(ctx context.Context, cr *checkRun, i int, s *ScenarioCheckResult, request string, f checkFork, out *scenarioOutcome) (err error) {
+	o, snap, same, baseCheckout, branchCheckout := cr.o, cr.snap, cr.same, cr.baseCheckout, cr.branchCheckout
+	scenarioDisks := newDiskTracker()
+	for name, b := range out.forkBytes {
+		scenarioDisks.set(name, b)
+	}
+	hooks := &diskHooks{
+		enterRun: func(fork, forkPath, tempDir string) {
+			scenarioDisks.enterRun(fork, forkPath, tempDir)
+			cr.disks.enterRun(fork, forkPath, tempDir)
+		},
+		leaveRun: func(fork string) {
+			scenarioDisks.leaveRun(fork)
+			cr.disks.leaveRun(fork)
+		},
+		sample: func(fork string, b, tempBytes int64) {
+			scenarioDisks.sample(fork, b, tempBytes)
+			cr.disks.sample(fork, b, tempBytes)
+		},
+	}
+	var runMS, diffMS int64
+	finalizeCost := func() {
+		var totalDisk, deltaDisk int64
+		for _, b := range out.forkBytes {
+			totalDisk += b
+		}
+		for _, r := range []*RunResult{s.Base, s.Branch, s.Control} {
+			if r == nil || r.Cost == nil {
+				continue
+			}
+			deltaDisk += r.Cost.DiskDeltaBytes
+			if r.Cost.DiskAfterBytes > 0 {
+				if _, ok := out.forkBytes[r.Fork]; !ok {
+					totalDisk += r.Cost.DiskAfterBytes
+				}
+			}
+		}
+		s.Cost = &CheckCost{
+			ForksCreated:   out.forksCreated,
+			PooledForks:    out.pooledForks,
+			CloneMethod:    out.cloneMethod,
+			TotalDiskBytes: totalDisk,
+			DeltaDiskBytes: deltaDisk,
+			PeakDiskBytes:  max(out.initialDisk, totalDisk, scenarioDisks.peakBytes()),
+			Timings: CheckTimings{
+				ForkMS: out.forkMS,
+				RunMS:  runMS,
+				DiffMS: diffMS,
+			},
+		}
+	}
+	defer func() {
+		finalizeCost()
+		s.Kept = len(s.Forks) > 0 && (o.Keep || err != nil)
+		if s.Kept || cr.keeper.hold(i, s.Forks) {
+			return
+		}
+		rerrs := make([]error, len(s.Forks))
+		var rwg sync.WaitGroup
+		for j, name := range s.Forks {
+			rwg.Go(func() {
+				rerr := p.dropFork(name)
+				if rerr == nil {
+					cr.disks.drop(name)
+				}
+				rerrs[j] = rerr
+			})
+		}
+		rwg.Wait()
+		for _, rerr := range rerrs {
+			if rerr != nil {
+				s.Kept = true
+				err = rerr
+				return
+			}
+		}
+	}()
+
+	var prepared *preparedSnapshot
+	var prefetch sync.WaitGroup
+	prefetch.Go(func() {
+		if pre, err := p.prepareSnapshot(ctx, snap); err == nil {
+			prepared = pre
+		}
+	})
+	defer prefetch.Wait()
+	var baseErr, branchErr, controlErr error
+	var baseDump, branchDump, controlDump preparedFork
+	baseRun := func() {
+		s.Base, baseErr = p.runCoordinatedCached(ctx, f.base, RunOptions{Scenario: request, Code: o.Base, MaxConcurrentRuns: o.MaxConcurrentRuns}, baseCheckout, &baseDump, hooks, cr.snapCache)
+	}
+	branchRun := func() {
+		s.Branch, branchErr = p.runCoordinatedCached(ctx, f.branch, RunOptions{Scenario: request, Code: o.Code, MaxConcurrentRuns: o.MaxConcurrentRuns}, branchCheckout, &branchDump, hooks, cr.snapCache)
+	}
+	controlRun := func() {
+		s.Control, controlErr = p.runCoordinatedCached(ctx, f.control, RunOptions{Scenario: request, Code: o.Base, MaxConcurrentRuns: o.MaxConcurrentRuns}, baseCheckout, &controlDump, hooks, cr.snapCache)
+	}
+	always := o.Control == ControlAlways
+	recordRunCost := func(r *RunResult) {
+		if r == nil || r.Cost == nil {
+			return
+		}
+		if out.forkBytes == nil {
+			out.forkBytes = map[string]int64{}
+		}
+		out.forkBytes[r.Fork] = r.Cost.DiskAfterBytes
+		scenarioDisks.set(r.Fork, r.Cost.DiskAfterBytes)
+		cr.disks.set(r.Fork, r.Cost.DiskAfterBytes)
+	}
+	runStart := time.Now()
+	if same && baseCheckout.setup {
+		baseRun()
+		branchRun()
+		if always && baseErr == nil && branchErr == nil {
+			controlRun()
+		}
+	} else {
+		var wg sync.WaitGroup
+		wg.Go(func() {
+			baseRun()
+			if always && baseErr == nil {
+				controlRun()
+			}
+		})
+		wg.Go(branchRun)
+		wg.Wait()
+	}
+	runMS += time.Since(runStart).Milliseconds()
+	recordRunCost(s.Base)
+	recordRunCost(s.Branch)
+	recordRunCost(s.Control)
+	if err := firstError(baseErr, branchErr, controlErr); err != nil {
+		return err
+	}
+
+	prefetch.Wait()
+
+	preparedForks := map[string]preparedFork{
+		f.base:    baseDump,
+		f.branch:  branchDump,
+		f.control: controlDump,
+	}
+	diffStart := time.Now()
+	var r, plain *diff.Report
+	if always {
+		r, plain, err = p.comparePrepared(ctx, f.base, f.branch, f.control, prepared, preparedForks)
+	} else {
+		r, _, err = p.comparePrepared(ctx, f.base, f.branch, "", prepared, preparedForks)
+	}
+	if err != nil {
+		return err
+	}
+	out.took = time.Since(diffStart)
+	diffMS += out.took.Milliseconds()
+	out.scenario = diff.ScenarioDifference(s.Base.OK, s.Base.ExitCode, s.Branch.OK, s.Branch.ExitCode)
+	exitsDiffer := out.scenario != nil
+	baseBranchPeak := scenarioDisks.peakBytes()
+	if o.Control == ControlAuto && !r.Equal {
+		plain = r
+		fail := func(err error) error {
+			s.Diff = plain
+			if s.Diff != nil && s.Diff.Cost != nil {
+				s.Diff.Cost.PeakDiskBytes = max(baseBranchPeak, s.Diff.Cost.TotalDiskBytes)
+			}
+			s.Changed = true
+			return err
+		}
+
+		fStart := time.Now()
+		m, ferr := p.forkBuildOf(ctx, snap, f.control)
+		if ferr != nil {
+			return fail(ferr)
+		}
+		out.forksCreated++
+		if m.Pooled {
+			out.pooledForks++
+		}
+		if out.cloneMethod == "" {
+			out.cloneMethod = m.Method
+		}
+		out.forkMS += time.Since(fStart).Milliseconds()
+		if out.forkBytes == nil {
+			out.forkBytes = map[string]int64{}
+		}
+		out.forkBytes[m.Name] = m.DiskBytes
+		scenarioDisks.set(m.Name, m.DiskBytes)
+		cr.disks.set(m.Name, m.DiskBytes)
+		s.Forks = append(s.Forks, f.control)
+		cStart := time.Now()
+		controlRun()
+		runMS += time.Since(cStart).Milliseconds()
+		recordRunCost(s.Control)
+		if controlErr != nil {
+			return fail(controlErr)
+		}
+		preparedForks[f.control] = controlDump
+		diffStart = time.Now()
+		if r, _, err = p.comparePrepared(ctx, f.base, f.branch, f.control, prepared, preparedForks); err != nil {
+			return fail(err)
+		}
+		out.took = time.Since(diffStart)
+		diffMS += out.took.Milliseconds()
+	}
+	if s.Control != nil && s.Control.ExitCode != s.Base.ExitCode {
+		r.Warnings = append(r.Warnings, fmt.Sprintf("the control run's scenario exited %d and the base run's %d: the scenario's result varies between runs of the same code", s.Control.ExitCode, s.Base.ExitCode))
+	}
+	s.Diff = r
+	if s.Diff != nil && s.Diff.Cost != nil {
+		s.Diff.Cost.PeakDiskBytes = max(scenarioDisks.peakBytes(), s.Diff.Cost.TotalDiskBytes)
+	}
+	s.Changed = !r.Equal || exitsDiffer
+	if plain != nil {
+		s.ControlChangedOutcome = (!plain.Equal || exitsDiffer) && !s.Changed
+	}
+	return nil
+}
+
+func checkError(err error) *Error {
+	var e *Error
+	if errors.As(err, &e) {
+		return &Error{Code: e.Code, Message: err.Error()}
+	}
+	return &Error{Code: ErrUnknown, Message: err.Error()}
+}
+
+func (p *Project) forkBuildOf(ctx context.Context, build *SnapshotMeta, name string) (*ForkMeta, error) {
+	unlock, err := p.lockSnapshot(ctx, build.Name, false)
+	if err != nil {
+		return nil, err
+	}
+	defer unlock()
+	b, _, err := p.snapshotBuild(build.Name, build.CreatedAt)
+	if err != nil {
+		return nil, err
+	}
+	return p.forkSnapshot(b, name)
+}
+
+func sameCheckout(a, b string) bool {
+	ai, aerr := os.Stat(a)
+	bi, berr := os.Stat(b)
+	return aerr == nil && berr == nil && os.SameFile(ai, bi)
+}
+
+func firstError(errs ...error) error {
+	for _, err := range errs {
+		if err != nil {
+			return err
+		}
+	}
+	return nil
+}
+func (p *Project) dropFork(name string) error {
+	if err := p.RemoveFork(name); err != nil && !FilesLeft(err) {
+		return err
+	}
+	return nil
+}

@@ -1,0 +1,27 @@
+{
+  "name": "paddle",
+  "state": { "type": "sqlite", "databases": ["paddle.db"] },
+  "env": {
+    "DATABASE_PATH": "${DOPPEL_SQLITE_PATH}",
+    "PADDLE_API_KEY": "pdl_sdbx_apikey_doppel",
+    "PADDLE_WEBHOOK_SECRET": "${DOPPEL_FAKE_PADDLE_WEBHOOK_SECRET}"
+  },
+  "snapshot": {
+    "setup": [["node", "--experimental-sqlite", "--no-warnings", "paddle/seed.mjs"]],
+    "inputs": ["paddle/common.mjs"]
+  },
+  "app": {
+    "command": ["node", "--experimental-sqlite", "--no-warnings", "paddle/server.mjs"],
+    "env": { "PORT": "${DOPPEL_PORT}", "BASE_URL": "${DOPPEL_APP_URL}" },
+    "ready": { "path": "/health", "timeout": "30s" }
+  },
+  "scenarios": {
+    "default": {
+      "command": ["node", "--no-warnings", "paddle/scenario.mjs"],
+      "env": { "APP_URL": "${DOPPEL_APP_URL}", "PADDLE_FAKE": "${DOPPEL_FAKE_PADDLE_URL}" }
+    }
+  },
+  "fakes": {
+    "paddle": { "webhook_path": "/webhooks/paddle" }
+  }
+}

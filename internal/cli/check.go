@@ -1,0 +1,339 @@
+package cli
+
+import (
+	"fmt"
+	"io"
+	"strings"
+
+	"github.com/LynnfiniteOrg/doppel/internal/diff"
+	"github.com/LynnfiniteOrg/doppel/internal/engine"
+)
+
+type checkView struct {
+	base, branch, control *engine.RunResult
+	controlMode           string
+	controlChangedOutcome bool
+	diff                  *diff.Report
+	summary               *diff.Summary
+	coverage              *engine.Coverage
+
+	failed bool
+}
+
+func singleView(r *engine.CheckResult) checkView {
+	return checkView{r.Base, r.Branch, r.Control, r.ControlMode, r.ControlChangedOutcome, r.Diff, checkEffectiveSummary(r), r.Coverage, false}
+}
+
+func scenarioView(r *engine.CheckResult, s engine.ScenarioCheckResult) checkView {
+	return checkView{s.Base, s.Branch, s.Control, r.ControlMode, s.ControlChangedOutcome, s.Diff, scenarioEffectiveSummary(s), s.Coverage, s.Error != nil}
+}
+
+func checkEffectiveSummary(r *engine.CheckResult) *diff.Summary {
+	if r == nil {
+		return nil
+	}
+	if r.Summary != nil {
+		return r.Summary
+	}
+	if len(r.Scenarios) > 0 {
+		inputs := make([]diff.ScenarioSummaryInput, len(r.Scenarios))
+		for i, s := range r.Scenarios {
+			inputs[i] = scenarioSummaryInput(s)
+		}
+		return diff.SummarizeCheck(inputs)
+	}
+	var outcome *diff.Finding
+	if r.Base != nil && r.Branch != nil {
+		outcome = diff.ScenarioDifference(r.Base.OK, r.Base.ExitCode, r.Branch.OK, r.Branch.ExitCode)
+	}
+	return diff.SummarizeScenario("", r.Diff, outcome, "")
+}
+
+func scenarioEffectiveSummary(s engine.ScenarioCheckResult) *diff.Summary {
+	if s.Summary != nil {
+		return s.Summary
+	}
+	in := scenarioSummaryInput(s)
+	return diff.SummarizeScenario(in.Name, in.Report, in.Outcome, in.ErrorCode)
+}
+
+func scenarioSummaryInput(s engine.ScenarioCheckResult) diff.ScenarioSummaryInput {
+	var outcome *diff.Finding
+	if s.Base != nil && s.Branch != nil {
+		outcome = diff.ScenarioDifference(s.Base.OK, s.Base.ExitCode, s.Branch.OK, s.Branch.ExitCode)
+	}
+	errCode := ""
+	if s.Error != nil {
+		errCode = string(s.Error.Code)
+	}
+	return diff.ScenarioSummaryInput{Name: s.Name, Report: s.Diff, Outcome: outcome, ErrorCode: errCode}
+}
+
+func checkExit(r *engine.CheckResult) int {
+	if (r.Expectations != nil && !r.Expectations.AsExpected) || (r.Expectations == nil && r.Changed) {
+		return ExitNegative
+	}
+	return ExitOK
+}
+
+func keptForks(r *engine.CheckResult) []string {
+	if len(r.Scenarios) <= 1 {
+		if r.Kept {
+			return r.Forks
+		}
+		return nil
+	}
+	var kept []string
+	for _, s := range r.Scenarios {
+		if s.Kept {
+			kept = append(kept, s.Forks...)
+		}
+	}
+	return kept
+}
+
+func renderCheck(w io.Writer, r *engine.CheckResult) {
+	if len(r.Scenarios) > 1 {
+		renderChecks(w, r)
+		return
+	}
+	verdict := "same behavior"
+	if r.Changed {
+		verdict = "CHANGED behavior"
+	}
+	if r.Expectations != nil {
+		verdict = "behavior as expected"
+		if !r.Expectations.AsExpected {
+			verdict = "UNEXPECTED behavior"
+		}
+	}
+	fmt.Fprintf(w, "check: %s (%s)\n", verdict, ms(r.DurationMS))
+	renderCheckNotes(w, r)
+	v := singleView(r)
+	renderCheckRuns(w, v)
+	renderCoverageText(w, "  ", v.coverage)
+	if r.Kept {
+		fmt.Fprintf(w, "  forks kept: %s\n", strings.Join(r.Forks, ", "))
+	}
+	if r.Diff != nil {
+		fmt.Fprintln(w)
+		renderDiffWithSummary(w, r.Diff, v.summary)
+	} else if r.Expectations == nil {
+		renderSummaryText(w, v.summary)
+	}
+}
+
+func renderChecks(w io.Writer, r *engine.CheckResult) {
+	failed, changed := 0, 0
+	for _, s := range r.Scenarios {
+		if s.Error != nil {
+			failed++
+		}
+		if s.Changed {
+			changed++
+		}
+	}
+	n := len(r.Scenarios)
+	var verdict string
+	switch {
+	case failed > 0:
+		verdict = fmt.Sprintf("%d of %d scenarios FAILED", failed, n)
+	case r.Expectations != nil && r.Expectations.AsExpected:
+		verdict = fmt.Sprintf("behavior as expected in all %d scenarios", n)
+	case r.Expectations != nil:
+		verdict = "UNEXPECTED behavior"
+	case changed > 0:
+		verdict = fmt.Sprintf("CHANGED behavior in %d of %d scenarios", changed, n)
+	default:
+		verdict = fmt.Sprintf("same behavior in all %d scenarios", n)
+	}
+	fmt.Fprintf(w, "check: %s (%s)\n", verdict, ms(r.DurationMS))
+	renderCheckNotes(w, r)
+	if r.Expectations == nil {
+		renderSummaryText(w, checkEffectiveSummary(r))
+	}
+	renderCoverageText(w, "  ", r.Coverage)
+	if e := r.Expectations; e != nil {
+		for _, u := range e.Unmet {
+			if u.Scenario == "" {
+				fmt.Fprintf(w, "  unmet expectation %s: %s: %s (%d more expected)\n    %s\n", u.Expectation, u.Section, unmetLabel(u), u.Remaining, u.Reason)
+			}
+		}
+	}
+	for _, s := range r.Scenarios {
+		fmt.Fprintf(w, "\nscenario %s: %s (%s)\n", terminalName(s.Name), scenarioVerdict(s), ms(s.DurationMS))
+		if s.Error != nil {
+			fmt.Fprintf(w, "  error (%s): %s\n", s.Error.Code, strings.ReplaceAll(terminalText(s.Error.Message), "\n", "\n    "))
+		}
+		v := scenarioView(r, s)
+		renderCheckRuns(w, v)
+		renderCoverageText(w, "  ", v.coverage)
+		if s.Kept && len(s.Forks) > 0 {
+			fmt.Fprintf(w, "  forks kept: %s\n", strings.Join(s.Forks, ", "))
+		}
+		if s.Diff != nil {
+			fmt.Fprintln(w)
+			renderDiffWithSummary(w, s.Diff, v.summary)
+		}
+	}
+}
+
+func renderCoverageText(w io.Writer, pad string, cov *engine.Coverage) {
+	if cov == nil || cov.Empty() {
+		return
+	}
+	if cov.Incomplete {
+		fmt.Fprintf(w, "%scoverage status: incomplete (coverage data missing for one or more scenarios or call logs)\n", pad)
+	}
+	if len(cov.Endpoints) > 0 {
+		parts := make([]string, len(cov.Endpoints))
+		for i, ep := range cov.Endpoints {
+			parts[i] = fmt.Sprintf("%s %s (%s x%d)", terminalName(ep.Method), terminalName(ep.Path), intSliceText(ep.Statuses), ep.Count)
+		}
+		fmt.Fprintf(w, "%scoverage endpoints: %s\n", pad, strings.Join(parts, ", "))
+	}
+	if !cov.TablesObserved {
+		if cov.Incomplete {
+			fmt.Fprintf(w, "%scoverage tables: unavailable (coverage incomplete)\n", pad)
+		} else {
+			fmt.Fprintf(w, "%scoverage tables: unavailable\n", pad)
+		}
+	} else {
+		if len(cov.Tables) > 0 {
+			parts := make([]string, len(cov.Tables))
+			for i, t := range cov.Tables {
+				parts[i] = fmt.Sprintf("%s (%s)", terminalName(t.Name), tableOpsText(t))
+			}
+			fmt.Fprintf(w, "%scoverage tables written: %s\n", pad, strings.Join(parts, ", "))
+		}
+		if len(cov.UntouchedTables) > 0 {
+			names := make([]string, len(cov.UntouchedTables))
+			for i, n := range cov.UntouchedTables {
+				names[i] = terminalName(n)
+			}
+			fmt.Fprintf(w, "%scoverage untouched tables: %s\n", pad, strings.Join(names, ", "))
+		}
+	}
+	if len(cov.Fakes) > 0 {
+		parts := make([]string, len(cov.Fakes))
+		for i, f := range cov.Fakes {
+			parts[i] = fmt.Sprintf("%s (%s)", terminalName(f.Name), fakeCountsText(f))
+		}
+		fmt.Fprintf(w, "%scoverage fakes exercised: %s\n", pad, strings.Join(parts, ", "))
+	}
+	if len(cov.UnusedFakes) > 0 {
+		names := make([]string, len(cov.UnusedFakes))
+		for i, n := range cov.UnusedFakes {
+			names[i] = terminalName(n)
+		}
+		fmt.Fprintf(w, "%scoverage unused fakes: %s\n", pad, strings.Join(names, ", "))
+	}
+}
+
+func intSliceText(nums []int) string {
+	parts := make([]string, len(nums))
+	for i, n := range nums {
+		parts[i] = fmt.Sprint(n)
+	}
+	return strings.Join(parts, "/")
+}
+
+func tableOpsText(t engine.TableCoverage) string {
+	var parts []string
+	if t.Inserts > 0 {
+		parts = append(parts, fmt.Sprintf("+%d", t.Inserts))
+	}
+	if t.Updates > 0 {
+		parts = append(parts, fmt.Sprintf("~%d", t.Updates))
+	}
+	if t.Deletes > 0 {
+		parts = append(parts, fmt.Sprintf("-%d", t.Deletes))
+	}
+	return strings.Join(parts, " ")
+}
+
+func fakeCountsText(f engine.FakeCoverage) string {
+	var parts []string
+	if f.Requests > 0 {
+		parts = append(parts, fmt.Sprintf("%d req", f.Requests))
+	}
+	if f.Webhooks > 0 {
+		parts = append(parts, fmt.Sprintf("%d %s", f.Webhooks, pluralForm(f.Webhooks, "webhook", "webhooks")))
+	}
+	return strings.Join(parts, ", ")
+}
+
+func scenarioVerdict(s engine.ScenarioCheckResult) string {
+	switch {
+	case s.Error != nil:
+		return "FAILED"
+	case s.Expectations != nil && s.Expectations.AsExpected:
+		return "behavior as expected"
+	case s.Expectations != nil:
+		return "UNEXPECTED behavior"
+	case s.Changed:
+		return "CHANGED behavior"
+	}
+	return "same behavior"
+}
+
+func renderCheckNotes(w io.Writer, r *engine.CheckResult) {
+	if r.SnapshotRebuiltReason != "" {
+		fmt.Fprintf(w, "  snapshot rebuilt: %s\n", r.SnapshotRebuiltReason)
+	}
+	if r.Cost != nil && r.Cost.ForksCreated > 0 {
+		fmt.Fprintf(w, "  cost: %d %s (%d pooled, %s), peak disk %s\n", r.Cost.ForksCreated, pluralForm(r.Cost.ForksCreated, "fork", "forks"), r.Cost.PooledForks, r.Cost.CloneMethod, formatBytes(r.Cost.PeakDiskBytes))
+	}
+	for _, warning := range r.Warnings {
+		fmt.Fprintf(w, "  warning: %s\n", warning)
+	}
+}
+
+func renderCheckRuns(w io.Writer, v checkView) {
+	for _, side := range []struct {
+		name string
+		run  *engine.RunResult
+	}{{"base", v.base}, {"branch", v.branch}, {"control", v.control}} {
+		if side.run == nil {
+			continue
+		}
+		status := "ok"
+		if !side.run.OK {
+			status = "FAILED"
+		}
+		wait := ""
+		if side.run.Cost != nil && side.run.Cost.Timings.WaitMS > 0 {
+			wait = fmt.Sprintf(", wait %s", ms(side.run.Cost.Timings.WaitMS))
+		}
+		fmt.Fprintf(w, "  %-7s scenario %s (exit %d) in %s%s, code %s\n", side.name, status, side.run.ExitCode, ms(side.run.DurationMS), wait, side.run.CodeDir)
+	}
+	if s := viewControlSummary(v); s != "" {
+		fmt.Fprintf(w, "  %s\n", s)
+	}
+}
+
+func controlSummary(r *engine.CheckResult) string { return viewControlSummary(singleView(r)) }
+
+func viewControlSummary(v checkView) string {
+	if v.failed {
+		return ""
+	}
+	if v.control == nil {
+		if v.controlMode == engine.ControlAuto && v.diff != nil {
+			return "control (auto): not needed, nothing differed without one"
+		}
+		return ""
+	}
+	if v.diff == nil {
+		return ""
+	}
+	noise := len(v.diff.Noise)
+	switch {
+	case noise == 0:
+		return "control: learned no ignorable noise; the verdict is the same without it"
+	case v.controlChangedOutcome:
+		return fmt.Sprintf("control: ignored %d noisy %s (listed below); without the control this check would have reported changed behavior", noise, pluralForm(noise, "field", "fields"))
+	default:
+		return fmt.Sprintf("control: ignored %d noisy %s (listed below); the verdict is the same without it", noise, pluralForm(noise, "field", "fields"))
+	}
+}

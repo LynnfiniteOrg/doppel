@@ -1,0 +1,58 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="color-scheme" content="dark">
+  <title>Doppel · Local dashboard</title>
+  <link rel="stylesheet" href="/style.css">
+  <script src="/app.js" defer></script>
+</head>
+<body>
+  <aside class="sidebar">
+    <a class="brand" href="/" aria-label="Doppel home"><span class="brand-mark" aria-hidden="true"></span>doppel<span class="local-tag">LOCAL</span></a>
+    <div class="side-label">WORKSPACE</div>
+    <nav aria-label="Dashboard views">
+      <button class="nav-item selected" data-view="overview" aria-current="page"><span aria-hidden="true">◫</span>Overview</button>
+      <button class="nav-item" data-view="runs"><span aria-hidden="true">↗</span>Run history<span id="nav-run-count" class="nav-count">—</span></button>
+      <button class="nav-item" data-view="comparisons"><span aria-hidden="true">⇄</span>Comparisons<span id="nav-diff-count" class="nav-count">—</span></button>
+    </nav>
+    <div class="side-bottom"><span class="connection-dot" aria-hidden="true"></span><strong>On this machine</strong><p>Read-only monitoring.<br>Data stays in your stores.</p><span id="store-count">Discovering stores…</span></div>
+  </aside>
+  <main>
+    <header class="topbar"><div><div class="eyebrow">WORKSPACE OVERVIEW</div><h1 id="page-title">Overview</h1><p class="intro" id="page-description">Your running environments, past runs and behavioral changes.</p></div><div class="refresh-group"><span id="connection-status" class="status-pill">Connecting</span><button id="refresh" class="button" type="button" aria-label="Refresh dashboard">↻ Refresh</button><div class="toolbar-right"><button id="auto-refresh" type="button" class="auto-toggle" aria-pressed="true">Ⅱ Pause updates</button><span id="updated-at" class="subtle">Waiting for first snapshot</span></div></div></header>
+    <section class="toolbar" aria-label="Filters"><label>Project / store<select id="store-filter"><option value="">All stores</option></select></label><label>Time range<select id="period-filter"><option value="7">Last 7 days</option><option value="30">Last 30 days</option><option value="all" selected>All recorded time</option></select></label><label>Search history<input id="history-search" type="search" placeholder="Fork or scenario…" autocomplete="off"></label></section>
+    <div id="error-banner" class="error-banner" role="alert" hidden></div>
+    <details id="warnings" class="warnings" hidden><summary id="warning-summary">Data notices</summary><ul id="warning-list"></ul></details>
+    <div class="scope-line"><span id="scope-summary">Loading scope…</span><button id="reset-filters" class="text-button" type="button" hidden>Clear filters</button></div>
+    <section id="view-overview" class="view" aria-label="Overview">
+      <div class="metric-grid">
+        <article class="metric"><span class="metric-label">Running now<span class="live-indicator">LIVE</span></span><strong id="metric-active">—</strong><span id="metric-active-note" class="metric-note">Checking active run locks</span></article>
+        <article class="metric"><span class="metric-label">Completed runs</span><strong id="metric-runs">—</strong><span id="metric-runs-note" class="metric-note">In selected time range</span></article>
+        <article class="metric"><span class="metric-label">Median runtime</span><strong id="metric-duration">—</strong><span id="metric-duration-note" class="metric-note">No completed runs yet</span></article>
+        <article class="metric"><span class="metric-label">Changed comparisons</span><strong id="metric-deviation">—</strong><span id="metric-deviation-note" class="metric-note">Among saved comparisons</span></article>
+      </div>
+      <section class="panel live-panel"><div class="section-heading"><h2>Live environments</h2><span id="live-count" class="small-label">Current activity</span></div><div id="live-list"></div></section>
+      <div class="chart-grid">
+        <section class="panel chart-panel">
+          <div class="section-heading"><div><h2>Runtime by run</h2><p id="runtime-scope" class="subtle">Completed runs</p></div></div>
+          <div class="chart-controls"><div class="legend"><span><i class="legend-dot success"></i>Succeeded</span><span><i class="legend-dot failure"></i>Failed</span></div><label class="scale-label"><span class="sr-only">Runtime scale</span><select id="runtime-scale"><option value="log">Log scale</option><option value="linear">Linear scale</option></select></label><button id="runtime-table" type="button" class="text-button">View data</button></div>
+          <div id="duration-chart" class="chart"></div><div id="runtime-reference" class="chart-reference subtle"></div><p class="chart-help">Hover or focus to explore · select a run to inspect</p>
+        </section>
+        <section class="panel chart-panel">
+          <div class="section-heading"><div><h2>Behavioral deviation</h2><p id="deviation-scope" class="subtle">Saved comparison history</p></div></div>
+          <div class="chart-controls"><div class="legend"><span><i class="legend-dot success"></i>Unchanged</span><span><i class="legend-dot changed"></i>Changed</span></div><button id="deviation-table" type="button" class="text-button">View data</button></div>
+          <div id="deviation-chart" class="chart"></div><p id="deviation-help" class="chart-help">Select a day to inspect comparisons</p><p id="deviation-summary" class="subtle"></p>
+        </section>
+      </div>
+      <div class="detail-grid"><section class="panel"><div class="section-heading"><h2>Differences by category</h2><span class="small-label">Saved comparisons</span></div><div id="category-chart"></div><p class="footnote">Counts are differing entries, not a severity score. A change may be intentional.</p></section><section class="panel"><div class="section-heading"><h2>Connected stores</h2><span class="small-label">Explicit discovery scope</span></div><div id="stores-list"></div></section></div>
+      <section class="panel"><div class="section-heading"><h2>Latest runs</h2><button class="text-button" id="all-runs" type="button">View all runs →</button></div><div id="recent-runs" class="table-wrap"></div></section>
+    </section>
+    <section id="view-runs" class="view" aria-label="Run history" hidden><section class="panel"><div class="section-heading"><h2>Recorded runs</h2><span id="runs-total" class="small-label"></span></div><div id="runs-table" class="table-wrap"></div><div class="pagination"><span id="runs-page-label" class="subtle"></span><div><button id="runs-prev" type="button" class="button">Previous</button><button id="runs-next" type="button" class="button">Next</button></div></div></section></section>
+    <section id="view-comparisons" class="view" aria-label="Comparison history" hidden><section class="panel"><div class="section-heading"><div><h2>Saved comparisons</h2><p class="subtle">Saved diff and check results.</p></div><span id="comparisons-total" class="small-label"></span></div><div id="comparisons-table" class="table-wrap"></div><div class="pagination"><span id="comparisons-page-label" class="subtle"></span><div><button id="comparisons-prev" type="button" class="button">Previous</button><button id="comparisons-next" type="button" class="button">Next</button></div></div></section></section>
+    <footer><span id="coverage-note">Reading recorded metadata. Uncompared runs have no inferred diff result.</span></footer>
+  </main>
+  <dialog id="inspector" aria-labelledby="inspector-title"><div class="dialog-heading"><button id="inspector-back" type="button" class="text-button" hidden>← Back to results</button><div><div id="inspector-kicker" class="eyebrow">RUN DETAILS</div><h2 id="inspector-title">Details</h2></div><button id="close-inspector" type="button" class="button" aria-label="Close details">✕ Close</button></div><div id="inspector-body" aria-live="polite"></div></dialog>
+  <div id="announcements" class="sr-only" aria-live="polite"></div>
+</body>
+</html>

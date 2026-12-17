@@ -1,0 +1,21 @@
+{
+  "name": "streams",
+  "state": { "type": "sqlite", "databases": ["ids.db"] },
+  "env": { "DATABASE_PATH": "${DOPPEL_SQLITE_PATH}" },
+  "snapshot": {
+    "setup": [["node", "--experimental-sqlite", "--no-warnings", "streams/ids.mjs", "setup"]],
+    "seed": [["node", "--experimental-sqlite", "--no-warnings", "streams/seed.mjs"]],
+    "inputs": ["streams/ids.mjs"]
+  },
+  "app": {
+    "command": ["node", "--experimental-sqlite", "--no-warnings", "streams/server.mjs"],
+    "env": { "PORT": "${DOPPEL_PORT}" },
+    "ready": { "path": "/health", "timeout": "30s" }
+  },
+  "scenarios": {
+    "default": {
+      "command": ["node", "--no-warnings", "streams/scenario.mjs"],
+      "env": { "APP_URL": "${DOPPEL_APP_URL}" }
+    }
+  }
+}

@@ -1,0 +1,29 @@
+{
+  "name": "blog",
+  "state": { "type": "sqlite", "databases": ["blog.db"] },
+  "env": {
+    "DATABASE_PATH": "${DOPPEL_SQLITE_PATH}",
+    "WEBHOOK_BASE": "${DOPPEL_FAKE_WEBHOOKS_URL}",
+    "PUBLISH_WORK_MS": "150",
+    "RECORD_DELAY_MS": "100"
+  },
+  "snapshot": {
+    "setup": [["node", "--experimental-sqlite", "--no-warnings", "blog/setup.mjs"]]
+  },
+  "app": {
+    "command": ["node", "--experimental-sqlite", "--no-warnings", "blog/server.mjs"],
+    "env": { "PORT": "${DOPPEL_PORT}" },
+    "ready": { "path": "/health", "timeout": "30s" }
+  },
+  "scenarios": {
+    "default": {
+      "command": ["node", "--no-warnings", "blog/scenario.mjs"],
+      "env": { "APP_URL": "${DOPPEL_APP_URL}" }
+    },
+    "endpoint": {
+      "command": ["node", "--no-warnings", "blog/scenario.mjs", "wait"],
+      "env": { "APP_URL": "${DOPPEL_APP_URL}" }
+    }
+  },
+  "fakes": { "webhooks": {} }
+}

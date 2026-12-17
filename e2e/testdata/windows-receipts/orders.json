@@ -1,0 +1,4 @@
+{"version":1,"steps":[
+  {"method":"POST","path":"/receipts","status":200},
+  {"method":"POST","path":"/receipts","status":200}
+]}

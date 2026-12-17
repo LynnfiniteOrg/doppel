@@ -1,0 +1,24 @@
+{
+  "name": "devices",
+  "state": { "type": "sqlite", "databases": ["devices.db"] },
+  "env": {
+    "DATABASE_PATH": "${DOPPEL_SQLITE_PATH}",
+    "FCM_URL": "${DOPPEL_FAKE_FCM_URL}",
+    "FCM_SERVICE_ACCOUNT": "${DOPPEL_FAKE_FCM_SERVICE_ACCOUNT}"
+  },
+  "snapshot": {
+    "seed": [["node", "--no-warnings", "devices/seed.mjs"]]
+  },
+  "app": {
+    "command": ["node", "--experimental-sqlite", "--no-warnings", "devices/server.mjs"],
+    "env": { "PORT": "${DOPPEL_PORT}" },
+    "ready": { "path": "/health", "timeout": "30s" }
+  },
+  "scenarios": {
+    "default": {
+      "command": ["node", "--no-warnings", "devices/scenario.mjs"],
+      "env": { "APP_URL": "${DOPPEL_APP_URL}" }
+    }
+  },
+  "fakes": { "fcm": { "project_id": "booking-demo" } }
+}

@@ -1,0 +1,242 @@
+# doppel.json
+
+`doppel.json` configures state, app boot, scenarios, fakes, and determinism. `--code dir` runs another checkout using that checkout's config.
+
+```json
+{
+  "name": "booking",
+  "state": { "type": "sqlite", "databases": ["booking.db"] },
+  "files": { "dirs": ["uploads", "receipts"] },
+  "env": { "DATABASE_PATH": "${DOPPEL_SQLITE_PATH}", "UPLOAD_DIR": "${DOPPEL_FILES_DIR}/uploads" },
+  "snapshot": { "setup": [["node", "migrate.js"]], "seed": [["node", "seed.js"]] },
+  "run": { "setup": [["node", "migrate.js"]] },
+  "app": {
+    "command": ["node", "server.js"],
+    "env": { "PORT": "${DOPPEL_PORT}" },
+    "ready": { "path": "/health", "timeout": "30s" }
+  },
+  "scenarios": {
+    "default": { "command": ["node", "scenario.js"], "env": { "APP_URL": "${DOPPEL_APP_URL}" } }
+  },
+  "fakes": {
+    "stripe": { "webhook_path": "/webhooks/stripe" },
+    "mail": { "provider": "resend" },
+    "sms": { "provider": "twilio" },
+    "s3": { "buckets": ["invoices"] }
+  },
+  "clock": "2026-01-05T09:00:00Z",
+  "seed": "doppel"
+}
+```
+
+Top-level optional knobs: `limits.max_concurrent_runs` (`0..256`, overrides `DOPPEL_MAX_CONCURRENT_RUNS` / `--max-concurrent-runs`, excluded from snapshot fingerprint) and `pool.size` (`0..64`, pre-warmed forks per snapshot, overrides `DOPPEL_POOL_SIZE` / `pool warm --size`, excluded from snapshot fingerprint). Commands are argv lists run in the config directory. `${VAR}` expansion is layered (`process env` + doppel vars → `env` → `app.env` → `scenarios.<name>.env` → command argv); keys in the same map cannot reference each other.
+
+Key defaults: `state.databases: ["app.db"]`, `state.database: "app"`, `app.ready: {"path":"/","timeout":"60s"}` (or `tcp: true` or `log: "MARKER"` — set one), `app.idle: {"wait":true,"timeout":"2s"}`, `scenarios.<name>.timeout: "5m"`, `streams: "file"`.
+
+## Snapshot inputs and staleness
+
+Snapshots record SHA-256 fingerprints of `state`, `env`, `runtime`, `runtime.env`, `snapshot.setup`, `snapshot.seed`, `snapshot.inputs`, `app.command`, `app.env`, `app.ready`, `fakes`, `clock`, `seed`, `streams`, and when set `files.dirs`, `app.host`, and `clock_step`. Excluded: `name`, `run.setup`, `scenarios`, and `app.idle`.
+
+Tracked files automatically include existing files named in `snapshot.setup`/`snapshot.seed`/`app.command` arguments (or in expanded user env vars) and any standard lockfiles (`package-lock.json`, `go.sum`, `Cargo.lock`, etc.) under the project root. Add indirect assets/templates/fixtures via `snapshot.inputs` relative paths or globs (symlinks outside or inside globs are skipped). Generated `DOPPEL_*` and proxy vars stay symbolic so dynamic ports/dirs don't cause rebuilds.
+
+## Variables doppel provides
+
+- **App & scenario:** `DOPPEL_APP_URL` (includes a per-run secret path prefix; append paths cleanly without discarding it; [`/_doppel/wait`](#the-wait-endpoint) and [`/_doppel/inbox`](#the-live-inbox-endpoint) live under it), `DOPPEL_APP_PUBLIC_URL` (set when `app.host` is configured), `DOPPEL_APP_SOCKET` (private app socket or Windows named pipe), `DOPPEL_PORT`.
+- **State & files:** `DOPPEL_STATE_DIR`, `DOPPEL_SQLITE_PATH`, `DOPPEL_DATABASE_URL`, `PG*`, `DOPPEL_FILES_DIR`, `TMPDIR`/`TEMP`/`TMP`. Ephemeral Postgres uses non-durable deterministic settings (incl. `min_wal_size=2MB`), and completed SQLite/eligible Postgres snapshot builds cache owner-only (`0600`) `state.dump.json.gz` dumps.
+- **Determinism & outbound:** `DOPPEL_CLOCK`, `DOPPEL_CLOCK_FILE`, `DOPPEL_CLOCK_STEP_MS`, `DOPPEL_SEED`, `DOPPEL_STREAMS`, `DOPPEL_PID`, `DOPPEL_CONTROL`, `DOPPEL_CONTROL_DIR`, `HTTP_PROXY`/`HTTPS_PROXY`/`NO_PROXY`, `DOPPEL_OUTBOUND_PROXY`, `DOPPEL_OUTBOUND_ROUTES`, `DOPPEL_OUTBOUND_APP_HOST`, `NODE_OPTIONS`, `PYTHONPATH`, `PYTHONHASHSEED`, `RUBYLIB`, `RUBYOPT`, plus per-fake `DOPPEL_FAKE_<NAME>_*` vars and TLS trust vars (`NODE_EXTRA_CA_CERTS`, `SSL_CERT_FILE`, `REQUESTS_CA_BUNDLE`, `CURL_CA_BUNDLE`, `AWS_CA_BUNDLE`, `DENO_CERT`).
+- **User-set knobs (not generated):** `DOPPEL_PG_BIN`, `DOPPEL_PG_TEMPLATE_CACHE`, `DOPPEL_PG_SLOTS`, `DOPPEL_CLONE` (`copy` forces file copy over CoW), `DOPPEL_MAX_CONCURRENT_RUNS` (`0..256`), `DOPPEL_POOL_SIZE` (`0..64`).
+
+## The app's stable address
+
+Set `"app":{"host":"app.doppel.test"}` when the app checks `Host`, embeds its origin in links/cookies/OAuth redirects, or calls itself. `doppel` translates `http://app.doppel.test` between the app and scenarios (`Host` header + `Location` rewrites; JSON/HTML body links are not rewritten). Hostname must be a valid DNS name (not IP, `localhost`, or `doppel-fake-*`).
+
+## Files
+
+Apps writing local artifacts should use `DOPPEL_FILES_DIR` (pre-created subdirectories via `files.dirs`). Store relative paths in DB records rather than `DOPPEL_FILES_DIR` itself so forks produce empty diffs. Files are CoW-cloned on fork and diffed by hash + unified text diff ([diff](cli.md#diff)).
+
+## Temporary files
+
+Each run gets an isolated `TMPDIR`/`TEMP`/`TMP` directory inside the run dir; occurrences of that path in recorded JSON/headers normalize to `${TMPDIR}`. Do not persist `TMPDIR` paths into the database or app state across runs.
+
+## Compressed bodies
+
+`gzip` and `deflate` HTTP bodies up to 64 MiB are decompressed for diffing and noise learning (strips `Accept-Encoding` encodings beyond `gzip`/`deflate`). Larger or invalid payloads fall back to base64 + SHA-256 with a warning.
+
+## Migrations on a branch
+
+Use `run.setup` when branches may change database schema. Commands must be idempotent, run from `--code` against the fork's database, and are compared relative to the snapshot baseline under `setup` in every diff.
+
+## Determinism
+
+**Ordering & shims:** `doppel` removes randomness at its source rather than via ignore rules:
+- **Node.js (macOS, Linux, Windows):** `NODE_OPTIONS` preload fixes `Date`, `crypto.random*`, `Math.random`, `process.pid`, HTTP server binding to `DOPPEL_APP_SOCKET`, outbound routing/TLS trust, deterministic offline `dns.lookup` synthesis (see [Outbound calls](#outbound-calls)), and idle reporting.
+- **Python (macOS, Linux, Windows):** `PYTHONPATH` (`sitecustomize.py`, chaining any pre-existing `sitecustomize`) and derived `PYTHONHASHSEED` fix wall-clock calls (`DOPPEL_CLOCK` / `DOPPEL_CLOCK_FILE`), seed `random`, `os.urandom`, `secrets`, and `uuid.uuid4` with per-program (`subprocess`), per-request (`http.server`), and per-file streams, fix `os.getpid()`, redirect listeners on `DOPPEL_PORT` to `DOPPEL_APP_SOCKET`, and handle outbound routing/blocking (limits: `-I`/`-S` flags skip `sitecustomize`, no `DOPPEL_CONTROL` idle tracking).
+- **Ruby (macOS, Linux, Windows):** `RUBYLIB` + `RUBYOPT=-rdoppel_shim` fixes wall-clock calls (`Time.now`, `Time.new`, `Date.today`, `DateTime.now`, and realtime `Process.clock_gettime` via `DOPPEL_CLOCK` / `DOPPEL_CLOCK_FILE`, leaving monotonic clocks untouched), seeds `Random`, `Kernel#rand`/`srand`, `Array#sample`/`shuffle`, `SecureRandom`, and `OpenSSL::Random` with per-file streams (`DOPPEL_STREAMS`) and derived `fork`/`spawn`/`system`/`IO.popen` child streams, and works even on SIP-protected macOS `/usr/bin/ruby`. On macOS and Linux, [private socket routing](runtime.md) and [HTTP idle tracking](#waiting-for-the-app) are automatic. WEBrick and Puma handlers use the numbered request's random stream unless `streams` is `process`. The shim removes the internal `Doppel-Request` header before dispatch. `--disable-rubyopt` skips the preload.
+- **Native macOS (DYLD preload) & Linux (ptrace/seccomp kernel shim):** intercepts wall-clock calls (`clock_gettime`, `gettimeofday`, `time`, `timespec_get`) and random bytes (`arc4random*`/`getentropy` on macOS, `getrandom`/`AT_RANDOM` on Linux including wrapper-started static binaries, and `/dev/urandom`/`/dev/random` across `open`/`openat`/`fopen`/`freopen`, `dup`/`dup2`/`dup3`, inherited descriptors `0..63`, `read`/`pread`/`readv`, and stdio `fread`/`fgetc`/`getc`/`getchar`/`fgets`/`ungetc` plus Linux large-file/unlocked/fortified variants).
+- **Native Windows:** [Opt in at compile time](#native-windows-test-builds) for Win32 wall clocks, GUIDs and system-preferred random bytes in MSVC C/C++ apps.
+- **Out of reach (use `--control` as fallback):** static binaries that read `/dev/urandom` via raw syscalls (or static binaries on macOS), macOS SIP-protected and hardened-runtime binaries (for DYLD preload; language shims still load), concurrent draws from the [same stream](#random-streams), remote servers, uninstrumented Windows native code, macOS native preload keeping one stream per process, un-intercepted IPC/network noise, and apps that disable `app.idle` or use out-of-band sockets.
+- **Stable vs port addresses:** Fakes with `ServeStable` (`fcm`, `gcal`, `github`, `mailgun`, `oidc`, `paddle`, `paypal`, `slack`, `webhooks`, `webpush`) expose `http://doppel-fake-<name>` and serve both HTTP/80 and HTTPS/443. Other fakes (`anthropic`, `captcha`, `http`, `mail`, `openai`, `postmark`, `s3`, `sendgrid`, `ses`, `sms`, `stripe`, `upstash`) expose ephemeral `127.0.0.1:<port>` URLs.
+
+### Native Windows test builds
+
+From an MSVC developer prompt, add `"/FI${DOPPEL_WINDOWS_SHIM}"` to the compiler arguments for your **test build only**. On Windows doppel supplies this header under the store's `shims` directory. See the [receipt service](../e2e/testdata/windows-receipts/doppel.json) for a complete example. It builds into each fork's private temp directory during both `snapshot.setup` and `run.setup`, then serves HTTP over the named pipe in `DOPPEL_APP_SOCKET`. TCP-only listeners still fail isolation checks.
+
+- Direct calls to `GetSystemTime`, `GetLocalTime`, `GetSystemTimeAsFileTime` and `GetSystemTimePreciseAsFileTime` follow the configured clock (1601 onward) and `clock_step`. Local time uses the host time zone. Tick counts, performance counters and timers continue normally.
+- `CoCreateGuid` and `BCryptGenRandom(NULL, buffer, length, BCRYPT_USE_SYSTEM_PREFERRED_RNG)` share one stream per compiled module derived from the app's role and seed. **These values are predictable. Never use them for real secrets.** Draw order matters even with `streams: "file"` or `"request"`. Children inheriting the app environment and built with the header restart the same stream.
+- Only the launched app receives activation settings. The same executable started normally calls Windows directly. The header uses macros, so prebuilt code, APIs resolved dynamically, CRT calls such as `time()`, other RNG providers and runtimes such as Go and .NET remain outside its coverage. It adds no listener redirect or idle tracking.
+
+### Waiting for the app
+
+Node apps automatically track active timers (`< 2s`), async work, and child processes via `app.idle` (default `wait: true`, `timeout: "2s"`). Before delivering the next scenario request or finishing the run, `doppel` waits until both fakes (and webhook queue) and the app are idle. Disable via `"app":{"idle":{"wait":false}}`.
+
+On macOS and Linux, Ruby reports WEBrick and Puma requests through `DOPPEL_CONTROL` until the server finishes writing the response, including streamed bodies. It also counts in-flight `Net::HTTP` requests. Idle keep-alive connections, raw socket traffic, detached background jobs and hijacked connections after handoff are outside this tracking. Use [`/_doppel/wait`](#the-wait-endpoint) with an inbox or SQL predicate to wait for an observable background effect.
+
+#### The live inbox endpoint
+
+`GET ${DOPPEL_APP_URL}/_doppel/inbox` lets a seed command or scenario read messages and outbound
+webhooks captured during the current snapshot build or run without polling the app or peeking at
+database tables. doppel's proxy answers it after settling in-flight work (when no other scenario
+request is in flight): it never reaches the app, takes no `Doppel-Request` number, does not advance
+`clock_step`, and is never recorded in `calls.jsonl` or diffs. Any other HTTP method gets `405`
+(`Allow: GET`).
+
+It captures successful (`2xx` / SMTP `250`) deliveries during the current build or run across
+the unnormalized recorded event payloads (so URLs generated from `DOPPEL_APP_URL` retain the run's
+proxy prefix and can be fetched directly; URLs generated from `app.host` keep `<app.host>` and must
+still be rebased onto `DOPPEL_APP_URL`), in exact recording sequence order:
+
+- **`email`**: emails sent via `mail` (Resend and SMTP), `mailgun` (one item per recipient on batch
+  sends), `sendgrid`, `postmark` and `ses` (v1 and v2).
+- **`sms`**: text messages and verification checks sent via `sms` (Twilio).
+- **`webhook`**: `2xx` outgoing webhook deliveries recorded by `webhooks` (failed deliveries stay out
+  of the inbox so retry waits aren't woken prematurely).
+- **`slack`**: Slack incoming webhooks and Web API messages recorded by `slack`.
+
+Filter results with query parameters (unknown parameters return `400 {"error": "..."}`):
+
+| Parameter | Meaning |
+|---|---|
+| `kind` | One of `email`, `sms`, `webhook` or `slack`. |
+| `service` | Exact fake service name (`mail`, `mailgun`, `sendgrid`, `postmark`, `ses`, `sms`, `webhooks`, `slack`). |
+| `to` | Recipient address for `email` (`to`, `cc` or `bcc`, bare address, case-insensitive) or `To` for `sms`. |
+| `channel` | Slack channel (leading `#` optional) or Twilio Verify channel. |
+| `subject` | Case-insensitive substring of an email's `subject`. |
+| `event` | Exact webhook `event`. |
+| `url` | Substring of a webhook's `url`. |
+| `text` | Substring across message text/HTML/subject/SMS body/Slack text/webhook payload. |
+| `after` | Non-negative integer cursor returning only entries with `index > after`. |
+
+The response is `200 {"items": [{"index": 1, "kind": "email", "service": "mail", "item": {...}}],
+"total": N}`, where `total` counts all inbox entries captured so far before filtering; see
+[CLI reference](cli.md#run) for exact JSON fields.
+
+#### The wait endpoint
+
+`${DOPPEL_APP_URL}/_doppel/wait` (any HTTP method, `?timeout=30s` max `10m`) supports three modes without reaching the app or appearing in `calls.jsonl`: (1) idle wait (no `for`), answering `200 {"idle": true}` or `504 {"idle": false, "pending": [...]}`; (2) inbox wait (`?for=inbox|email|sms|webhook|slack` + inbox filters + `&count=N`), waking on matching deliveries then settling in-flight work (`200 {"matched": true, "idle": true|false, "items": [...], "total": N}`); and (3) read-only SQL predicate wait (`?for=SELECT ...`, `?for=WITH ...`, or `?for=sql&query=...` + optional `&db=<name>` against WAL/lock-free SQLite or `READ ONLY` Postgres), matching truthy 1-col rows or non-empty multi-col results (`200 {"matched": true, "idle": true|false}`). An app's own `/_doppel/wait` or `/_doppel/inbox` path cannot be reached through the proxy.
+
+### Random streams
+
+Each child process and worker receives a deterministic derived stream under `seed`.
+
+On Linux amd64 and arm64, doppel follows child execs and hides the vDSO from the program's startup auxiliary vector. This routes ordinary libc and Go `getrandom` calls through the kernel shim even on Linux 6.11+. Untraced execs, execute-only or undumpable programs, and code that locates the vDSO independently can still see real randomness.
+
+Within each Linux process and active request, `getrandom` draws use separate streams by read length (up to 1 MiB per call), flags and worker thread name. Threads with the process name share the default stream. For example, drawing a 32-byte token no longer shifts a 16-byte ID, and neither advances the startup `AT_RANDOM` stream. This changes the bytes produced by earlier versions for the same seed.
+
+Calls with the same length, flags and thread name still draw in arrival order. Linux thread names can be truncated or reused, and the kernel cannot identify individual goroutines. For repeatable results, use stable distinct worker names or give each logical task its own seeded generator. Go's top-level `math/rand` can vary as goroutines move between OS threads.
+
+### A stream per request
+
+`"streams"` controls random stream isolation (default `"file"`):
+- `"file"`: distinct deterministic stream per scenario request *and* per calling source file.
+- `"request"`: one stream per scenario request (slightly faster, but concurrent files can interleave draws).
+- `"process"`: one stream per process/thread (sensitive to request interleaving).
+
+### The process id
+
+Node apps observe a stable deterministic `process.pid` (read via `process[Symbol.for("doppel.pid")]` or `process.pid`), and Python apps observe a fixed deterministic `os.getpid()` (real pid via `sys._doppel_real_pid`), avoiding PID collisions across forks in frameworks like Ghost or session generators.
+
+### A clock that steps
+
+`"clock_step": "1s"` (`1ms`–`24h`) advances the shared clock by that duration on every seed/scenario request to the app while keeping it fixed between requests. Use `clock_step` when apps have rate-limiter refill buckets, token TTLs, or time-based debounces.
+
+## Outbound calls
+
+`HTTP_PROXY`, `HTTPS_PROXY`, `NO_PROXY`, `DOPPEL_OUTBOUND_PROXY`, and `DOPPEL_OUTBOUND_ROUTES` intercept outbound HTTP/HTTPS from cooperating runtimes, routing enabled fakes and `app.host` while blocking external internet calls (`calls.blocked` / `blocked_hosts`).
+
+**Synthetic DNS resolution in Node:** Calls to `dns.lookup` / `dns.promises.lookup` for configured routed hostnames (exact/wildcard `doppel-fake-*`, enabled real hosts, and `app.host`) receive deterministic offline synthetic IPs (IPv4 RFC 5737 `198.51.100.*` / `203.0.113.*` / `192.0.2.*`, IPv6 RFC 3849 `2001:db8:d099::/48`) that pass private/loopback/link-local/CGNAT SSRF guards and route back through the shim on connect. Limits: strict public-unicast checks rejecting documentation ranges (e.g. `ipaddr.js`), `dns.resolve*` / UDP DNS sockets, and non-Node binaries.
+
+### Real host names
+
+Enabled fakes answer transparently over HTTPS for their real provider domains:
+
+| Fake | Real hosts |
+|---|---|
+| `anthropic` | `api.anthropic.com` |
+| `captcha` | `challenges.cloudflare.com`, `www.google.com`, `www.recaptcha.net`, `api.hcaptcha.com`, `hcaptcha.com` |
+| `fcm` | `fcm.googleapis.com`, `iid.googleapis.com`, `oauth2.googleapis.com` |
+| `gcal` | `www.googleapis.com`, `calendar.googleapis.com`, `accounts.google.com`, `oauth2.googleapis.com`, `openidconnect.googleapis.com` |
+| `github` | `github.com`, `api.github.com` |
+| `mail` | `api.resend.com` (`provider: "resend"` only) |
+| `mailgun` | `api.mailgun.net`, `api.eu.mailgun.net` |
+| `openai` | `api.openai.com` |
+| `paddle` | `api.paddle.com`, `sandbox-api.paddle.com` |
+| `paypal` | `api-m.paypal.com`, `api-m.sandbox.paypal.com`, `api.paypal.com`, `api.sandbox.paypal.com` |
+| `postmark` | `api.postmarkapp.com` |
+| `s3` | `s3.amazonaws.com`, `*.s3.amazonaws.com`, `s3.*.amazonaws.com`, `*.s3.*.amazonaws.com` |
+| `sendgrid` | `api.sendgrid.com` |
+| `ses` | `email.*.amazonaws.com` |
+| `slack` | `slack.com`, `hooks.slack.com` |
+| `sms` | `api.twilio.com`, `verify.twilio.com` |
+| `stripe` | `api.stripe.com`, `connect.stripe.com` |
+| `upstash` | `*.upstash.io` |
+
+Set `"real_hosts": false` inside any fake's config to disable transparent routing for that fake (`oidc`, `webhooks`, `webpush`, and `http` have no real hosts). Runs generate a store CA (`NODE_EXTRA_CA_CERTS`, `SSL_CERT_FILE`, `REQUESTS_CA_BUNDLE`, `CURL_CA_BUNDLE`, `AWS_CA_BUNDLE`, `DENO_CERT`). Setting one of these trust variables in `doppel.json`'s `env` overrides doppel's root and breaks HTTPS routing (`${VAR}` passes it through).
+
+### What routing can't reach
+
+- Clients that pin public keys or certificates.
+- Clients ignoring proxy/trust env vars (Go on macOS/Windows, Java `cacerts`, .NET, Windows Schannel `curl.exe`, Secure Transport). Configure those clients with the fake's `DOPPEL_FAKE_*_URL` env var instead.
+- This is cooperation-based detection for local runs, not a security sandbox; use `runtime.image` for Linux network-namespace isolation.
+
+## Inbound traffic and readiness
+
+Host Node, Python and supported Ruby apps use a private Unix socket via `DOPPEL_APP_SOCKET`. On Windows, Node and Python use a named pipe. See [runtime isolation](runtime.md) for TCP-only apps. `app.ready` supports `path` (default `/`, must be side-effect-free HTTP `< 500`), `tcp: true`, or `log: "<marker>"`.
+
+## Fakes
+
+| Key | Fakes | Page |
+|---|---|---|
+| `fakes.anthropic` | Anthropic Messages API | [Anthropic](fakes/anthropic.md) |
+| `fakes.captcha` | Turnstile, reCAPTCHA, hCaptcha | [CAPTCHA](fakes/captcha.md) |
+| `fakes.fcm` | Firebase Cloud Messaging v1 & Instance ID | [FCM](fakes/fcm.md) |
+| `fakes.gcal` | Google Calendar v3 & Google sign-in | [Google Calendar](fakes/gcal.md) |
+| `fakes.github` | GitHub OAuth & User API | [GitHub](fakes/github.md) |
+| `fakes.http.<name>` | Generic HTTP record/replay | [HTTP](fakes/http.md) |
+| `fakes.mail` | Resend & SMTP | [Mail](fakes/mail.md) |
+| `fakes.mailgun` | Mailgun send, events & inbound | [Mailgun](fakes/mailgun.md) |
+| `fakes.oidc` | Generic OpenID Connect provider | [OIDC](fakes/oidc.md) |
+| `fakes.openai` | OpenAI Chat, Responses, Embeddings, Moderations | [OpenAI](fakes/openai.md) |
+| `fakes.paddle` | Paddle Billing & checkout | [Paddle](fakes/paddle.md) |
+| `fakes.paypal` | PayPal REST Orders, Payments & webhooks | [PayPal](fakes/paypal.md) |
+| `fakes.postmark` | Postmark send, templates & inbound | [Postmark](fakes/postmark.md) |
+| `fakes.s3` | Amazon S3 object storage | [S3](fakes/s3.md) |
+| `fakes.sendgrid` | SendGrid v3 Mail Send & Inbound Parse | [SendGrid](fakes/sendgrid.md) |
+| `fakes.ses` | Amazon SES v1 & v2 | [SES](fakes/ses.md) |
+| `fakes.slack` | Slack Web API, OAuth & incoming webhooks | [Slack](fakes/slack.md) |
+| `fakes.sms` | Twilio Messages & Verify | [SMS](fakes/sms.md) |
+| `fakes.stripe` | Stripe Billing, Checkout, Portal & Connect | [Stripe](fakes/stripe.md) |
+| `fakes.upstash` | Upstash Redis REST & QStash | [Upstash](fakes/upstash.md) |
+| `fakes.webhooks` | Outgoing webhook sink | [Webhooks](fakes/webhooks.md) |
+| `fakes.webpush` | Web Push (RFC 8030) | [Web Push](fakes/webpush.md) |
+
+All fakes share six invariants: official SDKs work offline with any credentials; unauthenticated probes are answered and logged in `stray.jsonl` rather than `calls`; unimplemented routes/params fail loudly in the provider's error shape; state persists in `fakes/` across snapshots and runs with counter IDs and `DOPPEL_CLOCK`; webhooks share a single ordered queue; and diff sections map to `calls` unless separated (`emails`, `sms`, `files`, or [declared sections](cli.md#sections-fakes-declare)).
+
+## Replay scenarios
+
+```json
+"scenarios": {
+  "checkout": { "replay": "scenarios/checkout.json", "timeout": "2m" }
+}
+```
+
+Replays sequences exported with `doppel scenario --from calls.jsonl --out scenario.json` with inferred path/JSON response bindings and normalized diff comparisons. Note that non-JSON response bindings (HTML/redirects), cookies beyond inferred headers, and dynamic tokens outside inferred bindings may require a script scenario instead.

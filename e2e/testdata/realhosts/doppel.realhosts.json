@@ -1,0 +1,36 @@
+{
+  "name": "shop",
+  "state": { "type": "sqlite", "databases": ["shop.db"] },
+  "env": {
+    "DATABASE_PATH": "${DOPPEL_SQLITE_PATH}",
+    "STRIPE_SECRET_KEY": "sk_test_doppel",
+    "RESEND_API_KEY": "re_doppel",
+    "TWILIO_ACCOUNT_SID": "AC00000000000000000000000000000001",
+    "TWILIO_AUTH_TOKEN": "doppel-token",
+    "TWILIO_VERIFY_SID": "VA0123456789abcdef0123456789abcdef",
+    "AWS_REGION": "us-east-1",
+    "AWS_ACCESS_KEY_ID": "doppel",
+    "AWS_SECRET_ACCESS_KEY": "doppel-secret"
+  },
+  "snapshot": {
+    "seed": [["node", "--no-warnings", "shop/seed.mjs"]]
+  },
+  "app": {
+    "command": ["node", "--experimental-sqlite", "--no-warnings", "shop/server.mjs"],
+    "env": { "PORT": "${DOPPEL_PORT}" },
+    "ready": { "path": "/health", "timeout": "30s" }
+  },
+  "scenarios": {
+    "default": {
+      "command": ["node", "--no-warnings", "shop/scenario.mjs"],
+      "env": { "APP_URL": "${DOPPEL_APP_URL}" }
+    },
+    "go": { "command": ["${GO_CLIENT}", "https://api.stripe.com/v1/customers", "name=Go&email=go%40example.com"] }
+  },
+  "fakes": {
+    "stripe": {},
+    "mail": { "provider": "resend" },
+    "sms": { "provider": "twilio", "verify_services": { "VA0123456789abcdef0123456789abcdef": "Shop" } },
+    "s3": { "buckets": ["invoices"] }
+  }
+}

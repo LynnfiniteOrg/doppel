@@ -1,0 +1,263 @@
+name: weekly
+
+# Low-cost weekly safety net covering checks trimmed from per-PR CI:
+# cross-OS compilation, Python script tests, DOPPEL_ALL_BACKENDS=1, public apps,
+# Docker container runtime, Node 22.6, XFS reflinks, and the full macOS suite.
+on:
+  schedule:
+    - cron: "0 4 * * 1"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: weekly-${{ github.ref }}
+  cancel-in-progress: false
+
+env:
+  DOPPEL_REQUIRE_POSTGRES: "1"
+
+jobs:
+  linux-sweep:
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: go.mod
+          cache: true
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 22
+          check-latest: true
+          cache: npm
+          cache-dependency-path: examples/booking/package-lock.json
+      - name: Ensure Postgres binaries
+        run: |
+          have_pg=0
+          if command -v initdb >/dev/null 2>&1; then
+            have_pg=1
+          else
+            for d in /usr/lib/postgresql/*/bin; do
+              if [ -x "$d/initdb" ]; then
+                have_pg=1
+                break
+              fi
+            done
+          fi
+          if [ "$have_pg" -eq 0 ]; then
+            sudo apt-get update -qq
+            sudo apt-get install -y --no-install-recommends postgresql
+          fi
+      - name: Ensure Ruby and WEBrick
+        run: |
+          if ! ruby -rwebrick -e 'exit' 2>/dev/null; then
+            sudo apt-get update -qq
+            sudo apt-get install -y --no-install-recommends ruby ruby-webrick
+          fi
+          ruby -rwebrick -e 'puts WEBrick::VERSION'
+      - name: Use /dev/shm for TMPDIR when spacious
+        run: |
+          avail_kb=$(df -Pk /dev/shm | awk 'NR==2 {print $4}')
+          if [ "${avail_kb:-0}" -ge 4194304 ]; then
+            mkdir -p /dev/shm/doppel-ci
+            echo "TMPDIR=/dev/shm/doppel-ci" >> "$GITHUB_ENV"
+          else
+            echo "TMPDIR=$RUNNER_TEMP" >> "$GITHUB_ENV"
+          fi
+      - name: Install the demo app
+        working-directory: examples/booking
+        run: npm ci --no-audit --no-fund
+      - name: Python script tests and cross-OS compilation
+        run: |
+          python3 -m unittest discover -s scripts -p 'test_*.py'
+          out=$(mktemp -d)
+          trap 'rm -rf "$out"' EXIT
+          for target in windows/amd64 darwin/arm64; do
+            os="${target%/*}"
+            arch="${target#*/}"
+            rm -rf "${out:?}"/*
+            CGO_ENABLED=0 GOOS="$os" GOARCH="$arch" go vet ./...
+            CGO_ENABLED=0 GOOS="$os" GOARCH="$arch" go test -c -o "$out/" ./...
+          done
+      - name: Download Go modules before disabling the network
+        run: go mod download
+      - name: Test full suite on both SQLite and Postgres offline
+        env:
+          DOPPEL_ALL_BACKENDS: "1"
+        run: |
+          set -o pipefail
+          sudo --preserve-env unshare --net -- sh -ec '
+            ip link set lo up
+            if curl -sS -m 5 https://api.stripe.com >/dev/null 2>&1; then
+              echo "network is reachable" >&2
+              exit 1
+            fi
+            exec sudo --preserve-env -u "$1" env "PATH=$2" "HOME=$3" "TMPDIR=$4" GOPROXY=off go test -json ./... -count=1
+          ' _ "$(id -un)" "$PATH" "$HOME" "${TMPDIR:-/tmp}" | tee "${RUNNER_TEMP:-/tmp}/test-results.jsonl" | python3 -c '
+          import json, sys
+          for line in sys.stdin:
+              try:
+                  ev = json.loads(line)
+              except Exception:
+                  sys.stdout.write(line)
+                  continue
+              out = ev.get("Output") or ""
+              if ev.get("Action") == "output" and out and (not ev.get("Test") or out.startswith("panic:")):
+                  sys.stdout.write(out)
+          '
+      - name: Report slowest tests
+        if: always()
+        run: |
+          if [ -f "${RUNNER_TEMP:-/tmp}/test-results.jsonl" ]; then
+            python3 scripts/report-slow-tests.py "${RUNNER_TEMP:-/tmp}/test-results.jsonl" --warn-e2e-seconds 20
+          fi
+      - name: Cache public apps
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ runner.temp }}/doppel-public-cache
+          key: doppel-public-apps-linux-${{ runner.arch }}-${{ hashFiles('e2e/public_test.go', 'e2e/public_ghost_test.go', 'examples/public/**') }}
+          restore-keys: |
+            doppel-public-apps-linux-${{ runner.arch }}-
+      - name: Test public apps (Ghost and RealWorld)
+        env:
+          DOPPEL_PUBLIC_APPS: "1"
+          DOPPEL_PUBLIC_CACHE: ${{ runner.temp }}/doppel-public-cache
+        run: go test ./e2e/ -count=1 -run Public -v
+      - name: Build isolated runtime and run container tests
+        env:
+          TMPDIR: ${{ runner.temp }}
+          DOPPEL_CONTAINER_IMAGE: doppel-runtime:ci
+          DOPPEL_REQUIRE_CONTAINER: "1"
+          DOPPEL_PUBLIC_APPS: "1"
+          DOPPEL_PUBLIC_CACHE: ${{ runner.temp }}/doppel-public-cache
+        run: |
+          docker build -t doppel-runtime:ci -f runtime/Dockerfile .
+          go test ./e2e -count=1 -run 'NativeTCPIsolation|SideEffectingReadiness|ContainerPostgres|ContainerHTTPCapture|ContainerExpectedChanges|PublicPocketBase' -v
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 22.6.0
+      - name: Test the booking app on Node 22.6
+        run: |
+          node --version
+          go test ./e2e/ -count=1 -run 'DemoApp|Planted|CallsAreRecorded|Snapshot'
+
+  reflink:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: go.mod
+          cache: true
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: examples/booking/package-lock.json
+      - name: Ensure Postgres binaries
+        run: |
+          have_pg=0
+          if command -v initdb >/dev/null 2>&1; then
+            have_pg=1
+          else
+            for d in /usr/lib/postgresql/*/bin; do
+              if [ -x "$d/initdb" ]; then
+                have_pg=1
+                break
+              fi
+            done
+          fi
+          if [ "$have_pg" -eq 0 ]; then
+            sudo apt-get update -qq
+            sudo apt-get install -y --no-install-recommends postgresql
+          fi
+      - name: Install the demo app
+        working-directory: examples/booking
+        run: npm ci --no-audit --no-fund
+      - name: Test forks on XFS with reflinks
+        run: |
+          if ! command -v mkfs.xfs >/dev/null 2>&1; then
+            sudo apt-get update -qq
+            sudo apt-get install -y --no-install-recommends xfsprogs
+          fi
+          img="$RUNNER_TEMP/xfs.img"
+          mnt="/mnt/xfs"
+          cleanup() {
+            sudo umount "$mnt" 2>/dev/null || true
+            rm -f "$img"
+          }
+          trap cleanup EXIT
+          truncate -s 4G "$img"
+          mkfs.xfs -m reflink=1 "$img"
+          sudo mkdir -p "$mnt"
+          sudo mount -o loop "$img" "$mnt"
+          sudo chown "$(id -u):$(id -g)" "$mnt"
+          test "$(findmnt -n -o FSTYPE -T "$mnt")" = xfs
+          TMPDIR="$mnt" go test ./internal/clone/ ./e2e/ -count=1 -run '^(TestCloneUsesNoSpace|TestForkIsFastAndSmall)$'
+
+  macos-full:
+    runs-on: macos-latest
+    timeout-minutes: 60
+    env:
+      DOPPEL_PG_SLOTS: "0"
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: go.mod
+          cache: true
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: examples/booking/package-lock.json
+      - name: Ensure Postgres (macOS)
+        run: |
+          have_pg=0
+          if command -v initdb >/dev/null 2>&1; then
+            have_pg=1
+          else
+            for d in /opt/homebrew/opt/postgresql@*/bin /usr/local/opt/postgresql@*/bin; do
+              if [ -x "$d/initdb" ]; then
+                have_pg=1
+                break
+              fi
+            done
+          fi
+          if [ "$have_pg" -eq 0 ]; then
+            HOMEBREW_NO_AUTO_UPDATE=1 HOMEBREW_NO_INSTALL_CLEANUP=1 brew install postgresql@17
+          fi
+      - name: Install the demo app
+        working-directory: examples/booking
+        run: npm ci --no-audit --no-fund
+      - name: Test full macOS suite
+        run: |
+          set -o pipefail
+          go test -json ./... -count=1 | tee "${RUNNER_TEMP:-/tmp}/test-results.jsonl" | python3 -c '
+          import json, sys
+          for line in sys.stdin:
+              try:
+                  ev = json.loads(line)
+              except Exception:
+                  sys.stdout.write(line)
+                  continue
+              out = ev.get("Output") or ""
+              if ev.get("Action") == "output" and out and (not ev.get("Test") or out.startswith("panic:")):
+                  sys.stdout.write(out)
+          '
+      - name: Report slowest tests
+        if: always()
+        run: |
+          if [ -f "${RUNNER_TEMP:-/tmp}/test-results.jsonl" ]; then
+            python3 scripts/report-slow-tests.py "${RUNNER_TEMP:-/tmp}/test-results.jsonl" --warn-e2e-seconds 20
+          fi

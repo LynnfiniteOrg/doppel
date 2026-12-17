@@ -1,0 +1,120 @@
+name: ci
+
+on:
+  pull_request:
+    paths:
+      - 'cmd/**'
+      - 'internal/**'
+      - 'e2e/**'
+      - 'examples/booking/**'
+      - 'examples/python-orders/**'
+      - 'scripts/bench-booking.mjs'
+      - 'scripts/report-slow-tests.py'
+      - 'tools/**'
+      - 'go.mod'
+      - 'go.sum'
+      - '.github/workflows/ci.yml'
+  workflow_dispatch:
+    inputs:
+      all_backends:
+        description: 'Run every e2e test against both SQLite and Postgres (DOPPEL_ALL_BACKENDS=1)'
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+# A new push to a PR cancels that PR's older runs so stale commits never burn runner minutes.
+concurrency:
+  group: ci-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+env:
+  # Postgres tests must run, not skip, in CI.
+  DOPPEL_REQUIRE_POSTGRES: "1"
+
+jobs:
+  test-linux:
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    env:
+      DOPPEL_ALL_BACKENDS: ${{ inputs.all_backends && '1' || '' }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: go.mod
+          cache: true
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: examples/booking/package-lock.json
+      - name: Ensure Postgres binaries
+        run: |
+          have_pg=0
+          if command -v initdb >/dev/null 2>&1; then
+            have_pg=1
+          else
+            for d in /usr/lib/postgresql/*/bin; do
+              if [ -x "$d/initdb" ]; then
+                have_pg=1
+                break
+              fi
+            done
+          fi
+          if [ "$have_pg" -eq 0 ]; then
+            sudo apt-get update -qq
+            sudo apt-get install -y --no-install-recommends postgresql
+          fi
+      - name: Ensure Ruby and WEBrick
+        run: |
+          if ! ruby -rwebrick -e 'exit' 2>/dev/null; then
+            sudo apt-get update -qq
+            sudo apt-get install -y --no-install-recommends ruby ruby-webrick
+          fi
+          ruby -rwebrick -e 'puts WEBrick::VERSION'
+      - name: Use /dev/shm for TMPDIR when spacious
+        run: |
+          avail_kb=$(df -Pk /dev/shm | awk 'NR==2 {print $4}')
+          if [ "${avail_kb:-0}" -ge 4194304 ]; then
+            mkdir -p /dev/shm/doppel-ci
+            echo "TMPDIR=/dev/shm/doppel-ci" >> "$GITHUB_ENV"
+          else
+            echo "TMPDIR=$RUNNER_TEMP" >> "$GITHUB_ENV"
+          fi
+      - name: Install the demo app
+        working-directory: examples/booking
+        run: npm ci --no-audit --no-fund
+      - name: Download Go modules before disabling the network
+        run: go mod download
+      - name: Test full suite offline in a loopback-only network namespace
+        run: |
+          set -o pipefail
+          sudo --preserve-env unshare --net -- sh -ec '
+            ip link set lo up
+            if curl -sS -m 5 https://api.stripe.com >/dev/null 2>&1; then
+              echo "network is reachable" >&2
+              exit 1
+            fi
+            exec sudo --preserve-env -u "$1" env "PATH=$2" "HOME=$3" "TMPDIR=$4" GOPROXY=off go test -json ./... -count=1
+          ' _ "$(id -un)" "$PATH" "$HOME" "${TMPDIR:-/tmp}" | tee "${RUNNER_TEMP:-/tmp}/test-results.jsonl" | python3 -c '
+          import json, sys
+          for line in sys.stdin:
+              try:
+                  ev = json.loads(line)
+              except Exception:
+                  sys.stdout.write(line)
+                  continue
+              out = ev.get("Output") or ""
+              if ev.get("Action") == "output" and out and (not ev.get("Test") or out.startswith("panic:")):
+                  sys.stdout.write(out)
+          '
+      - name: Report slowest tests
+        if: always()
+        run: |
+          if [ -f "${RUNNER_TEMP:-/tmp}/test-results.jsonl" ]; then
+            python3 scripts/report-slow-tests.py "${RUNNER_TEMP:-/tmp}/test-results.jsonl" --warn-e2e-seconds 20
+          fi

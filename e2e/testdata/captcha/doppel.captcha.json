@@ -1,0 +1,25 @@
+{
+  "name": "captcha",
+  "state": { "type": "sqlite", "databases": ["captcha.db"] },
+  "env": {
+    "DATABASE_PATH": "${DOPPEL_SQLITE_PATH}",
+    "CAPTCHA_BASE": "${DOPPEL_FAKE_CAPTCHA_URL}",
+    "TURNSTILE_SECRET": "0x4AAAAAAA-doppel",
+    "RECAPTCHA_SECRET": "6Lc-doppel",
+    "HCAPTCHA_SECRET": "0x0000000000000000000000000000000000000000"
+  },
+  "app": {
+    "command": ["node", "--experimental-sqlite", "--no-warnings", "captcha/server.mjs"],
+    "env": { "PORT": "${DOPPEL_PORT}" },
+    "ready": { "path": "/health", "timeout": "30s" }
+  },
+  "scenarios": {
+    "default": {
+      "command": ["node", "--no-warnings", "captcha/scenario.mjs"],
+      "env": { "APP_URL": "${DOPPEL_APP_URL}" }
+    }
+  },
+  "fakes": {
+    "captcha": { "hostname": "signup.example.com" }
+  }
+}

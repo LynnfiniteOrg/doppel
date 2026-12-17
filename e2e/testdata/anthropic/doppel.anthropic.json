@@ -1,0 +1,33 @@
+{
+  "name": "planner",
+  "state": { "type": "sqlite", "databases": ["planner.db"] },
+  "env": {
+    "DATABASE_PATH": "${DOPPEL_SQLITE_PATH}",
+    "ANTHROPIC_BASE_URL": "${DOPPEL_FAKE_ANTHROPIC_URL}",
+    "ANTHROPIC_API_KEY": "${DOPPEL_FAKE_ANTHROPIC_API_KEY}"
+  },
+  "snapshot": {
+    "setup": [["node", "--experimental-sqlite", "--no-warnings", "planner/migrate.mjs"]],
+    "seed": [["node", "--no-warnings", "planner/seed.mjs"]]
+  },
+  "app": {
+    "command": ["node", "--experimental-sqlite", "--no-warnings", "planner/server.mjs"],
+    "env": { "PORT": "${DOPPEL_PORT}" },
+    "ready": { "path": "/health", "timeout": "30s" }
+  },
+  "scenarios": {
+    "default": {
+      "command": ["node", "--no-warnings", "planner/scenario.mjs"],
+      "env": { "APP_URL": "${DOPPEL_APP_URL}" }
+    }
+  },
+  "fakes": {
+    "anthropic": {
+      "rules": [
+        { "match": { "tool_result": { "name": "find_flights" } }, "response": { "file": "planner/answers/itinerary.json" } },
+        { "match": { "tool": "find_flights", "user": "fly" }, "response": { "text": "Let me look for flights.", "tool_calls": [{ "name": "find_flights", "arguments": { "to": "LIS" } }] } },
+        { "match": { "user": "overloaded" }, "times": 1, "response": { "error": { "status": 529, "retry_after": 0 } } }
+      ]
+    }
+  }
+}

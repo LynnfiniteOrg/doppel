@@ -1,0 +1,38 @@
+{
+  "name": "oidc-signin",
+  "state": { "type": "sqlite", "databases": ["signin.db"] },
+  "env": {
+    "DATABASE_PATH": "${DOPPEL_SQLITE_PATH}",
+    "OIDC_ISSUER": "${DOPPEL_FAKE_OIDC_ISSUER}",
+    "OIDC_DISCOVERY_URL": "${DOPPEL_FAKE_OIDC_DISCOVERY_URL}",
+    "OIDC_CLIENT_ID": "doppel-app",
+    "OIDC_CLIENT_SECRET": "s3cret/+"
+  },
+  "snapshot": {
+    "setup": [["node", "--experimental-sqlite", "--no-warnings", "oidc/seed.mjs"]],
+    "seed": [["node", "--no-warnings", "oidc/seed-signin.mjs"]],
+    "inputs": ["oidc/db.mjs", "oidc/browser.mjs"]
+  },
+  "app": {
+    "command": ["node", "--experimental-sqlite", "--no-warnings", "oidc/server.mjs"],
+    "env": { "PORT": "${DOPPEL_PORT}", "BASE_URL": "${DOPPEL_APP_URL}" },
+    "ready": { "path": "/health", "timeout": "30s" }
+  },
+  "scenarios": {
+    "default": {
+      "command": ["node", "--no-warnings", "oidc/scenario.mjs"],
+      "env": { "APP_URL": "${DOPPEL_APP_URL}", "OIDC_URL": "${DOPPEL_FAKE_OIDC_URL}" }
+    }
+  },
+  "fakes": {
+    "oidc": {
+      "users": [
+        { "sub": "ada-1", "email": "ada@example.com", "name": "Ada Lovelace", "claims": { "groups": ["admins"], "given_name": "Ada" } },
+        { "sub": "bob-2", "email": "bob@example.com", "name": "Bob" }
+      ],
+      "clients": [
+        { "client_id": "doppel-app", "client_secret": "s3cret/+", "redirect_uris": ["/callback"], "post_logout_redirect_uris": ["/logged-out"] }
+      ]
+    }
+  }
+}

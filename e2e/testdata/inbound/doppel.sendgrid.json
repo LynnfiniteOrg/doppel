@@ -1,0 +1,30 @@
+{
+  "name": "desk",
+  "state": { "type": "sqlite", "databases": ["desk.db"] },
+  "env": {
+    "DATABASE_PATH": "${DOPPEL_SQLITE_PATH}",
+    "MAIL_PROVIDER": "sendgrid",
+    "MAIL_API_URL": "${DOPPEL_FAKE_SENDGRID_URL}",
+    "SENDGRID_INBOUND_PASSWORD": "${DOPPEL_FAKE_SENDGRID_INBOUND_PASSWORD}",
+    "SENDGRID_PUBLIC_KEY": "${DOPPEL_FAKE_SENDGRID_INBOUND_PUBLIC_KEY}"
+  },
+  "snapshot": {
+    "seed": [["node", "--no-warnings", "desk/seed.mjs"]],
+    "inputs": ["desk/common.mjs", "desk/providers.mjs"]
+  },
+  "app": {
+    "command": ["node", "--experimental-sqlite", "--no-warnings", "desk/server.mjs"],
+    "env": { "PORT": "${DOPPEL_PORT}" },
+    "host": "desk.doppel.test",
+    "ready": { "path": "/health", "timeout": "30s" }
+  },
+  "scenarios": {
+    "default": {
+      "command": ["node", "--no-warnings", "desk/scenario.mjs"],
+      "env": { "APP_URL": "${DOPPEL_APP_URL}", "FAKE_URL": "${DOPPEL_FAKE_SENDGRID_URL}" }
+    }
+  },
+  "fakes": {
+    "sendgrid": { "inbound_path": "/inbound/sendgrid", "inbound_user": "desk" }
+  }
+}

@@ -1,0 +1,39 @@
+{
+  "name": "inbox",
+  "state": { "type": "sqlite", "databases": ["inbox.db"] },
+  "env": {
+    "DATABASE_PATH": "${DOPPEL_SQLITE_PATH}",
+    "SMTP_HOST": "${DOPPEL_FAKE_SMTP_HOST}",
+    "SMTP_PORT": "${DOPPEL_FAKE_SMTP_PORT}",
+    "TWILIO_API_BASE": "${DOPPEL_FAKE_SMS_URL}",
+    "TWILIO_ACCOUNT_SID": "AC00000000000000000000000000000001",
+    "TWILIO_AUTH_TOKEN": "${DOPPEL_FAKE_SMS_AUTH_TOKEN}",
+    "WEBHOOK_BASE": "${DOPPEL_FAKE_WEBHOOKS_URL}",
+    "SLACK_WEBHOOK_URL": "${DOPPEL_FAKE_SLACK_WEBHOOK_URL}"
+  },
+  "snapshot": {
+    "setup": [["node", "--experimental-sqlite", "--no-warnings", "inbox/setup.mjs"]],
+    "seed": [["node", "--no-warnings", "inbox/seed.mjs"]],
+    "inputs": ["inbox/server.mjs"]
+  },
+  "app": {
+    "command": ["node", "--experimental-sqlite", "--no-warnings", "inbox/server.mjs"],
+    "env": { "PORT": "${DOPPEL_PORT}" },
+    "ready": { "path": "/health", "timeout": "30s" }
+  },
+  "scenarios": {
+    "default": {
+      "command": ["node", "--no-warnings", "inbox/scenario.mjs"],
+      "env": { "APP_URL": "${DOPPEL_APP_URL}" }
+    }
+  },
+  "fakes": {
+    "mail": { "provider": "smtp" },
+    "sms": { "provider": "twilio" },
+    "webhooks": {},
+    "slack": {
+      "channels": [{ "name": "ops" }],
+      "webhook_channel": "ops"
+    }
+  }
+}

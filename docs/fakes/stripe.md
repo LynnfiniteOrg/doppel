@@ -1,0 +1,90 @@
+# Fake Stripe
+
+| | |
+|---|---|
+| Config | `fakes.stripe`: `webhook_path` (app webhook path; empty disables), `connect_webhook_path` (connected-account fallback path when no `connect` webhook endpoint is registered; empty drops), `real_hosts` (default `true`). |
+| Variables | `DOPPEL_FAKE_STRIPE_URL`, `DOPPEL_FAKE_STRIPE_WEBHOOK_SECRET`. |
+| Real hosts | `api.stripe.com` (API) and `connect.stripe.com` (`/oauth/authorize`, `/express/oauth/authorize`, `/oauth/token`, `/oauth/deauthorize`) over HTTPS ([real host names](../config.md#real-host-names)). Wrong host returns `404`; `DOPPEL_FAKE_STRIPE_URL` serves all paths. |
+| Recordings | Service `stripe` (API calls, webhooks, hosted-page visits). Address `doppel-fake-stripe`. |
+| State | `fakes/stripe.json`. |
+| Diff | `calls`; webhooks keyed by `request.type`. |
+| Hosted pages | `GET {DOPPEL_FAKE_STRIPE_URL}/checkout/{session}` (`/cancel`), `/billing_portal/{session}`, `/connect/setup/{link}`, `/connect/express/{account}`, `/oauth/authorize`, `/express/oauth/authorize`. |
+
+`"fakes": {"stripe": {"webhook_path": "/webhooks/stripe"}}` starts an offline Stripe API fake. `new Stripe(process.env.STRIPE_SECRET_KEY)` routes automatically over HTTPS; for `"real_hosts": false` or [unsupported clients](../config.md#what-routing-cant-reach), pass `DOPPEL_FAKE_STRIPE_URL`:
+
+```js
+const base = new URL(process.env.DOPPEL_FAKE_STRIPE_URL);
+const stripe = new Stripe(process.env.STRIPE_SECRET_KEY, {
+  host: base.hostname, port: Number(base.port), protocol: base.protocol.slice(0, -1),
+});
+```
+
+Any `Bearer` or `Basic` key works (`Authorization` missing/invalid returns `401` stray). Bodies are form-encoded (query params for `GET`/`DELETE`).
+
+## Implemented API
+
+| Resource | Endpoints |
+|---|---|
+| Customers | `create`, `retrieve`, `update` (`email`, `name`, `description`, `phone`, `metadata`, `invoice_settings[default_payment_method]`), `list` (`email`), [search](#search) |
+| Payment intents | `create`, `retrieve`, `update`, `confirm`, `cancel`, `list` (`customer`) |
+| Charges, refunds | Charges: `retrieve`, `list` (`customer`, `payment_intent`); Refunds: `create`, `retrieve`, `list` (`charge`, `payment_intent`) |
+| Payment/setup methods | Payment methods: `retrieve`, `attach`; Setup intents: `retrieve` |
+| Products, prices | Products: `create` (custom `id`, `default_price_data`), `retrieve`, `update`, `list` (`active`, `ids`); Prices: `create` (`unit_amount`/`unit_amount_decimal`, `recurring`, `lookup_key`, `transfer_lookup_key`, `product`/`product_data`, `tax_behavior`, `billing_scheme=per_unit`), `retrieve`, `update`, `list` (`active`, `currency`, `product`, `type`, `lookup_keys`, `recurring[interval]`, `recurring[usage_type]`) |
+| Checkout Sessions | `create` (`payment`, `subscription`, `setup`; `line_items` or legacy `subscription_data[items][0][plan]`), `retrieve`, `list` (`customer`, `payment_intent`, `subscription`, `status`), `line_items`, `expire` |
+| Subscriptions, invoices | Subs: `create`, `retrieve`, `update` (`items` + `proration_behavior`, `cancel_at_period_end`, `default_payment_method`, `metadata`, `cancellation_details`, `description`, `trial_end` `now` or future timestamp, `coupon` or `""`), `cancel` (`DELETE`), `list` (`customer`, `price`, `status`; canceled excluded unless `canceled`/`ended`/`all`); Invoices: `retrieve`, `list` (`customer`, `subscription`, `status`) |
+| Coupons | `create` (`id`, `name`, `duration`, `duration_in_months`, `percent_off`/`amount_off`+`currency`, `max_redemptions`, `redeem_by`, `metadata`), `retrieve`, `delete` |
+| Webhook endpoints | `create` (`url`, `enabled_events`, `api_version` `2020-08-27`, `connect`, `description`, `metadata`), `retrieve`, `update` (`disabled`), `delete`, `list` |
+| Connect | `accounts`, `capabilities`, `account_links`, `account_sessions`, `login_links`, `transfers`+`reversals`, `application_fees`+`refunds`, `balance`, `GET /v1/account`, OAuth, `Stripe-Account` |
+| Customer portal | `configurations` (`create`, `retrieve`, `update`, `list`; defaults populated), `sessions` (`create`) |
+
+- **Lists & expand:** Lists return newest first (`limit` 1–100 default 10, `starting_after`, `ending_before`). `expand[]` resolves IDs up to 4 levels (incl. session `line_items` and non-canceled customer `subscriptions` with `total_count`). Subscription items and invoice lines embed `price` and legacy `plan`; invoices carry both `subscription` and `parent.subscription_details.subscription`.
+- **Errors & idempotency:** Unimplemented routes return `404`; unknown/unsupported params return `400`, except legacy payment endpoints (`customers` create, `payment_intents`, `refunds` create) which ignore unknown params. `Idempotency-Key` on `POST` replays matching `(method, path, params)` with `Idempotent-Replayed: true` within the current run only (`400 idempotency_error` on mismatch; 4xx validation errors except `402` are not cached).
+
+## Checkout and portal without a browser
+
+Checkout accepts `subscription_data[trial_from_plan]` / `trial_period_days` / `metadata` / `description`, `submit_type=pay`, `invoice_creation[enabled]=true` + `invoice_data`, <=3 text/numeric `custom_fields`, `branding_settings` (URL icons/logos only; never fetched), `shipping_address_collection`, `phone_number_collection`, `tax_id_collection` (`required=if_supported` refused; visitor gives no tax ID), `customer_update`, `billing_address_collection`, `expires_at` (30 m–24 h after clock), `discounts[0][coupon]` (repeating coupons track `duration_in_months`; `times_redeemed` increments; no `promotion_code` or mixing with `allow_promotion_codes`), and `setup_intent_data[metadata]`. `automatic_tax[enabled]=true` and `managed_payments[enabled]=true` are refused (`false` accepted).
+
+Hosted pages return `303 See Other` (ordered via [Determinism](../config.md#determinism); follow `APP_URL + to.pathname + to.search` after `fetch(..., { redirect: "manual" })`):
+
+| Hosted page | Behavior |
+|---|---|
+| `GET {DOPPEL_FAKE_STRIPE_URL}/checkout/{session}` | Pays with Visa `4242` (only `open` sessions; else `400`). Creates customer when absent in `subscription` mode, `customer_creation=always`, or `invoice_creation[enabled]=true`; creates PI, subscription+invoice, or succeeded `setup_intent` (`setup` mode). Redirects to `success_url` (`{CHECKOUT_SESSION_ID}` replaced). Optional `?email=`, `?name=`, `?phone=` (when enabled), `?custom_fields[key]=value`. |
+| `GET {DOPPEL_FAKE_STRIPE_URL}/checkout/{session}/cancel` | Redirects to `cancel_url`; session stays `open`. |
+| `GET {DOPPEL_FAKE_STRIPE_URL}/billing_portal/{session}` | Redirects to `return_url` (or config `default_return_url`). Simulate subscription changes via `DELETE /v1/subscriptions/{id}`. |
+
+## Webhooks
+
+Deliveries share the global queue and carry `Stripe-Signature`. While >=1 endpoint is registered via `POST /v1/webhook_endpoints`, events go to matching enabled endpoints (oldest first, `api_version` `"2020-08-27"` only, URL rebased onto current app origin) instead of `webhook_path`/`connect_webhook_path`. Deleting all endpoints restores `webhook_path`/`connect_webhook_path`. Payloads use unexpanded objects; `webhook_path` events carry `api_version: "doppel-fake"`; `charge.refunded` omits `refunds`.
+
+| Action | Events |
+|---|---|
+| Confirm / cancel PI | `payment_intent.succeeded` or `payment_intent.payment_failed` / `payment_intent.canceled` |
+| Refund | `charge.refunded` |
+| Payment Checkout | `payment_intent.succeeded`, `checkout.session.completed` (+ `invoice.paid`, `invoice.payment_succeeded` if `invoice_creation` enabled) |
+| Create subscription (API or Checkout) | `customer.subscription.created`, `payment_intent.succeeded` (if charged), `invoice.paid`, `invoice.payment_succeeded` (+ `checkout.session.completed` for Checkout) |
+| Update subscription | `customer.subscription.updated` (`previous_attributes`, if changed), then on `proration_behavior=always_invoice` or `trial_end=now`: `payment_intent.succeeded` (if charged), `invoice.paid`, `invoice.payment_succeeded` |
+| Cancel / expire / setup / attach PM | `customer.subscription.deleted` / `checkout.session.expired` / `payment_method.attached` (if customer), `setup_intent.succeeded`, `checkout.session.completed` / `payment_method.attached` |
+
+## Connect
+
+| Resource | Endpoints |
+|---|---|
+| Accounts | `create` (`standard`/`express`/`custom` or `controller`; default `US`, `default_currency` from country; Standard auto-requests `card_payments`+`transfers`), `retrieve`, `update`, `list`, `delete`; `GET /v1/account` with `Stripe-Account` |
+| Capabilities, links, sessions | `capabilities` (`list`, `retrieve`, `update`); `account_links` (`account_onboarding`, `account_update`); `account_sessions`; `login_links` |
+| Money & balance | `transfers` & `reversals` (`create`, `retrieve`, `update`, `list`); `application_fees` & `refunds` (`retrieve`, `list`, `create`, `update`); `balance` (platform or `Stripe-Account`) |
+| OAuth | `GET /oauth/authorize` & `/express/oauth/authorize`, `POST /oauth/token` (`authorization_code`, `refresh_token`), `POST /oauth/deauthorize` |
+
+- **Accounts & onboarding:** Accounts start with `charges_enabled`/`payouts_enabled`/`details_submitted` `false` and 8 static `currently_due` requirements; onboarding via `GET {DOPPEL_FAKE_STRIPE_URL}/connect/setup/{link}` (`303` to `return_url` or `refresh_url`) sets them `true`, activates requested capabilities, and emits `account.updated` then `capability.updated`. Query `?outcome=incomplete` changes nothing; `?outcome=refresh` or reused links redirect to `refresh_url`; `account_update` links require `controller[requirement_collection]=application` and mutate nothing. Express `login_links` return `200` HTML; `account_sessions` return `client_secret` for requested components only.
+- **Isolation (`Stripe-Account` / OAuth):** Scopes reads, lists, search, expand, Checkout sessions, and idempotency keys per account (`403 account_invalid` if unknown/deleted/deauthorized; `401` for revoked OAuth token). Sets `Stripe-Account` header and `headers["stripe-account"]` in recordings. Platform-only endpoints (`accounts`, `account_links`, `account_sessions`, `transfers`, `application_fees`, `webhook_endpoints`) reject `Stripe-Account`.
+- **Charges, transfers, balance:** `transfer_data[destination]`/`[amount]`, `application_fee_amount`, `on_behalf_of`, and `transfer_group` (default `group_<pi>`) create transfers/fees (`transfer.created`, `application_fee.created`) after `payment_intent.succeeded`; refunds with `reverse_transfer` / `refund_application_fee` reverse/refund proportionally (`transfer.reversed`, `application_fee.refunded`). Transfers require an active `transfers` capability; `balance` computes `available` per currency from charges/transfers/fees (`pending` is `0`, balances can go negative, no Stripe fee/payout).
+- **OAuth & webhooks:** Authorize pages create an onboarded Standard or Express account, emit `account.application.authorized`, and redirect with `code`/`scope`/`state` (or `?outcome=denied` -> `error=access_denied`). Access/refresh tokens derive deterministically from account ID; `/oauth/deauthorize` revokes access and emits `account.application.deauthorized`. Connected-account events carry `account` and route to `connect=true` webhook endpoints or `connect_webhook_path`.
+- **Connect limits:** Refuses `external_account`, `documents`, `account_token`, `groups`, `/external_accounts`, `/persons`, `/people`, `/reject`, and subscription Connect params (`application_fee_percent`, `transfer_data`, `on_behalf_of`). No verification/document checks, no connected-account `py_` mirror objects (`application_fee.charge` points to platform charge; `application` is `ca_doppel_platform`).
+
+## Search
+
+`GET /v1/customers/search` supports `query`, `limit` (1–100 default 10), `page`, `expand[]=data.subscriptions`. Syntax: up to 10 clauses joined by spaces/`AND` or `OR` (not mixed), `-` negation, `null`, `created` (`:`, `>`, `<`, `>=`, `<=`), `email`/`name`/`phone` (`:` word sequence, `~` >=3-char substring), `metadata["key"]` (`:`). Immediate indexing, newest first; other search endpoints return `404`.
+
+## Clock, determinism, and limits
+
+- **Clock & proration:** Counter IDs (`cus_doppel...`), invoice numbers (`DOPPEL-0001+`), and dynamic hosted URLs keep forks deterministic; state lives in `fakes/stripe.json`. Every timestamp, expiry check (`expires_at`, `redeem_by`, `trial_end`), webhook signature, card `exp_year`, and proration calculation uses the fake's clock (`DOPPEL_CLOCK`, or the latest request time under [`clock_step`](../config.md#a-clock-that-steps)). With `proration_behavior=always_invoice` on an active subscription, proration (`billing_reason: "subscription_update"`; net credits go to customer `balance`) computes `(current_period_end - now) / (current_period_end - current_period_start)` to the second: `1.0` when the clock is fixed at period start, and the actual remaining fraction as `clock_step` advances (not clamped if `now` passes `current_period_end`).
+- **Limits:** Periods never auto-renew, trials never auto-end, `cancel_at_period_end` never triggers automatically, and sessions/coupons do not expire in the background. Changing interval resets the billing cycle at `now` and invoices the full new period less old credits unless `proration_behavior=none`; `trial_end=now` activates and invoices immediately. `create_prorations` creates no pending invoice items. Refuses tiered/metered/`custom_unit_amount` prices, mixed currencies/intervals, `payment_behavior=default_incomplete`/`pending_if_incomplete`, `collection_method=send_invoice`, non-hosted `ui_mode`, portal `flow_data`, subscription schedules, and `created` list filters. Declining test cards (`pm_card_chargeDeclined*`) fail with `402` and create no incomplete subscription.

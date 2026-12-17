@@ -1,0 +1,465 @@
+{
+ "0fa9c90dc1d0dad21151e74386e59530a377c65d": {
+  "versions": [
+   "1.0.0"
+  ],
+  "text": "\n    local key     = KEYS[1]\n    local window  = ARGV[1]\n    \n    local r = redis.call(\"INCR\", key)\n    if r == 1 then \n    -- The first time this key is set, the value will be 1.\n    -- So we only need the expire command once\n    redis.call(\"PEXPIRE\", key, window)\n    end\n    \n    return r\n    "
+ },
+ "1861a700bafe96c833a483af6b1c28a8897cfdb0": {
+  "versions": [
+   "2.1.0",
+   "2.2.0",
+   "2.2.1"
+  ],
+  "text": "#!lua flags=allow-key-locking\n  local key     = KEYS[1]\n  local window  = ARGV[1]\n  local incrementBy   = ARGV[2] -- increment rate per request at a given value, default is 1\n\n  local r = redis.call(\"INCRBY\", key, incrementBy)\n  if r == incrementBy then\n  -- The first time this key is set, the value will be equal to incrementBy.\n  -- So we only need the expire command once\n  redis.call(\"PEXPIRE\", key, window)\n  end\n      \n  return r\n"
+ },
+ "1e7ca8dcd2d600a6d0124a67a57ea225ed62921b": {
+  "versions": [
+   "2.0.7",
+   "2.0.8"
+  ],
+  "text": "\n\tlocal currentKey    = KEYS[1]           -- identifier including prefixes\n\tlocal previousKey   = KEYS[2]           -- key of the previous bucket\n\tlocal tokens        = tonumber(ARGV[1]) -- tokens per window\n\tlocal now           = ARGV[2]           -- current timestamp in milliseconds\n\tlocal window        = ARGV[3]           -- interval in milliseconds\n\tlocal requestId     = ARGV[4]           -- uuid for this request\n\tlocal incrementBy   = tonumber(ARGV[5]) -- custom rate, default is  1\n\n\tlocal currentFields = redis.call(\"HGETALL\", currentKey)\n\tlocal requestsInCurrentWindow = 0\n\tfor i = 2, #currentFields, 2 do\n\trequestsInCurrentWindow = requestsInCurrentWindow + tonumber(currentFields[i])\n\tend\n\n\tlocal previousFields = redis.call(\"HGETALL\", previousKey)\n\tlocal requestsInPreviousWindow = 0\n\tfor i = 2, #previousFields, 2 do\n\trequestsInPreviousWindow = requestsInPreviousWindow + tonumber(previousFields[i])\n\tend\n\n\tlocal percentageInCurrent = ( now % window) / window\n\n\t-- Only check limit if not refunding (negative rate)\n\tif incrementBy > 0 and requestsInPreviousWindow * (1 - percentageInCurrent ) + requestsInCurrentWindow + incrementBy > tokens then\n\t  return {currentFields, previousFields, false}\n\tend\n\n\tredis.call(\"HSET\", currentKey, requestId, incrementBy)\n\n\tif requestsInCurrentWindow == 0 then \n\t  -- The first time this key is set, the value will be equal to incrementBy.\n\t  -- So we only need the expire command once\n\t  redis.call(\"PEXPIRE\", currentKey, window * 2 + 1000) -- Enough time to overlap with a new window + 1 second\n\tend\n\treturn {currentFields, previousFields, true}\n"
+ },
+ "375e8c55641c07e85ce7154463000f11d3abe109": {
+  "versions": [
+   "1.0.3"
+  ],
+  "text": "\n  local key           = KEYS[1]\n  local window        = ARGV[1]\n  local incrementBy   = ARGV[2] -- increment rate per request at a given value, default is 1\n\n  local r = redis.call(\"INCRBY\", key, incrementBy)\n  if r == incrementBy then\n  -- The first time this key is set, the value will be equal to incrementBy.\n  -- So we only need the expire command once\n  redis.call(\"PEXPIRE\", key, window)\n  end\n\n  return r\n"
+ },
+ "40515c9dd0a08f8584f5f9b593935f6a87c1c1c3": {
+  "versions": [
+   "2.0.8"
+  ],
+  "text": "\n  local key = KEYS[1]\n  local dynamicLimitKey = KEYS[2]  -- optional: key for dynamic limit in redis\n  local tokens = tonumber(ARGV[1])  -- default limit\n\n  -- Check for dynamic limit\n  local effectiveLimit = tokens\n  if dynamicLimitKey ~= \"\" then\n    local dynamicLimit = redis.call(\"GET\", dynamicLimitKey)\n    if dynamicLimit then\n      effectiveLimit = tonumber(dynamicLimit)\n    end\n  end\n\n  local value = redis.call('GET', key)\n  local usedTokens = 0\n  if value then\n    usedTokens = tonumber(value)\n  end\n  \n  return {effectiveLimit - usedTokens, effectiveLimit}\n"
+ },
+ "40daf4a441df736f5c99f8b77bbe176c909e5de4": {
+  "versions": [
+   "2.1.0",
+   "2.2.0",
+   "2.2.1"
+  ],
+  "text": "#!lua flags=allow-key-locking\n  local key         = KEYS[1]\n  local dynamicLimitKey = KEYS[2]       -- optional: key for dynamic limit in redis\n  local maxTokens   = tonumber(ARGV[1]) -- default maximum number of tokens\n\n  -- Check for dynamic limit\n  local effectiveLimit = maxTokens\n  if dynamicLimitKey and dynamicLimitKey ~= \"\" then\n    local dynamicLimit = redis.call(\"GET\", dynamicLimitKey)\n    if dynamicLimit then\n      effectiveLimit = tonumber(dynamicLimit)\n    end\n  end\n        \n  local bucket = redis.call(\"HMGET\", key, \"refilledAt\", \"tokens\")\n\n  if bucket[1] == false then\n    return {effectiveLimit, -1, effectiveLimit}\n  end\n        \n  return {tonumber(bucket[2]), tonumber(bucket[1]), effectiveLimit}\n"
+ },
+ "44b366ac3ebd2eed87395e10481fc8a177f4dbd3": {
+  "versions": [
+   "1.0.0"
+  ],
+  "text": "\n      local currentKey  = KEYS[1]           -- identifier including prefixes\n      local previousKey = KEYS[2]           -- key of the previous bucket\n      local tokens      = tonumber(ARGV[1]) -- tokens per window\n      local now         = ARGV[2]           -- current timestamp in milliseconds\n      local window      = ARGV[3]           -- interval in milliseconds\n\n      local requestsInCurrentWindow = redis.call(\"GET\", currentKey)\n      if requestsInCurrentWindow == false then\n        requestsInCurrentWindow = 0\n      end\n\n      local requestsInPreviousWindow = redis.call(\"GET\", previousKey)\n      if requestsInPreviousWindow == false then\n        requestsInPreviousWindow = 0\n      end\n      local percentageInCurrent = ( now % window ) / window\n      -- weighted requests to consider from the previous window\n      requestsInPreviousWindow = math.floor(( 1 - percentageInCurrent ) * requestsInPreviousWindow)\n      if requestsInPreviousWindow + requestsInCurrentWindow >= tokens then\n        return -1\n      end\n\n      local newValue = redis.call(\"INCR\", currentKey)\n      if newValue == 1 then \n        -- The first time this key is set, the value will be 1.\n        -- So we only need the expire command once\n        redis.call(\"PEXPIRE\", currentKey, window * 2 + 1000) -- Enough time to overlap with a new window + 1 second\n      end\n      return tokens - ( newValue + requestsInPreviousWindow )\n      "
+ },
+ "472e55443b62f60d0991028456c57815a387066d": {
+  "versions": [
+   "2.0.8"
+  ],
+  "text": "\n  local key           = KEYS[1]\n  local dynamicLimitKey = KEYS[2]  -- optional: key for dynamic limit in redis\n  local tokens        = tonumber(ARGV[1])  -- default limit\n  local window        = ARGV[2]\n  local incrementBy   = ARGV[3] -- increment rate per request at a given value, default is 1\n\n  -- Check for dynamic limit\n  local effectiveLimit = tokens\n  if dynamicLimitKey ~= \"\" then\n    local dynamicLimit = redis.call(\"GET\", dynamicLimitKey)\n    if dynamicLimit then\n      effectiveLimit = tonumber(dynamicLimit)\n    end\n  end\n\n  local r = redis.call(\"INCRBY\", key, incrementBy)\n  if r == tonumber(incrementBy) then\n  -- The first time this key is set, the value will be equal to incrementBy.\n  -- So we only need the expire command once\n  redis.call(\"PEXPIRE\", key, window)\n  end\n\n  return {r, effectiveLimit}\n"
+ },
+ "54bd274ddc59fb3be0f42deee2f64322a10e2b50": {
+  "versions": [
+   "1.1.0",
+   "1.1.3",
+   "1.2.0",
+   "1.2.1",
+   "2.0.0",
+   "2.0.1",
+   "2.0.2",
+   "2.0.3",
+   "2.0.4",
+   "2.0.5",
+   "2.0.6",
+   "2.0.7",
+   "2.0.8",
+   "2.1.0",
+   "2.2.0",
+   "2.2.1"
+  ],
+  "text": "\n      local pattern = KEYS[1]\n\n      -- Initialize cursor to start from 0\n      local cursor = \"0\"\n\n      repeat\n          -- Scan for keys matching the pattern\n          local scan_result = redis.call('SCAN', cursor, 'MATCH', pattern)\n\n          -- Extract cursor for the next iteration\n          cursor = scan_result[1]\n\n          -- Extract keys from the scan result\n          local keys = scan_result[2]\n\n          for i=1, #keys do\n          redis.call('DEL', keys[i])\n          end\n\n      -- Continue scanning until cursor is 0 (end of keyspace)\n      until cursor == \"0\"\n    "
+ },
+ "558c9306b7ec54abb50747fe0b17e5d44bd24868": {
+  "versions": [
+   "1.1.0",
+   "1.1.3",
+   "1.2.0",
+   "1.2.1",
+   "2.0.0",
+   "2.0.1",
+   "2.0.2",
+   "2.0.3",
+   "2.0.4",
+   "2.0.5",
+   "2.0.6",
+   "2.0.7",
+   "2.0.8"
+  ],
+  "text": "\n\tlocal currentKey    = KEYS[1]           -- identifier including prefixes\n\tlocal previousKey   = KEYS[2]           -- key of the previous bucket\n\tlocal now         \t= ARGV[1]           -- current timestamp in milliseconds\n  \tlocal window      \t= ARGV[2]           -- interval in milliseconds\n\n\tlocal currentFields = redis.call(\"HGETALL\", currentKey)\n\tlocal requestsInCurrentWindow = 0\n\tfor i = 2, #currentFields, 2 do\n\trequestsInCurrentWindow = requestsInCurrentWindow + tonumber(currentFields[i])\n\tend\n\n\tlocal previousFields = redis.call(\"HGETALL\", previousKey)\n\tlocal requestsInPreviousWindow = 0\n\tfor i = 2, #previousFields, 2 do\n\trequestsInPreviousWindow = requestsInPreviousWindow + tonumber(previousFields[i])\n\tend\n\n\tlocal percentageInCurrent = ( now % window) / window\n  \trequestsInPreviousWindow = math.floor(( 1 - percentageInCurrent ) * requestsInPreviousWindow)\n\t\n\treturn requestsInCurrentWindow + requestsInPreviousWindow\n"
+ },
+ "5bece90aeef8189a8cfd28995b479529e270b3c6": {
+  "versions": [
+   "1.0.3",
+   "1.1.0",
+   "1.1.3",
+   "1.2.0",
+   "1.2.1",
+   "2.0.0",
+   "2.0.1",
+   "2.0.2",
+   "2.0.3",
+   "2.0.4",
+   "2.0.5",
+   "2.0.6"
+  ],
+  "text": "\n  local key         = KEYS[1]           -- identifier including prefixes\n  local maxTokens   = tonumber(ARGV[1]) -- maximum number of tokens\n  local interval    = tonumber(ARGV[2]) -- size of the window in milliseconds\n  local refillRate  = tonumber(ARGV[3]) -- how many tokens are refilled after each interval\n  local now         = tonumber(ARGV[4]) -- current timestamp in milliseconds\n  local incrementBy = tonumber(ARGV[5]) -- how many tokens to consume, default is 1\n        \n  local bucket = redis.call(\"HMGET\", key, \"refilledAt\", \"tokens\")\n        \n  local refilledAt\n  local tokens\n\n  if bucket[1] == false then\n    refilledAt = now\n    tokens = maxTokens\n  else\n    refilledAt = tonumber(bucket[1])\n    tokens = tonumber(bucket[2])\n  end\n        \n  if now >= refilledAt + interval then\n    local numRefills = math.floor((now - refilledAt) / interval)\n    tokens = math.min(maxTokens, tokens + numRefills * refillRate)\n\n    refilledAt = refilledAt + numRefills * interval\n  end\n\n  if tokens == 0 then\n    return {-1, refilledAt + interval}\n  end\n\n  local remaining = tokens - incrementBy\n  local expireAt = math.ceil(((maxTokens - remaining) / refillRate)) * interval\n        \n  redis.call(\"HSET\", key, \"refilledAt\", refilledAt, \"tokens\", remaining)\n  redis.call(\"PEXPIRE\", key, expireAt)\n  return {remaining, refilledAt + interval}\n"
+ },
+ "5e209e83cb1af7b9ec0b9c3e76b5cd51768adaf6": {
+  "versions": [
+   "1.0.0"
+  ],
+  "text": "\n      local key     = KEYS[1]\n      local window  = ARGV[1]\n      \n      local r = redis.call(\"INCR\", key)\n      if r == 1 then \n      -- The first time this key is set, the value will be 1.\n      -- So we only need the expire command once\n      redis.call(\"PEXPIRE\", key, window)\n      end\n      \n      return r\n      "
+ },
+ "65a73ac5a05bf9712903bc304b77268980c1c417": {
+  "versions": [
+   "1.1.0",
+   "1.1.3",
+   "1.2.0",
+   "1.2.1",
+   "2.0.0",
+   "2.0.1",
+   "2.0.2",
+   "2.0.3",
+   "2.0.4",
+   "2.0.5",
+   "2.0.6",
+   "2.0.7"
+  ],
+  "text": "\n  local currentKey  = KEYS[1]           -- identifier including prefixes\n  local previousKey = KEYS[2]           -- key of the previous bucket\n  local now         = ARGV[1]           -- current timestamp in milliseconds\n  local window      = ARGV[2]           -- interval in milliseconds\n\n  local requestsInCurrentWindow = redis.call(\"GET\", currentKey)\n  if requestsInCurrentWindow == false then\n    requestsInCurrentWindow = 0\n  end\n\n  local requestsInPreviousWindow = redis.call(\"GET\", previousKey)\n  if requestsInPreviousWindow == false then\n    requestsInPreviousWindow = 0\n  end\n\n  local percentageInCurrent = ( now % window ) / window\n  -- weighted requests to consider from the previous window\n  requestsInPreviousWindow = math.floor(( 1 - percentageInCurrent ) * requestsInPreviousWindow)\n\n  return requestsInPreviousWindow + requestsInCurrentWindow\n"
+ },
+ "67f84c3691a7a22a78a9a3761b836ea40ef9dd0d": {
+  "versions": [
+   "1.1.0",
+   "1.1.3",
+   "1.2.0",
+   "1.2.1"
+  ],
+  "text": "\n  local key         = KEYS[1]\n  local maxTokens   = tonumber(ARGV[1])\n        \n  local bucket = redis.call(\"HMGET\", key, \"tokens\")\n\n  if bucket[1] == false then\n    return maxTokens\n  end\n        \n  return tonumber(bucket[1])\n"
+ },
+ "74740bb3d7792848093cdef586b6b6037c455fd6": {
+  "versions": [
+   "2.1.0",
+   "2.2.0",
+   "2.2.1"
+  ],
+  "text": "#!lua flags=allow-key-locking\n  local currentKey  = KEYS[1]           -- identifier including prefixes\n  local previousKey = KEYS[2]           -- key of the previous bucket\n  local dynamicLimitKey = KEYS[3]       -- optional: key for dynamic limit in redis\n  local tokens      = tonumber(ARGV[1]) -- default tokens per window\n  local now         = ARGV[2]           -- current timestamp in milliseconds\n  local window      = ARGV[3]           -- interval in milliseconds\n  local incrementBy = tonumber(ARGV[4]) -- increment rate per request at a given value, default is 1\n\n  -- Check for dynamic limit\n  local effectiveLimit = tokens\n  if dynamicLimitKey and dynamicLimitKey ~= \"\" then\n    local dynamicLimit = redis.call(\"GET\", dynamicLimitKey)\n    if dynamicLimit then\n      effectiveLimit = tonumber(dynamicLimit)\n    end\n  end\n\n  local requestsInCurrentWindow = redis.call(\"GET\", currentKey)\n  if requestsInCurrentWindow == false then\n    requestsInCurrentWindow = 0\n  end\n\n  local requestsInPreviousWindow = redis.call(\"GET\", previousKey)\n  if requestsInPreviousWindow == false then\n    requestsInPreviousWindow = 0\n  end\n  local percentageInCurrent = ( now % window ) / window\n  -- weighted requests to consider from the previous window\n  requestsInPreviousWindow = math.floor(( 1 - percentageInCurrent ) * requestsInPreviousWindow)\n\n  -- Only check limit if not refunding (negative rate)\n  if incrementBy > 0 and requestsInPreviousWindow + requestsInCurrentWindow >= effectiveLimit then\n    return {-1, effectiveLimit}\n  end\n\n  local newValue = redis.call(\"INCRBY\", currentKey, incrementBy)\n  if newValue == incrementBy then\n    -- The first time this key is set, the value will be equal to incrementBy.\n    -- So we only need the expire command once\n    redis.call(\"PEXPIRE\", currentKey, window * 2 + 1000) -- Enough time to overlap with a new window + 1 second\n  end\n  return {effectiveLimit - ( newValue + requestsInPreviousWindow ), effectiveLimit}\n"
+ },
+ "78ebfedf530490beacd0218f7f5186c887ee0060": {
+  "versions": [
+   "1.0.0"
+  ],
+  "text": "\n    local key     = KEYS[1]\n    local id      = ARGV[1]\n    local window  = ARGV[2]\n    \n    redis.call(\"SADD\", key, id)\n    local members = redis.call(\"SMEMBERS\", key)\n    if #members == 1 then\n    -- The first time this key is set, the value will be 1.\n    -- So we only need the expire command once\n      redis.call(\"PEXPIRE\", key, window)\n    end\n    \n    return members\n"
+ },
+ "7ca36169e0fc9caedd81b4eef8e99854c157f9b5": {
+  "versions": [
+   "2.1.0",
+   "2.2.0",
+   "2.2.1"
+  ],
+  "text": "#!lua flags=allow-key-locking\n  local currentKey  = KEYS[1]           -- identifier including prefixes\n  local previousKey = KEYS[2]           -- key of the previous bucket\n  local dynamicLimitKey = KEYS[3]       -- optional: key for dynamic limit in redis\n  local tokens      = tonumber(ARGV[1]) -- default tokens per window\n  local now         = ARGV[2]           -- current timestamp in milliseconds\n  local window      = ARGV[3]           -- interval in milliseconds\n\n  -- Check for dynamic limit\n  local effectiveLimit = tokens\n  if dynamicLimitKey and dynamicLimitKey ~= \"\" then\n    local dynamicLimit = redis.call(\"GET\", dynamicLimitKey)\n    if dynamicLimit then\n      effectiveLimit = tonumber(dynamicLimit)\n    end\n  end\n\n  local requestsInCurrentWindow = redis.call(\"GET\", currentKey)\n  if requestsInCurrentWindow == false then\n    requestsInCurrentWindow = 0\n  end\n\n  local requestsInPreviousWindow = redis.call(\"GET\", previousKey)\n  if requestsInPreviousWindow == false then\n    requestsInPreviousWindow = 0\n  end\n\n  local percentageInCurrent = ( now % window ) / window\n  -- weighted requests to consider from the previous window\n  requestsInPreviousWindow = math.floor(( 1 - percentageInCurrent ) * requestsInPreviousWindow)\n\n  local usedTokens = requestsInPreviousWindow + requestsInCurrentWindow\n  return {effectiveLimit - usedTokens, effectiveLimit}\n"
+ },
+ "823cb2a5a902d69681244f5e28e5ebb8f2a89edd": {
+  "versions": [
+   "2.1.0",
+   "2.2.0",
+   "2.2.1"
+  ],
+  "text": "#!lua flags=allow-key-locking\n  local key = KEYS[1]\n  local dynamicLimitKey = KEYS[2]  -- optional: key for dynamic limit in redis\n  local tokens = tonumber(ARGV[1])  -- default limit\n\n  -- Check for dynamic limit\n  local effectiveLimit = tokens\n  if dynamicLimitKey and dynamicLimitKey ~= \"\" then\n    local dynamicLimit = redis.call(\"GET\", dynamicLimitKey)\n    if dynamicLimit then\n      effectiveLimit = tonumber(dynamicLimit)\n    end\n  end\n\n  local value = redis.call('GET', key)\n  local usedTokens = 0\n  if value then\n    usedTokens = tonumber(value)\n  end\n  \n  return {effectiveLimit - usedTokens, effectiveLimit}\n"
+ },
+ "87828c1088f6a8d1f512a434ea330189982a1c0a": {
+  "versions": [
+   "2.1.0",
+   "2.2.0",
+   "2.2.1"
+  ],
+  "text": "#!lua flags=allow-key-locking\n\tlocal currentKey    = KEYS[1]           -- identifier including prefixes\n\tlocal previousKey   = KEYS[2]           -- key of the previous bucket\n\tlocal now         \t= ARGV[1]           -- current timestamp in milliseconds\n  \tlocal window      \t= ARGV[2]           -- interval in milliseconds\n\n\tlocal currentFields = redis.call(\"HGETALL\", currentKey)\n\tlocal requestsInCurrentWindow = 0\n\tfor i = 2, #currentFields, 2 do\n\trequestsInCurrentWindow = requestsInCurrentWindow + tonumber(currentFields[i])\n\tend\n\n\tlocal previousFields = redis.call(\"HGETALL\", previousKey)\n\tlocal requestsInPreviousWindow = 0\n\tfor i = 2, #previousFields, 2 do\n\trequestsInPreviousWindow = requestsInPreviousWindow + tonumber(previousFields[i])\n\tend\n\n\tlocal percentageInCurrent = ( now % window) / window\n  \trequestsInPreviousWindow = math.floor(( 1 - percentageInCurrent ) * requestsInPreviousWindow)\n\t\n\treturn requestsInCurrentWindow + requestsInPreviousWindow\n"
+ },
+ "8ab8322d0ed5fe5ac8eb08f0c2e4557f1b4816fd": {
+  "versions": [
+   "1.1.0",
+   "1.1.3",
+   "1.2.0",
+   "1.2.1",
+   "2.0.0",
+   "2.0.1",
+   "2.0.2",
+   "2.0.3",
+   "2.0.4",
+   "2.0.5",
+   "2.0.6",
+   "2.0.7",
+   "2.0.8"
+  ],
+  "text": "\n      local key = KEYS[1]\n      local tokens = 0\n\n      local fields = redis.call(\"HGETALL\", key)\n\n      return fields\n    "
+ },
+ "8c4c341934502aee132643ffbe58ead3450e5208": {
+  "versions": [
+   "1.1.0",
+   "1.1.3",
+   "1.2.0",
+   "1.2.1",
+   "2.0.0",
+   "2.0.1",
+   "2.0.2",
+   "2.0.3",
+   "2.0.4",
+   "2.0.5",
+   "2.0.6",
+   "2.0.7"
+  ],
+  "text": "\n      local key = KEYS[1]\n      local tokens = 0\n\n      local value = redis.call('GET', key)\n      if value then\n          tokens = value\n      end\n      return tokens\n    "
+ },
+ "8e8f222ccae68b595ee6e3f3bf2199629a62b91a": {
+  "versions": [
+   "1.1.0",
+   "1.1.3",
+   "1.2.0",
+   "1.2.1",
+   "2.0.0",
+   "2.0.1",
+   "2.0.2",
+   "2.0.3",
+   "2.0.4",
+   "2.0.5",
+   "2.0.6",
+   "2.0.7",
+   "2.0.8"
+  ],
+  "text": "\n  local key = KEYS[1]\n  local tokens = 0\n\n  local value = redis.call('GET', key)\n  if value then\n      tokens = value\n  end\n  return tokens\n"
+ },
+ "8f7788c4a9c1632338c19094c0af5847bbd5a011": {
+  "versions": [
+   "1.0.3",
+   "1.1.0"
+  ],
+  "text": "\n\tlocal key           = KEYS[1]\n\tlocal id            = ARGV[1]\n\tlocal window        = ARGV[2]\n\tlocal incrementBy   = tonumber(ARGV[3])\n\n\tredis.call(\"HSET\", key, id, incrementBy)\n\tlocal fields = redis.call(\"HGETALL\", key)\n\tif #fields == 1 and tonumber(fields[1])==incrementBy then\n\t-- The first time this key is set, and the value will be equal to incrementBy.\n\t-- So we only need the expire command once\n\t  redis.call(\"PEXPIRE\", key, window)\n\tend\n\n\treturn fields\n"
+ },
+ "977fb636fb5ceb7e98a96d1b3a1272ba018efdae": {
+  "versions": [
+   "2.0.8"
+  ],
+  "text": "\n  local currentKey  = KEYS[1]           -- identifier including prefixes\n  local previousKey = KEYS[2]           -- key of the previous bucket\n  local dynamicLimitKey = KEYS[3]       -- optional: key for dynamic limit in redis\n  local tokens      = tonumber(ARGV[1]) -- default tokens per window\n  local now         = ARGV[2]           -- current timestamp in milliseconds\n  local window      = ARGV[3]           -- interval in milliseconds\n  local incrementBy = tonumber(ARGV[4]) -- increment rate per request at a given value, default is 1\n\n  -- Check for dynamic limit\n  local effectiveLimit = tokens\n  if dynamicLimitKey ~= \"\" then\n    local dynamicLimit = redis.call(\"GET\", dynamicLimitKey)\n    if dynamicLimit then\n      effectiveLimit = tonumber(dynamicLimit)\n    end\n  end\n\n  local requestsInCurrentWindow = redis.call(\"GET\", currentKey)\n  if requestsInCurrentWindow == false then\n    requestsInCurrentWindow = 0\n  end\n\n  local requestsInPreviousWindow = redis.call(\"GET\", previousKey)\n  if requestsInPreviousWindow == false then\n    requestsInPreviousWindow = 0\n  end\n  local percentageInCurrent = ( now % window ) / window\n  -- weighted requests to consider from the previous window\n  requestsInPreviousWindow = math.floor(( 1 - percentageInCurrent ) * requestsInPreviousWindow)\n\n  -- Only check limit if not refunding (negative rate)\n  if incrementBy > 0 and requestsInPreviousWindow + requestsInCurrentWindow >= effectiveLimit then\n    return {-1, effectiveLimit}\n  end\n\n  local newValue = redis.call(\"INCRBY\", currentKey, incrementBy)\n  if newValue == incrementBy then\n    -- The first time this key is set, the value will be equal to incrementBy.\n    -- So we only need the expire command once\n    redis.call(\"PEXPIRE\", currentKey, window * 2 + 1000) -- Enough time to overlap with a new window + 1 second\n  end\n  return {effectiveLimit - ( newValue + requestsInPreviousWindow ), effectiveLimit}\n"
+ },
+ "97c22a0655b2fa71fca200a66bbffc5c4e69ee3f": {
+  "versions": [
+   "1.0.0"
+  ],
+  "text": "\n      local currentKey  = KEYS[1]           -- identifier including prefixes\n      local previousKey = KEYS[2]           -- key of the previous bucket\n      local tokens      = tonumber(ARGV[1]) -- tokens per window\n      local now         = ARGV[2]           -- current timestamp in milliseconds\n      local window      = ARGV[3]           -- interval in milliseconds\n      local requestId   = ARGV[4]           -- uuid for this request\n\n\n      local currentMembers = redis.call(\"SMEMBERS\", currentKey)\n      local requestsInCurrentWindow = #currentMembers\n      local previousMembers = redis.call(\"SMEMBERS\", previousKey)\n      local requestsInPreviousWindow = #previousMembers\n\n      local percentageInCurrent = ( now % window) / window\n      if requestsInPreviousWindow * ( 1 - percentageInCurrent ) + requestsInCurrentWindow >= tokens then\n        return {currentMembers, previousMembers, false}\n      end\n\n      redis.call(\"SADD\", currentKey, requestId)\n      table.insert(currentMembers, requestId)\n      if requestsInCurrentWindow == 0 then \n        -- The first time this key is set, the value will be 1.\n        -- So we only need the expire command once\n        redis.call(\"PEXPIRE\", currentKey, window * 2 + 1000) -- Enough time to overlap with a new window + 1 second\n      end\n      return {currentMembers, previousMembers, true}\n      "
+ },
+ "9b7842963bd73721f1a3011650c23c0010848ee3": {
+  "versions": [
+   "2.0.7"
+  ],
+  "text": "\n  local currentKey  = KEYS[1]           -- identifier including prefixes\n  local previousKey = KEYS[2]           -- key of the previous bucket\n  local tokens      = tonumber(ARGV[1]) -- tokens per window\n  local now         = ARGV[2]           -- current timestamp in milliseconds\n  local window      = ARGV[3]           -- interval in milliseconds\n  local incrementBy = tonumber(ARGV[4]) -- increment rate per request at a given value, default is 1\n\n  local requestsInCurrentWindow = redis.call(\"GET\", currentKey)\n  if requestsInCurrentWindow == false then\n    requestsInCurrentWindow = 0\n  end\n\n  local requestsInPreviousWindow = redis.call(\"GET\", previousKey)\n  if requestsInPreviousWindow == false then\n    requestsInPreviousWindow = 0\n  end\n  local percentageInCurrent = ( now % window ) / window\n  -- weighted requests to consider from the previous window\n  requestsInPreviousWindow = math.floor(( 1 - percentageInCurrent ) * requestsInPreviousWindow)\n\n  -- Only check limit if not refunding (negative rate)\n  if incrementBy > 0 and requestsInPreviousWindow + requestsInCurrentWindow >= tokens then\n    return -1\n  end\n\n  local newValue = redis.call(\"INCRBY\", currentKey, incrementBy)\n  if newValue == incrementBy then\n    -- The first time this key is set, the value will be equal to incrementBy.\n    -- So we only need the expire command once\n    redis.call(\"PEXPIRE\", currentKey, window * 2 + 1000) -- Enough time to overlap with a new window + 1 second\n  end\n  return tokens - ( newValue + requestsInPreviousWindow )\n"
+ },
+ "a15be2bb1db2a15f7c82db06146f9d08983900d0": {
+  "versions": [
+   "2.0.0",
+   "2.0.1",
+   "2.0.2",
+   "2.0.3",
+   "2.0.4",
+   "2.0.5",
+   "2.0.6",
+   "2.0.7"
+  ],
+  "text": "\n  local key         = KEYS[1]\n  local maxTokens   = tonumber(ARGV[1])\n        \n  local bucket = redis.call(\"HMGET\", key, \"refilledAt\", \"tokens\")\n\n  if bucket[1] == false then\n    return {maxTokens, -1}\n  end\n        \n  return {tonumber(bucket[2]), tonumber(bucket[1])}\n"
+ },
+ "a8c14f3835aa87bd70e5e2116081b81664abcf5c": {
+  "versions": [
+   "1.1.3",
+   "1.2.0",
+   "1.2.1",
+   "2.0.0",
+   "2.0.1",
+   "2.0.2",
+   "2.0.3",
+   "2.0.4",
+   "2.0.5",
+   "2.0.6",
+   "2.0.7",
+   "2.0.8"
+  ],
+  "text": "\n\tlocal key           = KEYS[1]\n\tlocal id            = ARGV[1]\n\tlocal window        = ARGV[2]\n\tlocal incrementBy   = tonumber(ARGV[3])\n\n\tredis.call(\"HSET\", key, id, incrementBy)\n\tlocal fields = redis.call(\"HGETALL\", key)\n\tif #fields == 2 and tonumber(fields[2])==incrementBy then\n\t-- The first time this key is set, and the value will be equal to incrementBy.\n\t-- So we only need the expire command once\n\t  redis.call(\"PEXPIRE\", key, window)\n\tend\n\n\treturn fields\n"
+ },
+ "a9873a8026b509e99a49a0e5a2049756c693c384": {
+  "versions": [
+   "2.1.0"
+  ],
+  "text": "#!lua flags=allow-key-locking\n  local key         = KEYS[1]           -- identifier including prefixes\n  local dynamicLimitKey = KEYS[2]       -- optional: key for dynamic limit in redis\n  local maxTokens   = tonumber(ARGV[1]) -- default maximum number of tokens\n  local interval    = tonumber(ARGV[2]) -- size of the window in milliseconds\n  local refillRate  = tonumber(ARGV[3]) -- how many tokens are refilled after each interval\n  local now         = tonumber(ARGV[4]) -- current timestamp in milliseconds\n  local incrementBy = tonumber(ARGV[5]) -- how many tokens to consume, default is 1\n\n  -- Check for dynamic limit\n  local effectiveLimit = maxTokens\n  if dynamicLimitKey and dynamicLimitKey ~= \"\" then\n    local dynamicLimit = redis.call(\"GET\", dynamicLimitKey)\n    if dynamicLimit then\n      effectiveLimit = tonumber(dynamicLimit)\n    end\n  end\n        \n  local bucket = redis.call(\"HMGET\", key, \"refilledAt\", \"tokens\")\n        \n  local refilledAt\n  local tokens\n\n  if bucket[1] == false then\n    refilledAt = now\n    tokens = effectiveLimit\n  else\n    refilledAt = tonumber(bucket[1])\n    tokens = tonumber(bucket[2])\n  end\n        \n  if now >= refilledAt + interval then\n    local numRefills = math.floor((now - refilledAt) / interval)\n    tokens = math.min(effectiveLimit, tokens + numRefills * refillRate)\n\n    refilledAt = refilledAt + numRefills * interval\n  end\n\n  -- Only reject if tokens are 0 and we're consuming (not refunding)\n  if tokens == 0 and incrementBy > 0 then\n    return {-1, refilledAt + interval, effectiveLimit}\n  end\n\n  local remaining = tokens - incrementBy\n  local expireAt = math.ceil(((effectiveLimit - remaining) / refillRate)) * interval\n        \n  redis.call(\"HSET\", key, \"refilledAt\", refilledAt, \"tokens\", remaining)\n\n  if (expireAt > 0) then\n    redis.call(\"PEXPIRE\", key, expireAt)\n  end\n  return {remaining, refilledAt + interval, effectiveLimit}\n"
+ },
+ "ae4802a9916a31174ad87bee0251593305dfc24b": {
+  "versions": [
+   "1.0.3"
+  ],
+  "text": "\n  local currentKey  = KEYS[1]           -- identifier including prefixes\n  local previousKey = KEYS[2]           -- key of the previous bucket\n  local tokens      = tonumber(ARGV[1]) -- tokens per window\n  local now         = ARGV[2]           -- current timestamp in milliseconds\n  local window      = ARGV[3]           -- interval in milliseconds\n  local incrementBy = ARGV[4]           -- increment rate per request at a given value, default is 1\n\n  local requestsInCurrentWindow = redis.call(\"GET\", currentKey)\n  if requestsInCurrentWindow == false then\n    requestsInCurrentWindow = 0\n  end\n\n  local requestsInPreviousWindow = redis.call(\"GET\", previousKey)\n  if requestsInPreviousWindow == false then\n    requestsInPreviousWindow = 0\n  end\n  local percentageInCurrent = ( now % window ) / window\n  -- weighted requests to consider from the previous window\n  requestsInPreviousWindow = math.floor(( 1 - percentageInCurrent ) * requestsInPreviousWindow)\n  if requestsInPreviousWindow + requestsInCurrentWindow >= tokens then\n    return -1\n  end\n\n  local newValue = redis.call(\"INCRBY\", currentKey, incrementBy)\n  if newValue == incrementBy then\n    -- The first time this key is set, the value will be equal to incrementBy.\n    -- So we only need the expire command once\n    redis.call(\"PEXPIRE\", currentKey, window * 2 + 1000) -- Enough time to overlap with a new window + 1 second\n  end\n  return tokens - ( newValue + requestsInPreviousWindow )\n"
+ },
+ "ae937bd405fc3d477702b7f072e7badb5a8b42cb": {
+  "versions": [
+   "1.0.0"
+  ],
+  "text": "\n        local key         = KEYS[1]           -- identifier including prefixes\n        local maxTokens   = tonumber(ARGV[1]) -- maximum number of tokens\n        local interval    = tonumber(ARGV[2]) -- size of the window in milliseconds\n        local refillRate  = tonumber(ARGV[3]) -- how many tokens are refilled after each interval\n        local now         = tonumber(ARGV[4]) -- current timestamp in milliseconds\n        \n        local bucket = redis.call(\"HMGET\", key, \"refilledAt\", \"tokens\")\n        \n        local refilledAt\n        local tokens\n\n        if bucket[1] == false then\n          refilledAt = now\n          tokens = maxTokens\n        else\n          refilledAt = tonumber(bucket[1])\n          tokens = tonumber(bucket[2])\n        end\n        \n        if now >= refilledAt + interval then\n          local numRefills = math.floor((now - refilledAt) / interval)\n          tokens = math.min(maxTokens, tokens + numRefills * refillRate)\n\n          refilledAt = refilledAt + numRefills * interval\n        end\n\n        if tokens == 0 then\n          return {-1, refilledAt + interval}\n        end\n\n        local remaining = tokens - 1\n        local expireAt = math.ceil(((maxTokens - remaining) / refillRate)) * interval\n        \n        redis.call(\"HSET\", key, \"refilledAt\", refilledAt, \"tokens\", remaining)\n        redis.call(\"PEXPIRE\", key, expireAt)\n        return {remaining, refilledAt + interval}\n       "
+ },
+ "aeb4d8f381e8dafc8e69041baae1324d254ded44": {
+  "versions": [
+   "2.1.0",
+   "2.2.0",
+   "2.2.1"
+  ],
+  "text": "#!lua flags=allow-key-locking\n\tlocal currentKey    = KEYS[1]           -- identifier including prefixes\n\tlocal previousKey   = KEYS[2]           -- key of the previous bucket\n\tlocal tokens        = tonumber(ARGV[1]) -- tokens per window\n\tlocal now           = ARGV[2]           -- current timestamp in milliseconds\n\tlocal window        = ARGV[3]           -- interval in milliseconds\n\tlocal requestId     = ARGV[4]           -- uuid for this request\n\tlocal incrementBy   = tonumber(ARGV[5]) -- custom rate, default is  1\n\n\tlocal currentFields = redis.call(\"HGETALL\", currentKey)\n\tlocal requestsInCurrentWindow = 0\n\tfor i = 2, #currentFields, 2 do\n\trequestsInCurrentWindow = requestsInCurrentWindow + tonumber(currentFields[i])\n\tend\n\n\tlocal previousFields = redis.call(\"HGETALL\", previousKey)\n\tlocal requestsInPreviousWindow = 0\n\tfor i = 2, #previousFields, 2 do\n\trequestsInPreviousWindow = requestsInPreviousWindow + tonumber(previousFields[i])\n\tend\n\n\tlocal percentageInCurrent = ( now % window) / window\n\n\t-- Only check limit if not refunding (negative rate)\n\tif incrementBy > 0 and requestsInPreviousWindow * (1 - percentageInCurrent ) + requestsInCurrentWindow + incrementBy > tokens then\n\t  return {currentFields, previousFields, false}\n\tend\n\n\tredis.call(\"HSET\", currentKey, requestId, incrementBy)\n\n\tif requestsInCurrentWindow == 0 then \n\t  -- The first time this key is set, the value will be equal to incrementBy.\n\t  -- So we only need the expire command once\n\t  redis.call(\"PEXPIRE\", currentKey, window * 2 + 1000) -- Enough time to overlap with a new window + 1 second\n\tend\n\treturn {currentFields, previousFields, true}\n"
+ },
+ "b13943e359636db027ad280f1def143f02158c13": {
+  "versions": [
+   "1.1.0",
+   "1.1.3",
+   "1.2.0",
+   "1.2.1",
+   "2.0.0",
+   "2.0.1",
+   "2.0.2",
+   "2.0.3",
+   "2.0.4",
+   "2.0.5",
+   "2.0.6",
+   "2.0.7"
+  ],
+  "text": "\n  local key           = KEYS[1]\n  local window        = ARGV[1]\n  local incrementBy   = ARGV[2] -- increment rate per request at a given value, default is 1\n\n  local r = redis.call(\"INCRBY\", key, incrementBy)\n  if r == tonumber(incrementBy) then\n  -- The first time this key is set, the value will be equal to incrementBy.\n  -- So we only need the expire command once\n  redis.call(\"PEXPIRE\", key, window)\n  end\n\n  return r\n"
+ },
+ "b2efc02798c8e9b471a10f9b1d5745db89923ff3": {
+  "versions": [
+   "2.1.0",
+   "2.2.0",
+   "2.2.1"
+  ],
+  "text": "#!lua flags=allow-key-locking\n  local key           = KEYS[1]\n  local dynamicLimitKey = KEYS[2]  -- optional: key for dynamic limit in redis\n  local tokens        = tonumber(ARGV[1])  -- default limit\n  local window        = ARGV[2]\n  local incrementBy   = ARGV[3] -- increment rate per request at a given value, default is 1\n\n  -- Check for dynamic limit\n  local effectiveLimit = tokens\n  if dynamicLimitKey and dynamicLimitKey ~= \"\" then\n    local dynamicLimit = redis.call(\"GET\", dynamicLimitKey)\n    if dynamicLimit then\n      effectiveLimit = tonumber(dynamicLimit)\n    end\n  end\n\n  local r = redis.call(\"INCRBY\", key, incrementBy)\n  if r == tonumber(incrementBy) then\n  -- The first time this key is set, the value will be equal to incrementBy.\n  -- So we only need the expire command once\n  redis.call(\"PEXPIRE\", key, window)\n  end\n\n  return {r, effectiveLimit}\n"
+ },
+ "b35c5bc0b7fdae7dd0573d4529911cabaf9d1d89": {
+  "versions": [
+   "2.0.8"
+  ],
+  "text": "\n  local key         = KEYS[1]           -- identifier including prefixes\n  local dynamicLimitKey = KEYS[2]       -- optional: key for dynamic limit in redis\n  local maxTokens   = tonumber(ARGV[1]) -- default maximum number of tokens\n  local interval    = tonumber(ARGV[2]) -- size of the window in milliseconds\n  local refillRate  = tonumber(ARGV[3]) -- how many tokens are refilled after each interval\n  local now         = tonumber(ARGV[4]) -- current timestamp in milliseconds\n  local incrementBy = tonumber(ARGV[5]) -- how many tokens to consume, default is 1\n\n  -- Check for dynamic limit\n  local effectiveLimit = maxTokens\n  if dynamicLimitKey ~= \"\" then\n    local dynamicLimit = redis.call(\"GET\", dynamicLimitKey)\n    if dynamicLimit then\n      effectiveLimit = tonumber(dynamicLimit)\n    end\n  end\n        \n  local bucket = redis.call(\"HMGET\", key, \"refilledAt\", \"tokens\")\n        \n  local refilledAt\n  local tokens\n\n  if bucket[1] == false then\n    refilledAt = now\n    tokens = effectiveLimit\n  else\n    refilledAt = tonumber(bucket[1])\n    tokens = tonumber(bucket[2])\n  end\n        \n  if now >= refilledAt + interval then\n    local numRefills = math.floor((now - refilledAt) / interval)\n    tokens = math.min(effectiveLimit, tokens + numRefills * refillRate)\n\n    refilledAt = refilledAt + numRefills * interval\n  end\n\n  -- Only reject if tokens are 0 and we're consuming (not refunding)\n  if tokens == 0 and incrementBy > 0 then\n    return {-1, refilledAt + interval, effectiveLimit}\n  end\n\n  local remaining = tokens - incrementBy\n  local expireAt = math.ceil(((effectiveLimit - remaining) / refillRate)) * interval\n        \n  redis.call(\"HSET\", key, \"refilledAt\", refilledAt, \"tokens\", remaining)\n\n  if (expireAt > 0) then\n    redis.call(\"PEXPIRE\", key, expireAt)\n  end\n  return {remaining, refilledAt + interval, effectiveLimit}\n"
+ },
+ "c26b12703dd137939b9a69a3a9b18e906a2d940f": {
+  "versions": [
+   "1.0.3",
+   "1.1.0",
+   "1.1.3",
+   "1.2.0",
+   "1.2.1",
+   "2.0.0",
+   "2.0.1",
+   "2.0.2",
+   "2.0.3",
+   "2.0.4",
+   "2.0.5",
+   "2.0.6",
+   "2.0.7",
+   "2.0.8"
+  ],
+  "text": "\n  local key     = KEYS[1]\n  local window  = ARGV[1]\n  local incrementBy   = ARGV[2] -- increment rate per request at a given value, default is 1\n\n  local r = redis.call(\"INCRBY\", key, incrementBy)\n  if r == incrementBy then\n  -- The first time this key is set, the value will be equal to incrementBy.\n  -- So we only need the expire command once\n  redis.call(\"PEXPIRE\", key, window)\n  end\n      \n  return r\n"
+ },
+ "cb4fdc2575056df7c6d422764df0de3a08d6753b": {
+  "versions": [
+   "1.0.3",
+   "1.1.0",
+   "1.1.3",
+   "1.2.0",
+   "1.2.1",
+   "2.0.0",
+   "2.0.1",
+   "2.0.2",
+   "2.0.3",
+   "2.0.4",
+   "2.0.5",
+   "2.0.6"
+  ],
+  "text": "\n\tlocal currentKey    = KEYS[1]           -- identifier including prefixes\n\tlocal previousKey   = KEYS[2]           -- key of the previous bucket\n\tlocal tokens        = tonumber(ARGV[1]) -- tokens per window\n\tlocal now           = ARGV[2]           -- current timestamp in milliseconds\n\tlocal window        = ARGV[3]           -- interval in milliseconds\n\tlocal requestId     = ARGV[4]           -- uuid for this request\n\tlocal incrementBy   = tonumber(ARGV[5]) -- custom rate, default is  1\n\n\tlocal currentFields = redis.call(\"HGETALL\", currentKey)\n\tlocal requestsInCurrentWindow = 0\n\tfor i = 2, #currentFields, 2 do\n\trequestsInCurrentWindow = requestsInCurrentWindow + tonumber(currentFields[i])\n\tend\n\n\tlocal previousFields = redis.call(\"HGETALL\", previousKey)\n\tlocal requestsInPreviousWindow = 0\n\tfor i = 2, #previousFields, 2 do\n\trequestsInPreviousWindow = requestsInPreviousWindow + tonumber(previousFields[i])\n\tend\n\n\tlocal percentageInCurrent = ( now % window) / window\n\tif requestsInPreviousWindow * (1 - percentageInCurrent ) + requestsInCurrentWindow >= tokens then\n\t  return {currentFields, previousFields, false}\n\tend\n\n\tredis.call(\"HSET\", currentKey, requestId, incrementBy)\n\n\tif requestsInCurrentWindow == 0 then \n\t  -- The first time this key is set, the value will be equal to incrementBy.\n\t  -- So we only need the expire command once\n\t  redis.call(\"PEXPIRE\", currentKey, window * 2 + 1000) -- Enough time to overlap with a new window + 1 second\n\tend\n\treturn {currentFields, previousFields, true}\n"
+ },
+ "d1f857ebbdaeca90ccd2cd4eada61d7c8e5db1ca": {
+  "versions": [
+   "2.0.7"
+  ],
+  "text": "\n  local key         = KEYS[1]           -- identifier including prefixes\n  local maxTokens   = tonumber(ARGV[1]) -- maximum number of tokens\n  local interval    = tonumber(ARGV[2]) -- size of the window in milliseconds\n  local refillRate  = tonumber(ARGV[3]) -- how many tokens are refilled after each interval\n  local now         = tonumber(ARGV[4]) -- current timestamp in milliseconds\n  local incrementBy = tonumber(ARGV[5]) -- how many tokens to consume, default is 1\n        \n  local bucket = redis.call(\"HMGET\", key, \"refilledAt\", \"tokens\")\n        \n  local refilledAt\n  local tokens\n\n  if bucket[1] == false then\n    refilledAt = now\n    tokens = maxTokens\n  else\n    refilledAt = tonumber(bucket[1])\n    tokens = tonumber(bucket[2])\n  end\n        \n  if now >= refilledAt + interval then\n    local numRefills = math.floor((now - refilledAt) / interval)\n    tokens = math.min(maxTokens, tokens + numRefills * refillRate)\n\n    refilledAt = refilledAt + numRefills * interval\n  end\n\n  -- Only reject if tokens are 0 and we're consuming (not refunding)\n  if tokens == 0 and incrementBy > 0 then\n    return {-1, refilledAt + interval}\n  end\n\n  local remaining = tokens - incrementBy\n  local expireAt = math.ceil(((maxTokens - remaining) / refillRate)) * interval\n        \n  redis.call(\"HSET\", key, \"refilledAt\", refilledAt, \"tokens\", remaining)\n\n  if (expireAt > 0) then\n    redis.call(\"PEXPIRE\", key, expireAt)\n  end\n  return {remaining, refilledAt + interval}\n"
+ },
+ "d60be5bd3d83482ae229309f1f7425424f891204": {
+  "versions": [
+   "2.2.0",
+   "2.2.1"
+  ],
+  "text": "#!lua flags=allow-key-locking\n  local key         = KEYS[1]           -- identifier including prefixes\n  local dynamicLimitKey = KEYS[2]       -- optional: key for dynamic limit in redis\n  local maxTokens   = tonumber(ARGV[1]) -- default maximum number of tokens\n  local interval    = tonumber(ARGV[2]) -- size of the window in milliseconds\n  local refillRate  = tonumber(ARGV[3]) -- how many tokens are refilled after each interval\n  local now         = tonumber(ARGV[4]) -- current timestamp in milliseconds\n  local incrementBy = tonumber(ARGV[5]) -- how many tokens to consume, default is 1\n\n  -- Check for dynamic limit\n  local effectiveLimit = maxTokens\n  if dynamicLimitKey and dynamicLimitKey ~= \"\" then\n    local dynamicLimit = redis.call(\"GET\", dynamicLimitKey)\n    if dynamicLimit then\n      effectiveLimit = tonumber(dynamicLimit)\n    end\n  end\n        \n  local bucket = redis.call(\"HMGET\", key, \"refilledAt\", \"tokens\")\n        \n  local refilledAt\n  local tokens\n\n  if bucket[1] == false then\n    refilledAt = now\n    tokens = effectiveLimit\n  else\n    refilledAt = tonumber(bucket[1])\n    tokens = tonumber(bucket[2])\n  end\n        \n  if now >= refilledAt + interval then\n    local numRefills = math.floor((now - refilledAt) / interval)\n    tokens = math.min(effectiveLimit, tokens + numRefills * refillRate)\n\n    refilledAt = refilledAt + numRefills * interval\n  end\n\n  -- Only reject when consuming (not refunding) and there are not enough tokens\n  -- for this request. Checking tokens == 0 only covered incrementBy == 1: with\n  -- a larger rate (e.g. 2 tokens left, incrementBy 5) the request fell through,\n  -- drove tokens negative and still wrote it back, so a rejected request\n  -- consumed tokens and a single large rate could lock the identifier out.\n  if incrementBy > 0 and tokens < incrementBy then\n    return {-1, refilledAt + interval, effectiveLimit}\n  end\n\n  local remaining = tokens - incrementBy\n  local expireAt = math.ceil(((effectiveLimit - remaining) / refillRate)) * interval\n        \n  redis.call(\"HSET\", key, \"refilledAt\", refilledAt, \"tokens\", remaining)\n\n  if (expireAt > 0) then\n    redis.call(\"PEXPIRE\", key, expireAt)\n  end\n  return {remaining, refilledAt + interval, effectiveLimit}\n"
+ },
+ "deb03663e8af5a968deee895dd081be553d2611b": {
+  "versions": [
+   "2.0.8"
+  ],
+  "text": "\n  local key         = KEYS[1]\n  local dynamicLimitKey = KEYS[2]       -- optional: key for dynamic limit in redis\n  local maxTokens   = tonumber(ARGV[1]) -- default maximum number of tokens\n\n  -- Check for dynamic limit\n  local effectiveLimit = maxTokens\n  if dynamicLimitKey ~= \"\" then\n    local dynamicLimit = redis.call(\"GET\", dynamicLimitKey)\n    if dynamicLimit then\n      effectiveLimit = tonumber(dynamicLimit)\n    end\n  end\n        \n  local bucket = redis.call(\"HMGET\", key, \"refilledAt\", \"tokens\")\n\n  if bucket[1] == false then\n    return {effectiveLimit, -1, effectiveLimit}\n  end\n        \n  return {tonumber(bucket[2]), tonumber(bucket[1]), effectiveLimit}\n"
+ },
+ "e04b753a75909b7f99aae4c04cf8869a8de02a9e": {
+  "versions": [
+   "2.1.0",
+   "2.2.0",
+   "2.2.1"
+  ],
+  "text": "#!lua flags=allow-key-locking\n\tlocal key           = KEYS[1]\n\tlocal id            = ARGV[1]\n\tlocal window        = ARGV[2]\n\tlocal incrementBy   = tonumber(ARGV[3])\n\n\tredis.call(\"HSET\", key, id, incrementBy)\n\tlocal fields = redis.call(\"HGETALL\", key)\n\tif #fields == 2 and tonumber(fields[2])==incrementBy then\n\t-- The first time this key is set, and the value will be equal to incrementBy.\n\t-- So we only need the expire command once\n\t  redis.call(\"PEXPIRE\", key, window)\n\tend\n\n\treturn fields\n"
+ },
+ "e066c8ce3eaca142b0894ad1541e0a58c9924819": {
+  "versions": [
+   "2.1.0",
+   "2.2.0",
+   "2.2.1"
+  ],
+  "text": "#!lua flags=allow-key-locking\n      local key = KEYS[1]\n      local tokens = 0\n\n      local fields = redis.call(\"HGETALL\", key)\n\n      return fields\n    "
+ },
+ "e1391e429b699c780eb0480350cd5b7280fd9213": {
+  "versions": [
+   "1.1.0",
+   "1.1.3",
+   "1.2.0",
+   "1.2.1",
+   "2.0.0",
+   "2.0.1",
+   "2.0.2",
+   "2.0.3",
+   "2.0.4",
+   "2.0.5",
+   "2.0.6"
+  ],
+  "text": "\n  local currentKey  = KEYS[1]           -- identifier including prefixes\n  local previousKey = KEYS[2]           -- key of the previous bucket\n  local tokens      = tonumber(ARGV[1]) -- tokens per window\n  local now         = ARGV[2]           -- current timestamp in milliseconds\n  local window      = ARGV[3]           -- interval in milliseconds\n  local incrementBy = ARGV[4]           -- increment rate per request at a given value, default is 1\n\n  local requestsInCurrentWindow = redis.call(\"GET\", currentKey)\n  if requestsInCurrentWindow == false then\n    requestsInCurrentWindow = 0\n  end\n\n  local requestsInPreviousWindow = redis.call(\"GET\", previousKey)\n  if requestsInPreviousWindow == false then\n    requestsInPreviousWindow = 0\n  end\n  local percentageInCurrent = ( now % window ) / window\n  -- weighted requests to consider from the previous window\n  requestsInPreviousWindow = math.floor(( 1 - percentageInCurrent ) * requestsInPreviousWindow)\n  if requestsInPreviousWindow + requestsInCurrentWindow >= tokens then\n    return -1\n  end\n\n  local newValue = redis.call(\"INCRBY\", currentKey, incrementBy)\n  if newValue == tonumber(incrementBy) then\n    -- The first time this key is set, the value will be equal to incrementBy.\n    -- So we only need the expire command once\n    redis.call(\"PEXPIRE\", currentKey, window * 2 + 1000) -- Enough time to overlap with a new window + 1 second\n  end\n  return tokens - ( newValue + requestsInPreviousWindow )\n"
+ },
+ "e8062088fe7e67994f617766e5d766490de1afb8": {
+  "versions": [
+   "1.2.1",
+   "2.0.0",
+   "2.0.1",
+   "2.0.2",
+   "2.0.3",
+   "2.0.4",
+   "2.0.5",
+   "2.0.6",
+   "2.0.7",
+   "2.0.8",
+   "2.1.0",
+   "2.2.0",
+   "2.2.1"
+  ],
+  "text": "\n  -- Checks if values provideed in ARGV are present in the deny lists.\n  -- This is done using the allDenyListsKey below.\n\n  -- Additionally, checks the status of the ip deny list using the\n  -- ipDenyListStatusKey below. Here are the possible states of the\n  -- ipDenyListStatusKey key:\n  -- * status == -1: set to \"disabled\" with no TTL\n  -- * status == -2: not set, meaning that is was set before but expired\n  -- * status  >  0: set to \"valid\", with a TTL\n  --\n  -- In the case of status == -2, we set the status to \"pending\" with\n  -- 30 second ttl. During this time, the process which got status == -2\n  -- will update the ip deny list.\n\n  local allDenyListsKey     = KEYS[1]\n  local ipDenyListStatusKey = KEYS[2]\n\n  local results = redis.call('SMISMEMBER', allDenyListsKey, unpack(ARGV))\n  local status  = redis.call('TTL', ipDenyListStatusKey)\n  if status == -2 then\n    redis.call('SETEX', ipDenyListStatusKey, 30, \"pending\")\n  end\n\n  return { results, status }\n"
+ },
+ "eb82f0e853d2fc9a236fa9bfbe704fda6ac2fc36": {
+  "versions": [
+   "2.1.0",
+   "2.2.0",
+   "2.2.1"
+  ],
+  "text": "#!lua flags=allow-key-locking\n  local key = KEYS[1]\n  local tokens = 0\n\n  local value = redis.call('GET', key)\n  if value then\n      tokens = value\n  end\n  return tokens\n"
+ },
+ "ee3a3265fad822f83acad23f8a1e2f5c0b156b03": {
+  "versions": [
+   "2.0.8"
+  ],
+  "text": "\n  local currentKey  = KEYS[1]           -- identifier including prefixes\n  local previousKey = KEYS[2]           -- key of the previous bucket\n  local dynamicLimitKey = KEYS[3]       -- optional: key for dynamic limit in redis\n  local tokens      = tonumber(ARGV[1]) -- default tokens per window\n  local now         = ARGV[2]           -- current timestamp in milliseconds\n  local window      = ARGV[3]           -- interval in milliseconds\n\n  -- Check for dynamic limit\n  local effectiveLimit = tokens\n  if dynamicLimitKey ~= \"\" then\n    local dynamicLimit = redis.call(\"GET\", dynamicLimitKey)\n    if dynamicLimit then\n      effectiveLimit = tonumber(dynamicLimit)\n    end\n  end\n\n  local requestsInCurrentWindow = redis.call(\"GET\", currentKey)\n  if requestsInCurrentWindow == false then\n    requestsInCurrentWindow = 0\n  end\n\n  local requestsInPreviousWindow = redis.call(\"GET\", previousKey)\n  if requestsInPreviousWindow == false then\n    requestsInPreviousWindow = 0\n  end\n\n  local percentageInCurrent = ( now % window ) / window\n  -- weighted requests to consider from the previous window\n  requestsInPreviousWindow = math.floor(( 1 - percentageInCurrent ) * requestsInPreviousWindow)\n\n  local usedTokens = requestsInPreviousWindow + requestsInCurrentWindow\n  return {effectiveLimit - usedTokens, effectiveLimit}\n"
+ }
+}

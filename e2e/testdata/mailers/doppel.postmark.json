@@ -1,0 +1,27 @@
+{
+  "name": "mailers",
+  "state": { "type": "sqlite", "databases": ["mailers.db"] },
+  "env": {
+    "DATABASE_PATH": "${DOPPEL_SQLITE_PATH}",
+    "MAIL_PROVIDER": "postmark",
+    "MAIL_API_URL": "${DOPPEL_FAKE_POSTMARK_URL}"
+  },
+  "snapshot": {
+    "setup": [["node", "--experimental-sqlite", "--no-warnings", "mailers/seed.mjs"]],
+    "inputs": ["mailers/common.mjs", "mailers/providers.mjs"]
+  },
+  "app": {
+    "command": ["node", "--experimental-sqlite", "--no-warnings", "mailers/server.mjs"],
+    "env": { "PORT": "${DOPPEL_PORT}" },
+    "ready": { "path": "/health", "timeout": "30s" }
+  },
+  "scenarios": {
+    "default": {
+      "command": ["node", "--no-warnings", "mailers/scenario.mjs"],
+      "env": { "APP_URL": "${DOPPEL_APP_URL}" }
+    }
+  },
+  "fakes": {
+    "postmark": {}
+  }
+}

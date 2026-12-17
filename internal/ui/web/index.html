@@ -1,0 +1,613 @@
+<!doctype html>
+<html lang="en" data-theme="dark">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="doppel-token" content="__DOPPEL_TOKEN__">
+  <title>doppel</title>
+  <link rel="stylesheet" href="/style.css">
+  <script src="/app.js" defer></script>
+</head>
+<body>
+  <div class="workbench">
+    <aside class="rail">
+      <div class="wordmark">
+        <span class="twin-mark" aria-hidden="true"></span>
+        <span class="wordmark-name">doppel</span>
+      </div>
+
+      <div class="project-block">
+        <div class="project-title">
+          <span id="project-name">Loading…</span>
+          <span class="tag" id="project-backend">—</span>
+        </div>
+        <div class="project-sub" id="project-sub">Reading project config</div>
+        <div class="project-dir" id="project-dir" title=""></div>
+      </div>
+
+      <nav class="rail-nav" aria-label="Workbench views">
+        <button class="rail-btn active" data-view="scenarios" type="button">
+          <span class="rail-label">Scenarios</span>
+          <span class="rail-count" id="count-scenarios">0</span>
+        </button>
+        <button class="rail-btn" data-view="check" type="button">
+          <span class="rail-label">Check and diff <span class="rail-state-dot" id="check-state-dot" hidden></span></span>
+          <span class="rail-count" id="count-comparisons">0</span>
+        </button>
+        <button class="rail-btn" data-view="config" type="button">
+          <span class="rail-label">Configuration</span>
+          <span class="rail-dirty-dot" id="cfg-dirty-dot" title="Unsaved changes" hidden></span>
+        </button>
+        <button class="rail-btn" data-view="store" type="button">
+          <span class="rail-label">Runs and forks</span>
+          <span class="rail-count" id="count-forks" title="Runs this session"></span>
+        </button>
+      </nav>
+
+      <div class="rail-footer">
+        <button class="baseline-box" id="rail-baseline" type="button" hidden>
+          <span class="baseline-title" id="rail-baseline-title">Snapshot base</span>
+          <span class="baseline-note" id="rail-baseline-note"></span>
+        </button>
+        <div class="local-status">
+          <span class="local-left">
+            <span class="dot" id="sse-dot"></span>
+            <span id="sse-label">Connecting…</span>
+          </span>
+          <button class="btn btn-xs btn-subtle" id="btn-theme" type="button">Switch to light</button>
+        </div>
+      </div>
+    </aside>
+
+    <main class="stage">
+      <div id="toast-stack" class="toast-stack" aria-live="polite"></div>
+
+      <!-- VIEW 1: SCENARIOS -->
+      <section id="view-scenarios" class="stage-view">
+        <header class="stage-header">
+          <div class="stage-heading">
+            <h1>Scenarios</h1>
+            <p>Author HTTP replay flows with response bindings, or configure command scripts.</p>
+          </div>
+          <div class="actions">
+            <details class="menu" id="new-sc-menu">
+              <summary class="btn">New scenario <span class="menu-caret" aria-hidden="true">▾</span></summary>
+              <div class="menu-list" role="menu">
+                <button class="menu-item" id="btn-new-replay" type="button" role="menuitem"><strong>HTTP replay</strong><span>Steps with response bindings</span></button>
+                <button class="menu-item" id="btn-new-command" type="button" role="menuitem"><strong>Command script</strong><span>Run your own test script</span></button>
+                <button class="menu-item" id="btn-import-run" type="button" role="menuitem"><strong>Import from run</strong><span>Turn recorded traffic into steps</span></button>
+              </div>
+            </details>
+          </div>
+        </header>
+
+        <div class="scenario-bar">
+          <div class="scenario-tabs" id="scenario-tabs"></div>
+        </div>
+
+        <div class="scenarios-split">
+          <div class="pipeline-pane">
+            <div class="editor-toolbar sc-meta-grid" id="sc-editor-toolbar">
+              <label class="meta-field">Name
+                <input id="sc-name" class="input input-sm mono" placeholder="scenario-name" spellcheck="false">
+              </label>
+              <button class="link-btn sc-meta-toggle" id="btn-sc-meta" type="button" title="Timeout and file"></button>
+              <label class="meta-field">Timeout
+                <input id="sc-timeout" class="input input-sm mono" placeholder="5m">
+              </label>
+              <label class="meta-field" id="sc-replay-path-wrap">File
+                <input id="sc-replay-path" class="input input-sm mono" placeholder="scenarios/flow.json" spellcheck="false">
+              </label>
+              <div class="meta-actions">
+                <button class="btn btn-sm" id="btn-sc-save" type="button">Save</button>
+                <div class="split-btn">
+                  <button class="btn btn-sm btn-primary" id="btn-sc-run" type="button" title="Run on a scratch fork (Ctrl+Enter)">▶ Run</button>
+                  <details class="menu menu-right">
+                    <summary class="btn btn-sm btn-primary split-caret" aria-label="Run options">▾</summary>
+                    <div class="menu-list" role="menu">
+                      <label class="menu-field">Snapshot to fork
+                        <select id="sc-test-snapshot" class="select select-sm"></select>
+                      </label>
+                      <label class="check-inline menu-check"><input type="checkbox" id="sc-test-keep"> Keep the scratch fork afterwards</label>
+                    </div>
+                  </details>
+                </div>
+                <details class="menu menu-right" id="sc-more-menu">
+                  <summary class="btn btn-sm btn-subtle menu-dots" title="More actions" aria-label="More scenario actions">⋯</summary>
+                  <div class="menu-list" role="menu">
+                    <button class="menu-item menu-danger" id="btn-sc-delete" type="button" role="menuitem"><strong>Delete scenario</strong><span>Removes it from the config file</span></button>
+                  </div>
+                </details>
+              </div>
+            </div>
+
+            <div id="sc-empty" class="empty-block" hidden>
+              <strong>No scenario selected</strong>
+              <p>Choose a scenario above, create a new replay or command test, or import steps from a recorded run.</p>
+            </div>
+
+            <div id="sc-replay-wrap" hidden>
+              <div id="sc-export-warnings" class="banner banner-ochre" hidden></div>
+              <div id="signal-pipeline" class="signal-pipeline"></div>
+              <button class="add-step-btn" id="btn-add-step" type="button">+ Add step</button>
+            </div>
+
+            <div id="sc-command-wrap" hidden>
+              <div class="cfg-section">
+                <h2>Command</h2>
+                <div class="field-wrap">
+                  <label for="sc-cmd-argv">Arguments (one argv token per line)</label>
+                  <textarea id="sc-cmd-argv" class="textarea" rows="5" placeholder="node&#10;scenario.js"></textarea>
+                </div>
+                <div class="var-chips">
+                  <button class="var-chip" type="button" data-cmd-tpl="node-ts">Node TypeScript template</button>
+                  <button class="var-chip" type="button" data-cmd-tpl="node-js">Node JavaScript template</button>
+                  <button class="var-chip" type="button" data-cmd-tpl="sh">Shell script template</button>
+                </div>
+              </div>
+              <div class="cfg-section mt-18">
+                <h2>Scenario environment variables</h2>
+                <div class="var-chips">
+                  <button class="var-chip" type="button" data-sc-env="APP_URL=${DOPPEL_APP_URL}">APP_URL</button>
+                  <button class="var-chip" type="button" data-sc-env="FILES_DIR=${DOPPEL_FILES_DIR}">FILES_DIR</button>
+                  <button class="var-chip" type="button" data-sc-env="CLOCK=${DOPPEL_CLOCK}">CLOCK</button>
+                </div>
+                <div class="field-wrap">
+                  <label for="sc-cmd-env">KEY=VALUE per line</label>
+                  <textarea id="sc-cmd-env" class="textarea" rows="4" placeholder="APP_URL=${DOPPEL_APP_URL}"></textarea>
+                </div>
+              </div>
+            </div>
+          </div>
+
+          <div class="split-handle" id="sc-split-handle" role="separator" aria-orientation="vertical" aria-label="Resize scratch run panel" tabindex="0"></div>
+          <aside class="inspector-pane">
+            <div class="inspector-head">
+              <div>
+                <h2>Scratch run</h2>
+                <div class="inspector-sub" id="sc-run-sub">Not run yet</div>
+              </div>
+              <span class="tag" id="sc-run-badge">Not run</span>
+              <button class="btn btn-sm" id="btn-sc-unfocus" type="button" title="Show the step editor next to the run">⤡ Show steps</button>
+              <button class="btn btn-sm btn-primary" id="btn-sc-rerun" type="button" title="Run this scenario again">▶ Run again</button>
+            </div>
+            <div class="inspector-subtabs" id="sc-insp-tabs">
+              <button class="insp-tab active" data-tab="responses" type="button">Responses <span class="tab-count" id="cnt-responses"></span></button>
+              <button class="insp-tab" data-tab="fakes" type="button">Fake calls <span class="tab-count" id="cnt-fakes"></span></button>
+              <button class="insp-tab" data-tab="logs" type="button">Logs <span class="tab-count" id="cnt-logs"></span></button>
+            </div>
+            <div class="inspector-body" id="sc-insp-body">
+              <div class="empty-block compact">
+                <strong>Run this scenario to inspect live traffic</strong>
+                <p>Recorded JSON responses appear here so you can bind fields into later steps.</p>
+              </div>
+            </div>
+          </aside>
+        </div>
+      </section>
+
+      <!-- VIEW 2: CHECK AND DIFF -->
+      <section id="view-check" class="stage-view" hidden>
+        <header class="stage-header">
+          <div class="stage-heading">
+            <h1>Check and diff</h1>
+            <p>Run the same scenarios against base and a branch checkout, then expect intended changes.</p>
+          </div>
+          <div class="actions">
+            <div class="seg-bar" id="check-mode-bar">
+              <button class="seg-btn active" data-mode="check" type="button">Check branch</button>
+              <button class="seg-btn" data-mode="diff" type="button">Diff two forks</button>
+            </div>
+            <details class="menu menu-right" id="check-more-menu">
+              <summary class="btn btn-sm btn-subtle menu-dots" title="Saved comparisons and report" aria-label="More check actions">⋯</summary>
+              <div class="menu-list menu-wide" role="menu">
+                <label class="menu-field">Open a saved comparison
+                  <select id="saved-comp-select" class="select select-sm" aria-label="Saved comparisons"></select>
+                </label>
+                <button class="menu-item" id="btn-copy-md" type="button" role="menuitem" disabled><strong>Copy Markdown report</strong><span>Paste the findings into a pull request</span></button>
+              </div>
+            </details>
+          </div>
+        </header>
+
+        <div class="check-strip" id="strip-check">
+          <div class="field-wrap">
+            <label for="chk-code">Branch</label>
+            <div class="path-field">
+              <input id="chk-code" class="input mono" placeholder="path to branch checkout" spellcheck="false">
+              <span class="path-overlay" id="chk-code-overlay" aria-hidden="true"></span>
+            </div>
+          </div>
+          <div class="field-wrap">
+            <label for="chk-scenario">Scenarios</label>
+            <select id="chk-scenario" class="select"></select>
+          </div>
+          <div class="check-strip-end">
+            <details class="options-popover">
+              <summary class="btn btn-sm btn-subtle">Options</summary>
+              <div class="options-panel">
+                <div class="field-wrap">
+                  <label for="chk-control">Noise control (control fork)</label>
+                  <select id="chk-control" class="select select-sm">
+                    <option value="off">Off</option>
+                    <option value="auto" selected>Auto</option>
+                    <option value="always">Always</option>
+                  </select>
+                </div>
+                <label class="check-inline"><input type="checkbox" id="chk-keep"> Keep temporary forks</label>
+                <label class="check-inline"><input type="checkbox" id="chk-stale"> Allow stale snapshot</label>
+                <div class="field-wrap">
+                  <label for="chk-expect">Gate with expect file (CLI exit code)</label>
+                  <input id="chk-expect" class="input input-sm mono" list="expect-file-list" placeholder="optional">
+                </div>
+              </div>
+            </details>
+            <datalist id="expect-file-list"></datalist>
+            <button class="btn btn-primary" id="btn-run-check" type="button">Run check</button>
+          </div>
+        </div>
+
+        <div class="check-strip" id="strip-diff" hidden>
+          <div class="field-wrap">
+            <label for="diff-a">Fork A (base)</label>
+            <select id="diff-a" class="select"></select>
+          </div>
+          <div class="field-wrap">
+            <label for="diff-b">Fork B (branch)</label>
+            <select id="diff-b" class="select"></select>
+          </div>
+          <div class="field-wrap">
+            <label for="diff-control">Control fork</label>
+            <select id="diff-control" class="select"></select>
+          </div>
+          <div class="field-wrap">
+            <label for="diff-expect">Expect file</label>
+            <input id="diff-expect" class="input mono" list="expect-file-list" placeholder="optional">
+          </div>
+          <div class="check-strip-end">
+            <button class="btn btn-primary" id="btn-run-diff" type="button">Run diff</button>
+          </div>
+        </div>
+
+        <div class="diff-split">
+          <div class="diff-main" id="diff-main">
+            <div class="empty-block">
+              <strong>No comparison loaded</strong>
+              <p>Run a check above or select a saved comparison from history.</p>
+            </div>
+          </div>
+
+          <aside class="expect-pane">
+            <div class="inspector-head">
+              <div>
+                <h2>Expectations</h2>
+                <div class="inspector-sub">Intended changes. The check passes when none are unexpected.</div>
+              </div>
+              <span class="tag" id="exp-status-tag" hidden>No rules</span>
+              <button class="icon-btn exp-collapse" id="btn-exp-collapse" type="button" title="Hide expectations" aria-label="Toggle expectations panel">Hide ⟩</button>
+            </div>
+            <div class="expect-body">
+              <div class="expect-summary" id="exp-summary" hidden>Click "Expect this change" on a finding to mark it as intended.</div>
+              <div class="expect-file-row">
+                <input id="exp-filename" class="input input-sm mono flex-1" value="expected.json" aria-label="Expectations filename">
+                <button class="btn btn-sm btn-subtle" id="btn-exp-load" type="button">Load</button>
+                <button class="btn btn-sm btn-primary" id="btn-exp-save" type="button">Save</button>
+              </div>
+              <div class="rules-head">
+                <strong>Rules <span class="tab-count" id="exp-rule-count"></span> <span class="rule-matched" id="exp-rule-matched"></span> <span class="unsaved-note" id="exp-save-state" hidden>Unsaved</span></strong>
+                <button class="btn btn-xs btn-subtle" id="btn-exp-clear" type="button">Clear all</button>
+              </div>
+              <div id="exp-rule-list" class="rule-list"></div>
+              <div id="exp-unmet-list" class="col-gap"></div>
+              <details class="raw-json" id="exp-raw-details">
+                <summary>Edit raw JSON</summary>
+                <textarea id="exp-json" class="textarea expect-textarea" spellcheck="false" aria-label="Expectations JSON"></textarea>
+                <div class="actions"><button class="btn btn-xs" id="btn-exp-eval" type="button">Re-evaluate</button></div>
+              </details>
+            </div>
+          </aside>
+        </div>
+      </section>
+
+      <!-- VIEW 3: CONFIGURATION -->
+      <section id="view-config" class="stage-view" hidden>
+        <header class="stage-header">
+          <div class="stage-heading">
+            <h1>Configuration</h1>
+            <p>Edit <code id="cfg-file-label">doppel.json</code> with live schema validation and snapshot input tracking.</p>
+          </div>
+          <div class="actions">
+            <span class="tag" id="cfg-valid-tag" hidden></span>
+            <span class="tag tag-ochre" id="cfg-unsaved-tag" hidden>Unsaved changes</span>
+            <div class="seg-bar" id="cfg-mode-bar">
+              <button class="seg-btn active" data-mode="form" type="button">Form</button>
+              <button class="seg-btn" data-mode="json" type="button">Raw JSON</button>
+            </div>
+            <button class="btn btn-saved" id="btn-cfg-save" type="button" disabled>✓ Saved</button>
+          </div>
+        </header>
+
+        <div id="cfg-banner" class="banner cfg-banner-slot" hidden></div>
+
+        <div class="config-split">
+          <div class="config-form">
+            <nav class="cfg-jump" id="cfg-jump" aria-label="Configuration sections"></nav>
+            <div id="cfg-form-pane">
+              <section class="cfg-section">
+                <h2>State and determinism</h2>
+                <div class="cfg-grid-3">
+                  <div class="field-wrap">
+                    <label for="cfg-name">Project name</label>
+                    <input id="cfg-name" class="input">
+                  </div>
+                  <div class="field-wrap">
+                    <label for="cfg-state-type">State backend</label>
+                    <select id="cfg-state-type" class="select">
+                      <option value="sqlite">SQLite</option>
+                      <option value="postgres">Postgres</option>
+                    </select>
+                  </div>
+                  <div class="field-wrap" id="cfg-sqlite-wrap">
+                    <label for="cfg-sqlite-dbs">SQLite databases</label>
+                    <input id="cfg-sqlite-dbs" class="input mono" placeholder="app.db">
+                  </div>
+                  <div class="field-wrap" id="cfg-pg-wrap" hidden>
+                    <label for="cfg-pg-db">Postgres database</label>
+                    <input id="cfg-pg-db" class="input mono" placeholder="app">
+                  </div>
+                </div>
+                <div class="cfg-grid-3">
+                  <div class="field-wrap">
+                    <label for="cfg-files-dirs">Files subdirectories</label>
+                    <input id="cfg-files-dirs" class="input mono" placeholder="uploads, receipts">
+                  </div>
+                  <div class="field-wrap">
+                    <label for="cfg-clock">Fixed clock (RFC 3339)</label>
+                    <input id="cfg-clock" class="input mono" placeholder="2026-01-05T09:00:00Z">
+                  </div>
+                  <div class="field-wrap">
+                    <label for="cfg-seed">Random seed</label>
+                    <input id="cfg-seed" class="input mono" placeholder="doppel">
+                  </div>
+                </div>
+              </section>
+
+              <section class="cfg-section">
+                <h2>App startup and readiness</h2>
+                <div class="field-wrap">
+                  <label for="cfg-app-cmd">App command</label>
+                  <textarea id="cfg-app-cmd" class="textarea textarea-wrap" rows="1" spellcheck="false"></textarea>
+                  <span class="field-hint">Arguments separated by spaces. Write a JSON array if an argument contains a space.</span>
+                </div>
+                <div class="cfg-grid-3">
+                  <div class="field-wrap">
+                    <label for="cfg-ready-mode">Ready check</label>
+                    <select id="cfg-ready-mode" class="select">
+                      <option value="path">HTTP path</option>
+                      <option value="tcp">TCP listen</option>
+                      <option value="log">Startup log marker</option>
+                    </select>
+                  </div>
+                  <div class="field-wrap" id="cfg-ready-val-wrap">
+                    <label for="cfg-ready-val">Ready endpoint or log marker</label>
+                    <input id="cfg-ready-val" class="input mono" placeholder="/health">
+                  </div>
+                  <div class="field-wrap">
+                    <label for="cfg-ready-timeout">Timeout</label>
+                    <input id="cfg-ready-timeout" class="input mono" placeholder="30s">
+                  </div>
+                </div>
+                <div class="field-wrap">
+                  <label>App-only environment</label>
+                  <div class="kv-editor" id="kv-app-env"></div>
+                  <textarea id="cfg-app-env" class="textarea" hidden></textarea>
+                </div>
+              </section>
+
+              <section class="cfg-section">
+                <h2>Snapshot and run setup</h2>
+                <p class="section-help">Commands run in order. Separate arguments with spaces; put each extra command on a new line.</p>
+                <h3 class="cfg-sub">When building a snapshot</h3>
+                <div class="cfg-stack">
+                  <div class="field-wrap">
+                    <label for="cfg-snap-setup">Snapshot setup</label>
+                    <span class="field-hint">Runs once to build the warm snapshot every fork starts from. Reruns when a tracked input changes.</span>
+                    <textarea id="cfg-snap-setup" class="textarea textarea-wrap cmd-block" rows="2" placeholder="e.g. node seed.js" spellcheck="false"></textarea>
+                  </div>
+                  <div class="field-wrap">
+                    <label for="cfg-snap-seed">Snapshot seed</label>
+                    <span class="field-hint">Optional. Loads fixture data after setup, before the snapshot is frozen.</span>
+                    <textarea id="cfg-snap-seed" class="textarea textarea-wrap cmd-block" rows="2" placeholder="e.g. node seed-data.js" spellcheck="false"></textarea>
+                  </div>
+                </div>
+                <h3 class="cfg-sub">Before each run</h3>
+                <div class="field-wrap">
+                  <label for="cfg-run-setup">Run setup (branch migrations)</label>
+                  <span class="field-hint">Optional. Runs on every fork before scenarios, so a branch can migrate the base snapshot.</span>
+                  <textarea id="cfg-run-setup" class="textarea textarea-wrap cmd-block" rows="2" placeholder="e.g. npx prisma migrate deploy" spellcheck="false"></textarea>
+                </div>
+                <div id="cfg-setup-inputs-host" class="cfg-inline-side"></div>
+              </section>
+
+              <section class="cfg-section">
+                <h2>Built-in fakes and HTTP replay</h2>
+                <div class="fake-matrix">
+                  <div class="fake-option" id="fake-opt-stripe">
+                    <label class="fake-left" for="cfg-fake-stripe"><input type="checkbox" id="cfg-fake-stripe"> Stripe</label>
+                    <label class="fake-field">Webhook
+                      <input id="cfg-fake-stripe-hook" class="input input-xs mono w-130" placeholder="/webhooks/stripe" aria-label="Stripe webhook path">
+                    </label>
+                  </div>
+                  <div class="fake-option" id="fake-opt-mail">
+                    <label class="fake-left" for="cfg-fake-mail"><input type="checkbox" id="cfg-fake-mail"> Mail</label>
+                    <span class="fake-sub">Provider: Resend</span>
+                  </div>
+                  <div class="fake-option" id="fake-opt-sms">
+                    <label class="fake-left" for="cfg-fake-sms"><input type="checkbox" id="cfg-fake-sms"> SMS</label>
+                    <span class="fake-sub">Provider: Twilio</span>
+                  </div>
+                  <div class="fake-option" id="fake-opt-s3">
+                    <label class="fake-left" for="cfg-fake-s3"><input type="checkbox" id="cfg-fake-s3"> Object storage (S3)</label>
+                    <label class="fake-field">Buckets
+                      <input id="cfg-fake-s3-buckets" class="input input-xs mono w-105" placeholder="invoices" aria-label="S3 buckets">
+                    </label>
+                  </div>
+                </div>
+                <div class="cfg-grid-2">
+                  <div class="field-wrap">
+                    <label for="cfg-fake-http">Generic HTTP fakes (name=https://origin per line)</label>
+                    <textarea id="cfg-fake-http" class="textarea" rows="2" placeholder="quotes=https://quotes.example.test"></textarea>
+                  </div>
+                  <div class="field-wrap">
+                    <label for="cfg-runtime-image">Isolated runtime image (optional)</label>
+                    <input id="cfg-runtime-image" class="input mono" placeholder="doppel-runtime:local">
+                  </div>
+                </div>
+              </section>
+
+              <section class="cfg-section">
+                <h2>Environment variables</h2>
+                <p class="section-help">Passed to the app, setup commands and scenarios. Values can use <code>${DOPPEL_*}</code> placeholders, which doppel fills per fork.</p>
+                <div class="kv-editor" id="kv-global-env"></div>
+                <textarea id="cfg-global-env" class="textarea" hidden></textarea>
+              </section>
+            </div>
+
+            <div id="cfg-json-pane" hidden>
+              <textarea id="cfg-raw-json" class="textarea" rows="28" spellcheck="false" aria-label="Raw doppel.json"></textarea>
+            </div>
+          </div>
+
+          <aside class="config-side">
+            <div>
+              <h2>Tracked snapshot inputs</h2>
+              <p class="side-help">Changes to any file below mark snapshots stale and trigger a rebuild on the next check.</p>
+            </div>
+            <div class="field-wrap">
+              <label for="cfg-snap-inputs">Extra patterns (snapshot.inputs)</label>
+              <textarea id="cfg-snap-inputs" class="textarea" rows="3" placeholder="src/db.ts&#10;src/files.ts"></textarea>
+            </div>
+            <div id="cfg-inputs-list" class="col-gap"></div>
+          </aside>
+        </div>
+      </section>
+
+      <!-- VIEW 4: SNAPSHOTS AND FORKS -->
+      <section id="view-store" class="stage-view" hidden>
+        <header class="stage-header">
+          <div class="stage-heading">
+            <h1>Runs and forks</h1>
+            <p>Recent runs, warm baselines and copy-on-write forks in <code id="store-dir-label">.doppel</code> <button class="btn btn-xs btn-subtle" id="btn-copy-store" type="button">Copy path</button></p>
+          </div>
+        </header>
+
+        <div class="store-body">
+          <section class="table-section">
+            <div class="table-head-row">
+              <h2>Recent runs and jobs</h2>
+              <div class="seg-bar seg-sm" id="runs-filter" role="tablist" aria-label="Filter runs">
+                <button class="seg-btn active" data-runs-filter="all" type="button">All <span class="tab-count" id="runs-n-all"></span></button>
+                <button class="seg-btn" data-runs-filter="failed" type="button">Needs attention <span class="tab-count" id="runs-n-failed"></span></button>
+              </div>
+              <span class="muted runs-count-label" id="runs-count-label"></span>
+            </div>
+            <table class="clean-table">
+              <thead>
+                <tr>
+                  <th>Activity</th>
+                  <th>Details</th>
+                  <th>When</th>
+                  <th>Status</th>
+                  <th>Duration</th>
+                  <th>Actions</th>
+                </tr>
+              </thead>
+              <tbody id="activity-tbody"></tbody>
+            </table>
+          </section>
+
+          <section class="table-section">
+            <div class="table-head-row">
+              <h2>Snapshots <span class="muted head-note" id="snap-count-label">0 snapshots in store</span></h2>
+              <div class="actions nowrap snap-actions">
+                <label class="inline-control">Snapshot name
+                  <input id="snap-name-input" class="input input-sm mono w-90" value="base" aria-label="Snapshot name">
+                </label>
+                <div class="split-btn">
+                  <button class="btn btn-sm btn-primary" id="btn-snap-rebuild" type="button">Rebuild snapshot</button>
+                  <details class="menu menu-right">
+                    <summary class="btn btn-sm btn-primary split-caret" aria-label="More rebuild options">▾</summary>
+                    <div class="menu-list" role="menu">
+                      <button class="menu-item" id="btn-snap-record" type="button" role="menuitem"><strong>Rebuild and record HTTP</strong><span>Also save outbound HTTP as cassettes</span></button>
+                    </div>
+                  </details>
+                </div>
+              </div>
+            </div>
+            <table class="clean-table">
+              <thead>
+                <tr>
+                  <th>Name</th>
+                  <th>Backend</th>
+                  <th>Seeded data</th>
+                  <th>Baseline status</th>
+                  <th>Built</th>
+                  <th>Actions</th>
+                </tr>
+              </thead>
+              <tbody id="snapshots-tbody"></tbody>
+            </table>
+          </section>
+
+          <section class="table-section">
+            <div class="table-head-row">
+              <h2>Forks</h2>
+              <div class="actions">
+                <input id="new-fork-name" class="input input-sm mono w-155" placeholder="new-fork-name" aria-label="New fork name">
+                <select id="new-fork-snap" class="select select-sm" aria-label="Parent snapshot"></select>
+                <button class="btn btn-sm btn-cobalt-soft" id="btn-create-fork" type="button">Create fork</button>
+                <button class="btn btn-sm" id="btn-prune-preview" type="button">Prune old forks (7d)</button>
+              </div>
+            </div>
+            <table class="clean-table">
+              <thead>
+                <tr>
+                  <th>Fork</th>
+                  <th>Parent snapshot</th>
+                  <th>Clone method</th>
+                  <th>State</th>
+                  <th>Completed runs</th>
+                  <th>Actions</th>
+                </tr>
+              </thead>
+              <tbody id="forks-tbody"></tbody>
+            </table>
+          </section>
+
+        </div>
+      </section>
+
+      <!-- BOTTOM JOB BAR -->
+      <footer class="job-bar" id="job-bar" hidden>
+        <div class="job-bar-left">
+          <span class="job-dot" id="job-bar-dot"></span>
+          <span id="job-bar-text">Idle</span>
+        </div>
+        <div class="actions">
+          <button class="btn btn-xs btn-danger" id="btn-job-cancel" type="button" hidden>Stop job</button>
+          <button class="btn btn-xs btn-cobalt-soft" id="btn-job-findings" type="button" hidden>View findings</button>
+          <button class="btn btn-xs" id="btn-job-inspect" type="button">View log</button>
+        </div>
+      </footer>
+    </main>
+  </div>
+
+  <dialog id="modal" class="modal">
+    <div class="modal-head">
+      <h2 id="modal-title">Details</h2>
+      <button class="btn btn-sm" id="modal-close" type="button">Close</button>
+    </div>
+    <div id="modal-body" class="modal-body"></div>
+  </dialog>
+</body>
+</html>

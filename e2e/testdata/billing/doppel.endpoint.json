@@ -1,0 +1,60 @@
+{
+  "name": "billing-endpoint",
+  "state": {
+    "type": "sqlite",
+    "databases": [
+      "billing.db"
+    ]
+  },
+  "env": {
+    "DATABASE_PATH": "${DOPPEL_SQLITE_PATH}",
+    "STRIPE_API_BASE": "${DOPPEL_FAKE_STRIPE_URL}",
+    "STRIPE_SECRET_KEY": "sk_test_doppel",
+    "STRIPE_WEBHOOK_SECRET": "${DOPPEL_FAKE_STRIPE_WEBHOOK_SECRET}",
+    "REGISTER_WEBHOOK": "1"
+  },
+  "snapshot": {
+    "setup": [
+      [
+        "node",
+        "--experimental-sqlite",
+        "--no-warnings",
+        "billing/seed.mjs"
+      ]
+    ],
+    "inputs": [
+      "billing/common.mjs"
+    ]
+  },
+  "app": {
+    "command": [
+      "node",
+      "--experimental-sqlite",
+      "--no-warnings",
+      "billing/legacy.mjs"
+    ],
+    "env": {
+      "PORT": "${DOPPEL_PORT}",
+      "BASE_URL": "${DOPPEL_APP_URL}"
+    },
+    "ready": {
+      "path": "/health",
+      "timeout": "30s"
+    }
+  },
+  "scenarios": {
+    "default": {
+      "command": [
+        "node",
+        "--no-warnings",
+        "billing/legacy-scenario.mjs"
+      ],
+      "env": {
+        "APP_URL": "${DOPPEL_APP_URL}"
+      }
+    }
+  },
+  "fakes": {
+    "stripe": {}
+  }
+}
