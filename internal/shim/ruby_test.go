@@ -1069,6 +1069,24 @@ puts JSON.generate({
 	}
 }
 
+func TestRubyShimAliasedKernelRequire(t *testing.T) {
+	const script = `
+class << Kernel
+  alias_method :loader_require, :require
+  def require(path)
+    loader_require(path)
+  end
+end
+Kernel.require("date")
+raise "loaded twice" if Kernel.require("date")
+puts Date.today.iso8601
+`
+	got := runRuby(t, findRuby(t), "", script, "DOPPEL_CLOCK=2026-01-05T09:00:00Z", "TZ=UTC")
+	if got != "2026-01-05" {
+		t.Fatalf("Date.today = %q after aliased require", got)
+	}
+}
+
 func TestRubyShimPrivateKernelHooksAndSystemRuby(t *testing.T) {
 	rubyBins := []string{findRuby(t)}
 	if runtime.GOOS == "darwin" {

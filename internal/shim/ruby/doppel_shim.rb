@@ -1363,14 +1363,6 @@ module DoppelShim
       end
     end
 
-    module RequirePublicPatch
-      def require(name)
-        res = super
-        DoppelShim.patch_loaded_stdlibs if res
-        res
-      end
-    end
-
     module RequirePrivatePatch
       private
 
@@ -1417,6 +1409,17 @@ module DoppelShim
     # Ruby 3.4's bundled_gems aliases Kernel#require when Bundler starts.
     # Leave that alias pointing at Ruby's loader, not our super wrapper.
     ::Object.prepend(RequirePrivatePatch)
-    ::Kernel.singleton_class.prepend(RequirePublicPatch)
+    # Loaders such as Zeitwerk alias Kernel.require and then redefine it.
+    # A prepended wrapper calling super would re-enter that alias forever.
+    class << ::Kernel
+      alias_method :doppel_original_require, :require
+      private :doppel_original_require
+
+      def require(name)
+        res = doppel_original_require(name)
+        DoppelShim.patch_loaded_stdlibs if res
+        res
+      end
+    end
   end
 end
