@@ -2,6 +2,8 @@
 
 ## Onboarding a repository
 
+Check [compatibility and known limits](compatibility.md) for the app's listener, database and external services before running it.
+
 If a repository does not have `doppel.json` yet, run `doppel init` once on the base checkout to inspect
 the stack and draft `doppel.json` alongside starter seed and scenario stubs:
 
@@ -41,7 +43,7 @@ don't contend on CPU, ports or Postgres shared memory:
 
 | Exit | Meaning and action |
 |---|---|
-| `0` | Behavior is unchanged or satisfies `--expect`. Check `coverage` (`endpoints`, `tables_observed`, `tables`, `untouched_tables`, `fakes`, `unused_fakes`) to verify your change sits on exercised paths. |
+| `0` | Behavior matched or satisfied `--expect`. Matching failures can also exit 0. Check `base.ok`, `branch.ok` and the expected statuses in `coverage.endpoints` for each scenario. |
 | `1` | Start with `summary.top` (ranked changes across exit codes, blocked calls, fakes, responses, database tables, and files), then inspect the corresponding full entries in `scenarios[].diff` and compare `base.exit_code` with `branch.exit_code`. With `--expect`, inspect `expectations.unexpected` and `expectations.unmet` instead of `summary.top`. |
 | `2` | Read `error.code`, `check.summary.top` (when `check` is present), and each `check.scenarios[].error`. Fix the failure before claiming verification. |
 
