@@ -1,6 +1,6 @@
 # CI runners
 
-All jobs use standard GitHub-hosted runners with read-only repository permissions.
+Jobs use standard GitHub-hosted runners. Builds and tests have read-only repository permissions.
 Workflows use the pull request event for proposed changes. Do not run contributor code
 with deployment credentials or on personal machines.
 
@@ -8,7 +8,7 @@ with deployment credentials or on personal machines.
 - [macOS](../.github/workflows/macos.yml) tests platform-specific packages and the native preload shim on relevant changes.
 - [Windows](../.github/workflows/windows.yml) tests process cleanup, locking, the Win32 shim and Postgres signalling on relevant changes.
 - [Weekly](../.github/workflows/weekly.yml) runs on Mondays at 04:00 UTC or by manual dispatch. It tests both state backends, cross-compilation, Python scripts, public apps, Docker, Node 22.6, XFS reflinks and the full macOS suite.
-- [Packaging](../.github/workflows/release.yml) runs manually. It builds Linux and macOS archives for amd64 and arm64, checks the native Linux archive and checksums, and smoke-tests a local Linux image. It has no publishing steps.
+- [Packaging](../.github/workflows/release.yml) builds Linux and macOS archives for amd64 and arm64 and a Windows amd64 ZIP. It checks the contents, checksums, native CLI, [pinned Go installs](install.md) and a local Linux image. Manual runs only produce development artifacts. The separate [beta publishing job](release.md) requires a protected tag.
 
 ## Local-only checks
 
