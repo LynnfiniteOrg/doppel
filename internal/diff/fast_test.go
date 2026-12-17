@@ -2,12 +2,26 @@ package diff
 
 import (
 	"encoding/json"
+	"math"
 	"reflect"
 	"regexp"
 	"testing"
 
 	"github.com/LynnfiniteOrg/doppel/internal/state"
 )
+
+func TestIdenticalValuePreservesCanonicalJSON(t *testing.T) {
+	values := []any{nil, true, 0, "0", json.Number("0"), json.Number("-0"), json.Number("0.0"),
+		float64(0), math.Copysign(0, -1), []any(nil), []any{}, map[string]any(nil), map[string]any{},
+		map[string]any{"k": nil}, map[string]any{"other": nil}, []any{"a", 1}, []any{1, "a"}}
+	for _, a := range values {
+		for _, b := range values {
+			if identicalValue(a, b) && canonical(a) != canonical(b) {
+				t.Fatalf("treated %s and %s as identical", canonical(a), canonical(b))
+			}
+		}
+	}
+}
 
 func TestFastRowComparisonPreservesCanonicalJSON(t *testing.T) {
 	values := []any{nil, true, false, "", "plain", "<>&\"\\\n", "é ", string([]byte{0xff}), string([]byte{0xfe}),
