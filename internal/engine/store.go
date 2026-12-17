@@ -155,16 +155,22 @@ func readJSON(path string, v any) error {
 	return json.Unmarshal(b, v)
 }
 
+var errInvalidSnapshotMetadata = errors.New("invalid snapshot.json")
+
 func (p *Project) LoadSnapshot(name string) (*SnapshotMeta, error) {
 	if err := checkName("snapshot", name); err != nil {
 		return nil, err
 	}
-	var m SnapshotMeta
-	if err := readJSON(filepath.Join(p.snapshotDir(name), "snapshot.json"), &m); err != nil {
+	data, err := os.ReadFile(filepath.Join(p.snapshotDir(name), "snapshot.json"))
+	if err != nil {
 		if errors.Is(err, os.ErrNotExist) {
 			return nil, errorf(ErrSnapshotNotFound, "no snapshot named %q", name)
 		}
 		return nil, err
+	}
+	var m SnapshotMeta
+	if err := json.Unmarshal(data, &m); err != nil {
+		return nil, fmt.Errorf("%w: %w", errInvalidSnapshotMetadata, err)
 	}
 	m.Path = p.snapshotDir(name)
 	return &m, nil

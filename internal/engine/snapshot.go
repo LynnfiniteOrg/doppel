@@ -41,6 +41,9 @@ func (p *Project) Snapshot(ctx context.Context, name string, o SnapshotOptions) 
 	final := p.snapshotDir(name)
 	if !o.Replace {
 		m, err := p.loadSnapshot(ctx, name)
+		if errors.Is(err, errInvalidSnapshotMetadata) {
+			return nil, errorf(ErrSnapshotExists, "snapshot %q exists (%v); pass --replace to rebuild it", name, err)
+		}
 		if err != nil && !hasCode(err, ErrSnapshotNotFound) {
 			return nil, err
 		}
