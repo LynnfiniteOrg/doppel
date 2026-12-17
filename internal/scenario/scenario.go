@@ -54,16 +54,15 @@ type ExportResult struct {
 	Warnings []string `json:"warnings"`
 }
 
-type candidate struct {
+type candidates struct {
 	ref   Reference
-	value any
+	count int
 }
 
 func idField(name string) bool {
 	name = strings.ToLower(name)
 	return name == "id" || strings.HasSuffix(name, "_id") || name == "token" || strings.HasSuffix(name, "_token")
 }
-func canonical(v any) string { b, _ := json.Marshal(v); return string(b) }
 func scalar(v any) (string, bool) {
 	switch x := v.(type) {
 	case string:
@@ -121,7 +120,8 @@ func cleanHeaders(in http.Header) http.Header {
 func Export(calls []record.Call) (*File, ExportResult, error) {
 	f := &File{Version: 1, Steps: []Step{}}
 	result := ExportResult{Warnings: []string{}}
-	sources := map[string][]candidate{}
+	byText := map[string]candidates{}
+	byJSONValue := map[any]candidates{}
 	managedCookies := map[string]bool{}
 	for _, c := range calls {
 		if c.Service != "app" || c.Kind != record.Response {
@@ -157,26 +157,16 @@ func Export(calls []record.Call) (*File, ExportResult, error) {
 			if !ok {
 				return
 			}
-			candidates := sources[text]
-			if len(candidates) == 0 {
-				return
-			}
-
+			matches := byText[text]
 			if b.Target == "json" {
-				valid := []candidate{}
-				for _, x := range candidates {
-					if canonical(x.value) == canonical(value) {
-						valid = append(valid, x)
-					}
-				}
-				candidates = valid
+				matches = byJSONValue[value]
 			}
-			if len(candidates) == 1 {
-				usedSources[text] = candidates[0].ref
-				b.Ref = candidates[0].ref
+			if matches.count == 1 {
+				usedSources[text] = matches.ref
+				b.Ref = matches.ref
 				s.Bindings = append(s.Bindings, b)
 				result.Bindings++
-			} else if len(candidates) > 1 {
+			} else if matches.count > 1 {
 				result.Warnings = append(result.Warnings, fmt.Sprintf("step %d %s %s: ambiguous ID %q left literal; add an explicit binding", len(f.Steps), b.Target, b.Pointer+b.Name, text))
 			}
 		}
@@ -227,14 +217,16 @@ func Export(calls []record.Call) (*File, ExportResult, error) {
 				if !ok {
 					return
 				}
-				old := sources[text]
+				old := byText[text]
 
 				_, numberErr := strconv.ParseFloat(text, 64)
 				numericString := numberErr == nil || strings.Trim(text, "0123456789") == ""
-				if used, ok := usedSources[text]; ok && !numericString && len(old) == 1 && used == old[0].ref && p == used.Pointer {
+				if used, ok := usedSources[text]; ok && !numericString && old.count == 1 && used == old.ref && p == used.Pointer {
 					return
 				}
-				sources[text] = append(old, candidate{Reference{len(f.Steps) - 1, p}, v})
+				ref := Reference{len(f.Steps) - 1, p}
+				byText[text] = candidates{ref, old.count + 1}
+				byJSONValue[v] = candidates{ref, byJSONValue[v].count + 1}
 			})
 		}
 		response := http.Response{Header: t.ResponseHeaders}

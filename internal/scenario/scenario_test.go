@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"slices"
 	"strings"
 	"testing"
 
@@ -88,6 +89,61 @@ func TestNumericReferencesAndAmbiguity(t *testing.T) {
 		t.Fatalf("numeric inference should preserve literals and flag ambiguity: %+v %+v", f, result)
 	}
 }
+
+func TestExportMixedIDTypes(t *testing.T) {
+	source := call("GET", "/items", "", `[{"id":7},{"id":"7"},{"id":"7"},{"id":7.0},{"id":8},{"id":8},{"id":"8"},{"id":9},{"id":"9"},{"id":"10"}]`)
+	use := call("POST", "/items/9", `{"a_id":7,"b_id":"7","c_id":7.0,"d_id":8,"e_id":"8","f_id":7.00,"g_id":10}`, `{}`)
+	f, result, err := Export([]record.Call{*source, *use})
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := []Binding{
+		{Target: "json", Pointer: "/a_id", Ref: Reference{0, "/0/id"}},
+		{Target: "json", Pointer: "/c_id", Ref: Reference{0, "/3/id"}},
+		{Target: "json", Pointer: "/e_id", Ref: Reference{0, "/6/id"}},
+	}
+	if !slices.Equal(f.Steps[1].Bindings, want) || result.Bindings != len(want) {
+		t.Fatalf("bindings = %+v, want %+v", f.Steps[1].Bindings, want)
+	}
+	if len(result.Warnings) != 3 || !strings.Contains(result.Warnings[0], "path") ||
+		!strings.Contains(result.Warnings[1], "json /b_id") || !strings.Contains(result.Warnings[2], "json /d_id") {
+		t.Fatalf("unexpected ambiguity warnings: %v", result.Warnings)
+	}
+}
+
+func TestExportRepeatedResponseIDs(t *testing.T) {
+	const ids = `{"id":"customer-A","user_id":42}`
+	first := call("GET", "/customer", "", ids)
+	update := call("POST", "/customer", ids, ids)
+	f, result, err := Export([]record.Call{*first, *update, *update, *update})
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := []Binding{{Target: "json", Pointer: "/id", Ref: Reference{0, "/id"}}}
+	if result.Bindings != 4 || len(result.Warnings) != 2 || !slices.Equal(f.Steps[3].Bindings, want) {
+		t.Fatalf("repeated IDs: %+v, final bindings = %+v", result, f.Steps[3].Bindings)
+	}
+}
+
+func BenchmarkExportRepeatedIDs(b *testing.B) {
+	for _, n := range []int{32, 256, 1024} {
+		b.Run(fmt.Sprint(n), func(b *testing.B) {
+			calls := make([]record.Call, n)
+			for i := range calls {
+				response := fmt.Sprintf(`{"id":%d,"user_id":42}`, 1000+i)
+				calls[i] = *call("POST", "/events", `{"user_id":42,"event":"open"}`, response)
+			}
+			b.ReportAllocs()
+			for b.Loop() {
+				_, result, err := Export(calls)
+				if err != nil || result.Bindings != 1 || len(result.Warnings) != n-2 {
+					b.Fatalf("export: %+v, %v", result, err)
+				}
+			}
+		})
+	}
+}
+
 func TestReplayRejectsExternalPathsAndBadReferences(t *testing.T) {
 	for _, path := range []string{"https://example.test", "//example.test/x", "/ok?x=1", "/ok#x"} {
 		f := File{Version: 1, Steps: []Step{{Method: "GET", Path: path, Status: 200}}}
