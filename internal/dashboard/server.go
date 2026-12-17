@@ -89,9 +89,9 @@ func handlerWithCache(opts Options, address string, fpCache *fingerprintCache) h
 		id := r.URL.Query().Get("id")
 		switch r.URL.Path {
 		case "/api/state":
-			localhttp.JSON(w, http.StatusOK, collectWith(opts.Roots, opts.Store, "", fpCache, false).State)
+			localhttp.JSON(w, http.StatusOK, collectWith(opts.Roots, opts.Store, detailQuery{}, fpCache, false).State)
 		case "/api/run":
-			v, ok := collectWith(opts.Roots, opts.Store, id, nil, true).runs[id]
+			v, ok := collectWith(opts.Roots, opts.Store, detailQuery{run: id}, nil, true).runs[id]
 			if !ok {
 				localhttp.Error(w, http.StatusNotFound, "unknown run id")
 				return
@@ -101,7 +101,7 @@ func handlerWithCache(opts Options, address string, fpCache *fingerprintCache) h
 			}
 			localhttp.JSON(w, http.StatusOK, v)
 		case "/api/comparison":
-			v, ok := collectWith(opts.Roots, opts.Store, "", nil, true).comparisons[id]
+			v, ok := collectWith(opts.Roots, opts.Store, detailQuery{comparison: id}, nil, true).comparisons[id]
 			if !ok {
 				localhttp.Error(w, http.StatusNotFound, "unknown comparison id")
 				return

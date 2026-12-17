@@ -88,6 +88,10 @@ type runDetail struct {
 	Logs map[string]string `json:"logs"`
 }
 
+type detailQuery struct {
+	run, comparison string
+}
+
 type scan struct {
 	State
 	runs         map[string]runDetail
@@ -95,7 +99,8 @@ type scan struct {
 	seen         map[string]bool
 	budget       int
 	bytes        int64
-	detailID     string
+	detail       detailQuery
+	found        bool
 	pendingPools []pendingPoolCheck
 	legacyDisks  []legacyDiskWalk
 }
@@ -440,23 +445,52 @@ func (s *scan) addRun(st Store, r engine.RunResult, status string, logs map[stri
 }
 
 func (s *scan) addForkRun(root *os.Root, st Store, dir string, r engine.RunResult, status string) {
-	if id := s.addRun(st, r, status, nil); id != "" && id == s.detailID {
+	if id := s.addRun(st, r, status, nil); id != "" && id == s.detail.run {
 		detail := s.runs[id]
 		detail.Logs = s.logs(root, dir)
 		s.runs[id] = detail
 	}
 }
 
-func (s *scan) eachHistory(root *os.Root, path, kind string, visit func(p, name string)) {
-	for _, e := range s.entries(root, filepath.Join(path, "history", kind)) {
+func eachHistory(entries []os.DirEntry, path, kind string, visit func(p, name string)) {
+	for _, e := range entries {
 		if !e.IsDir() && strings.HasSuffix(e.Name(), ".json") {
 			visit(filepath.Join(path, "history", kind, e.Name()), e.Name())
 		}
 	}
 }
 
+func withinHistoryBudget(remaining int64, batches ...[]os.DirEntry) bool {
+	for _, entries := range batches {
+		for _, e := range entries {
+			if e.IsDir() || !strings.HasSuffix(e.Name(), ".json") {
+				continue
+			}
+			info, err := e.Info()
+			if err != nil || info.Size() < 0 || info.Size() > remaining {
+				return false
+			}
+			remaining -= info.Size()
+		}
+	}
+	return true
+}
+
 func (s *scan) history(root *os.Root, st Store, path string) {
-	s.eachHistory(root, path, "runs", func(p, _ string) {
+	runs := s.entries(root, filepath.Join(path, "history", "runs"))
+	comparisons := s.entries(root, filepath.Join(path, "history", "comparisons"))
+	if s.detail.comparison != "" {
+		for i, e := range comparisons {
+			if !e.IsDir() && strings.HasSuffix(e.Name(), ".json") && storeview.OpaqueID(16, st.ID, e.Name()) == s.detail.comparison {
+				if withinHistoryBudget(s.bytes, runs, comparisons[:i+1]) {
+					runs, comparisons = nil, comparisons[i:i+1]
+					s.found = true
+				}
+				break
+			}
+		}
+	}
+	eachHistory(runs, path, "runs", func(p, _ string) {
 		var record struct {
 			engine.RunHistory
 			Outcome *bool `json:"ok"`
@@ -470,7 +504,7 @@ func (s *scan) history(root *os.Root, st Store, path string) {
 			s.addRun(st, record.RunResult, storeview.RunStatus(record.Error, record.OK), unavailableLogs(logPruned))
 		}
 	})
-	s.eachHistory(root, path, "comparisons", func(p, name string) {
+	eachHistory(comparisons, path, "comparisons", func(p, name string) {
 		var record struct {
 			engine.ComparisonHistory
 			Verdict *bool `json:"equal"`
@@ -580,6 +614,9 @@ func (s *scan) store(root *os.Root, path string) {
 		}
 	}
 	s.history(root, st, path)
+	if s.found {
+		return
+	}
 	for _, e := range s.entries(root, filepath.Join(path, "forks")) {
 		if e.IsDir() && !strings.HasPrefix(e.Name(), ".") {
 			s.fork(root, &st, path, e.Name(), storeIdx)
@@ -695,6 +732,9 @@ func (s *scan) discover(root *os.Root, path string, depth int) {
 		return
 	}
 	for _, e := range entries {
+		if s.found {
+			return
+		}
 		if e.IsDir() && !skipped[e.Name()] {
 			s.discover(root, filepath.Join(path, e.Name()), depth+1)
 		}
@@ -706,10 +746,10 @@ func collect(roots []string, direct string, detailID ...string) *scan {
 	if len(detailID) > 0 {
 		did = detailID[0]
 	}
-	return collectWith(roots, direct, did, nil, false)
+	return collectWith(roots, direct, detailQuery{run: did}, nil, false)
 }
 
-func collectWith(roots []string, direct, detailID string, fpCache *fingerprintCache, skipHeavy bool) *scan {
+func collectWith(roots []string, direct string, detail detailQuery, fpCache *fingerprintCache, skipHeavy bool) *scan {
 	s := &scan{
 		State:       State{GeneratedAt: time.Now().UTC(), Stores: []Store{}, Forks: []Fork{}, Runs: []Run{}, Comparisons: []Comparison{}, Warnings: []string{}},
 		runs:        map[string]runDetail{},
@@ -717,13 +757,16 @@ func collectWith(roots []string, direct, detailID string, fpCache *fingerprintCa
 		seen:        map[string]bool{},
 		budget:      scanMaxEntries,
 		bytes:       scanMaxBytes,
-		detailID:    detailID,
+		detail:      detail,
 	}
 	paths := roots
 	if direct != "" {
 		paths = []string{direct}
 	}
 	for _, path := range paths {
+		if s.found {
+			break
+		}
 		r, err := os.OpenRoot(path)
 		if err != nil {
 			s.warn(path, err)
