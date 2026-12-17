@@ -43,6 +43,36 @@ func TestSavedExpectationsAreExact(t *testing.T) {
 	}
 }
 
+func TestIndexedRulesPreserveScenarioOrderAmbiguityAndOwnership(t *testing.T) {
+	price := &ChangeView{Kind: "update", Columns: map[string]FromTo{"price": {From: 10, To: 11}}}
+	const hash = "0000000000000000000000000000000000000000000000000000000000000000"
+	r := &Report{
+		Database: []RowDiff{
+			{Table: "products", Key: map[string]any{"id": n("9007199254740992"), "region": "uk"}, B: price},
+			{Table: "products", Key: map[string]any{"id": n("9007199254740993"), "region": "uk"}, B: price},
+		},
+		Files: []FileDiff{{Path: "rate", B: &FileView{Change: "added", Size: 4, SHA256: hash}}},
+	}
+	const match = `"section":"database","match":{"table":"products","key":{"region":"uk","id":9007199254740993},"column":"price","a":null,"b":{"from":10,"to":11}}`
+	e := expectations(t, `{"expect":[
+		{"id":"ambiguous",`+match+`},
+		{"id":"scoped","scenario":"second",`+match+`},
+		{"id":"duplicate","scenario":"second",`+match+`},
+		{"id":"files","count":2,"section":"files","match":{"path":"rate","a":null,"b":{"change":"added","size":4,"sha256":"`+hash+`"}}}
+	]}`)
+	result, parts := e.MatchScenarios([]ScenarioReport{{Name: "first", Report: r}, {Name: "second", Report: r}})
+	if len(result.Expected) != 3 || result.Expected[0].Expectation != "scoped" ||
+		result.Expected[1].Scenario != "first" || result.Expected[2].Scenario != "second" ||
+		len(parts[0].Unexpected) != 2 || len(parts[1].Unexpected) != 1 ||
+		canonical(parts[1].Unexpected[0].Difference["key"]) != `{"id":9007199254740992,"region":"uk"}` {
+		t.Fatalf("wrong matches or order: %+v", result)
+	}
+	if len(result.Unmet) != 2 || !strings.Contains(result.Unmet[0].Reason, "ambiguous") ||
+		!strings.Contains(result.Unmet[1].Reason, "scoped") {
+		t.Fatalf("wrong unmet reasons: %+v", result.Unmet)
+	}
+}
+
 func TestDatabaseExpectationsStayOnOneRowAndColumn(t *testing.T) {
 	e := expectations(t, `{"expect":[{"id":"slot","section":"database","match":{"table":"slots","key":{"id":1},"column":"status","a":null,"b":{"from":"open","to":"booked"}}}]}`)
 	status := FromTo{From: "open", To: "booked"}
