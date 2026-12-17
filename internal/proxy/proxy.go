@@ -564,11 +564,15 @@ func (p *Proxy) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	if loc := resp.Header.Get("Location"); loc != "" {
 		call.Headers = map[string]any{"location": loc}
 	}
-	if ce := resp.Header.Values("Content-Encoding"); len(ce) > 0 {
+	for _, name := range []string{"Content-Encoding", "Cache-Control"} {
+		values := resp.Header.Values(name)
+		if len(values) == 0 {
+			continue
+		}
 		if call.Headers == nil {
 			call.Headers = map[string]any{}
 		}
-		call.Headers["content-encoding"] = strings.Join(ce, ", ")
+		call.Headers[strings.ToLower(name)] = strings.Join(values, ", ")
 	}
 	p.rec.Add(call)
 }

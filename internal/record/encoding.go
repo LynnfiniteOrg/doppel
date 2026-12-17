@@ -96,7 +96,7 @@ func readLimited(r io.Reader) ([]byte, error) {
 
 func DecodedBody(h http.Header, body []byte) (v any, problem string) {
 	decoded, problem := Decode(h.Values("Content-Encoding"), body)
-	return Body(h.Get("Content-Type"), decoded), problem
+	return parseBody(h.Get("Content-Type"), decoded, true), problem
 }
 
 func AcceptDecodable(values []string) (header string, changed bool) {

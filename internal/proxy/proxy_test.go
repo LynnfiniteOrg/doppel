@@ -42,6 +42,34 @@ func TestWireTrafficRetainsEscapedPathsAndHeaders(t *testing.T) {
 	}
 }
 
+func TestResponseCacheControlIsCompared(t *testing.T) {
+	app := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Add("Cache-Control", "private")
+		w.Header().Add("Cache-Control", "no-store")
+		w.Header().Set("Location", "/next")
+		io.WriteString(w, "ok")
+	})
+	x := through(t, app, [2]string{}, get(""))
+	if x.call.Headers["cache-control"] != "private, no-store" || x.call.Headers["location"] != "/next" {
+		t.Fatalf("recorded headers: %v", x.call.Headers)
+	}
+}
+
+func TestResponseRetainsTrailingJSONData(t *testing.T) {
+	const first = `{"paid":true}`
+	for _, suffix := range []string{"\n" + `{"error":"capture failed"}`, " debug", "\u00a0"} {
+		body := first + suffix
+		x := through(t, compressing("application/problem+json", "gzip", gzipped(body)), [2]string{}, get("gzip"))
+		if x.call.Response != body {
+			t.Errorf("recorded %#v, want full body %q", x.call.Response, body)
+		}
+	}
+	x := through(t, compressing("application/json", "gzip", gzipped(first+" \r\n\t")), [2]string{}, get("gzip"))
+	if got, _ := x.call.Response.(map[string]any); got["paid"] != true {
+		t.Fatalf("valid JSON with trailing whitespace: %#v", x.call.Response)
+	}
+}
+
 func TestRequestsAreNumbered(t *testing.T) {
 	var got []string
 	app := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
