@@ -26,6 +26,7 @@ type entry struct {
 	list     []string
 	set      map[string]struct{}
 	zset     map[string]float64
+	zorder   []zmember
 	expireAt int64
 }
 
@@ -106,20 +107,36 @@ type zmember struct {
 	score  float64
 }
 
+func (e *entry) setScore(member string, score float64) {
+	e.zset[member] = score
+	e.zorder = nil
+}
+
+func (e *entry) removeMember(member string) {
+	delete(e.zset, member)
+	e.zorder = nil
+}
+
+func compareMembers(a, b zmember) int {
+	if a.score < b.score {
+		return -1
+	}
+	if a.score > b.score {
+		return 1
+	}
+	return strings.Compare(a.member, b.member)
+}
+
 func (e *entry) sortedZ() []zmember {
+	if e.zorder != nil {
+		return e.zorder
+	}
 	out := make([]zmember, 0, len(e.zset))
 	for m, s := range e.zset {
 		out = append(out, zmember{m, s})
 	}
-	slices.SortFunc(out, func(a, b zmember) int {
-		if a.score != b.score {
-			if a.score < b.score {
-				return -1
-			}
-			return 1
-		}
-		return strings.Compare(a.member, b.member)
-	})
+	slices.SortFunc(out, compareMembers)
+	e.zorder = out
 	return out
 }
 

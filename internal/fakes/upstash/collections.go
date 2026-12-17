@@ -311,12 +311,12 @@ func cmdPush(c *cmdCtx, a []string) any {
 	} else if e, err = c.create(a[1], typeList); err != nil {
 		return err
 	}
-	for _, v := range a[2:] {
-		if name[0] == 'L' {
-			e.list = append([]string{v}, e.list...)
-		} else {
-			e.list = append(e.list, v)
-		}
+	values := a[2:]
+	if name[0] == 'L' {
+		e.list = slices.Insert(e.list, 0, values...)
+		slices.Reverse(e.list[:len(values)])
+	} else {
+		e.list = append(e.list, values...)
 	}
 	return int64(len(e.list))
 }
@@ -950,7 +950,7 @@ options:
 		} else if old != score {
 			changed++
 		}
-		e.zset[m] = score
+		e.setScore(m, score)
 		result = formatScore(score)
 	}
 	c.tidy(a[1], e)
@@ -977,7 +977,7 @@ func cmdZIncrBy(c *cmdCtx, a []string) any {
 		c.tidy(a[1], e)
 		return rerr("ERR resulting score is not a number (NaN)")
 	}
-	e.zset[a[3]] = score
+	e.setScore(a[3], score)
 	return formatScore(score)
 }
 
@@ -992,7 +992,7 @@ func cmdZRem(c *cmdCtx, a []string) any {
 	var n int64
 	for _, m := range a[2:] {
 		if _, ok := e.zset[m]; ok {
-			delete(e.zset, m)
+			e.removeMember(m)
 			n++
 		}
 	}
@@ -1176,19 +1176,19 @@ func cmdZRank(c *cmdCtx, a []string) any {
 	if e == nil {
 		return nil
 	}
+	score, exists := e.zset[a[2]]
+	if !exists {
+		return nil
+	}
 	sorted := e.sortedZ()
+	i, _ := slices.BinarySearchFunc(sorted, zmember{a[2], score}, compareMembers)
 	if strings.ToUpper(a[0]) == "ZREVRANK" {
-		slices.Reverse(sorted)
+		i = len(sorted) - 1 - i
 	}
-	for i, m := range sorted {
-		if m.member == a[2] {
-			if withScore {
-				return []any{int64(i), formatScore(m.score)}
-			}
-			return int64(i)
-		}
+	if withScore {
+		return []any{int64(i), formatScore(score)}
 	}
-	return nil
+	return int64(i)
 }
 
 func cmdZRange(c *cmdCtx, a []string) any {
@@ -1267,37 +1267,40 @@ func cmdZRange(c *cmdCtx, a []string) any {
 		return out
 	}
 	sorted := e.sortedZ()
-	if rev {
-		slices.Reverse(sorted)
-	}
-	var picked []zmember
 	if by == "" {
-		if i, j, ok := span(start, stop, len(sorted)); ok {
-			picked = sorted[i:j]
+		i, j, ok := span(start, stop, len(sorted))
+		if !ok {
+			return out
 		}
-	} else {
-		for _, m := range sorted {
-			if match(m) {
-				picked = append(picked, m)
-			}
+		if rev {
+			i, j = len(sorted)-j, len(sorted)-i
 		}
-		if offset < 0 {
-			picked = nil
-		} else if limit {
-			if offset >= int64(len(picked)) {
-				picked = nil
-			} else {
-				picked = picked[offset:]
-				if count >= 0 && count < int64(len(picked)) {
-					picked = picked[:count]
-				}
-			}
-		}
+		sorted = sorted[i:j]
 	}
-	for _, m := range picked {
+	if offset < 0 {
+		return out
+	}
+	for i := range sorted {
+		if count == 0 {
+			break
+		}
+		if rev {
+			i = len(sorted) - 1 - i
+		}
+		m := sorted[i]
+		if match != nil && !match(m) {
+			continue
+		}
+		if offset > 0 {
+			offset--
+			continue
+		}
 		out = append(out, m.member)
 		if withScores {
 			out = append(out, formatScore(m.score))
+		}
+		if count > 0 {
+			count--
 		}
 	}
 	return out
@@ -1340,7 +1343,7 @@ func cmdZRemRange(c *cmdCtx, a []string) any {
 	var n int64
 	for i, m := range e.sortedZ() {
 		if match(i, m) {
-			delete(e.zset, m.member)
+			e.removeMember(m.member)
 			n++
 		}
 	}
@@ -1369,12 +1372,14 @@ func cmdZPop(c *cmdCtx, a []string) any {
 		return out
 	}
 	sorted := e.sortedZ()
-	if strings.ToUpper(a[0]) == "ZPOPMAX" {
-		slices.Reverse(sorted)
-	}
+	rev := strings.ToUpper(a[0]) == "ZPOPMAX"
 	for i := 0; int64(i) < count && i < len(sorted); i++ {
-		delete(e.zset, sorted[i].member)
-		out = append(out, sorted[i].member, formatScore(sorted[i].score))
+		m := sorted[i]
+		if rev {
+			m = sorted[len(sorted)-1-i]
+		}
+		e.removeMember(m.member)
+		out = append(out, m.member, formatScore(m.score))
 	}
 	c.tidy(a[1], e)
 	return out
