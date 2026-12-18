@@ -1,18 +1,18 @@
-name: weekly
+name: nightly
 
-# Low-cost weekly safety net covering checks trimmed from per-PR CI:
+# Nightly checks outside per-PR CI:
 # cross-OS compilation, Python script tests, DOPPEL_ALL_BACKENDS=1, public apps,
 # Docker container runtime, Node 22.6, XFS reflinks, and the full macOS suite.
 on:
   schedule:
-    - cron: "0 4 * * 1"
+    - cron: "0 4 * * *"
   workflow_dispatch:
 
 permissions:
   contents: read
 
 concurrency:
-  group: weekly-${{ github.ref }}
+  group: nightly-${{ github.ref }}
   cancel-in-progress: false
 
 env:
