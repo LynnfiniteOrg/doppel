@@ -86,10 +86,10 @@ directory for the retry.
 
 ## Prebuilt CLI
 
-The manual package workflow produces a short-lived `binaries` artifact
-for testing without Go. **Do not redistribute development builds.** They
-may lack license and third-party notices. A manual run cannot publish a
-release, even when run on a tag.
+Each beta archive includes `LICENSE` and `THIRD_PARTY_NOTICES`. The manual
+package workflow produces a short-lived `binaries` artifact for testing
+without Go. **Do not redistribute development builds.** A manual run cannot
+publish a release, even when run on a tag.
 
 1. Check the repository, workflow and full commit of the trusted run.
    Unpack its artifact in a fresh directory. For a published beta, get
