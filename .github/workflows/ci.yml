@@ -2,18 +2,6 @@ name: ci
 
 on:
   pull_request:
-    paths:
-      - 'cmd/**'
-      - 'internal/**'
-      - 'e2e/**'
-      - 'examples/booking/**'
-      - 'examples/python-orders/**'
-      - 'scripts/bench-booking.mjs'
-      - 'scripts/report-slow-tests.py'
-      - 'tools/**'
-      - 'go.mod'
-      - 'go.sum'
-      - '.github/workflows/ci.yml'
   workflow_dispatch:
     inputs:
       all_backends:
@@ -34,7 +22,49 @@ env:
   DOPPEL_REQUIRE_POSTGRES: "1"
 
 jobs:
+  plan:
+    if: github.event_name == 'pull_request'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    outputs:
+      linux: ${{ steps.paths.outputs.linux }}
+      windows: ${{ steps.paths.outputs.windows }}
+      macos: ${{ steps.paths.outputs.macos }}
+      install: ${{ steps.paths.outputs.install }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 2
+          persist-credentials: false
+      - id: paths
+        env:
+          BASE: ${{ github.event.pull_request.base.sha }}
+          SAME_REPO_MAIN: ${{ github.base_ref == 'main' && github.event.pull_request.head.repo.id == github.event.repository.id }}
+        run: python3 scripts/ci_paths.py >> "$GITHUB_OUTPUT"
+
+  windows:
+    needs: plan
+    if: needs.plan.outputs.windows == 'true'
+    uses: ./.github/workflows/windows.yml
+
+  macos:
+    needs: plan
+    if: needs.plan.outputs.macos == 'true'
+    uses: ./.github/workflows/macos.yml
+
+  install:
+    needs: plan
+    if: needs.plan.outputs.install == 'true'
+    permissions:
+      contents: read
+      actions: read
+    uses: ./.github/workflows/install-smoke.yml
+
   test-linux:
+    needs: plan
+    if: >-
+      !cancelled() &&
+      (github.event_name == 'workflow_dispatch' || needs.plan.outputs.linux == 'true')
     runs-on: ubuntu-24.04
     timeout-minutes: 40
     env:
@@ -118,3 +148,31 @@ jobs:
           if [ -f "${RUNNER_TEMP:-/tmp}/test-results.jsonl" ]; then
             python3 scripts/report-slow-tests.py "${RUNNER_TEMP:-/tmp}/test-results.jsonl" --warn-e2e-seconds 20
           fi
+
+  # Require only this stable name in the main ruleset. A skipped dependency
+  # must never skip the verdict or hide a failed/cancelled job.
+  pr-check:
+    name: ${{ github.event_name == 'pull_request' && 'pr-check' || 'manual-dispatch' }}
+    needs: [plan, test-linux, windows, macos, install]
+    if: always() && github.event_name == 'pull_request'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions: {}
+    steps:
+      - name: Verify all selected jobs passed
+        shell: python
+        env:
+          RESULTS: ${{ toJSON(needs) }}
+        run: |
+          import json, os
+          jobs = json.loads(os.environ["RESULTS"])
+          plan = jobs.pop("plan")
+          if plan["result"] != "success":
+              raise SystemExit("Could not determine required tests")
+          for job in ("test-linux", "windows", "macos", "install"):
+              selected = plan["outputs"][job.removeprefix("test-")]
+              expected = {"true": "success", "false": "skipped"}[selected]
+              actual = jobs[job]["result"]
+              print(f"{job}: {actual} (expected {expected})")
+              if actual != expected:
+                  raise SystemExit(f"{job} did not complete as planned")

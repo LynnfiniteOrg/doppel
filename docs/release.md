@@ -36,6 +36,53 @@ Cross-compiled binaries still need native qualification. See
   commit, including the runtime and native installs, and approve release
   notes before authorizing a tag. Keep main at that commit for the run.
 
+## Prepare repository rules
+
+Merge the [PR check](ci-runner.md) before requiring it. Confirm that a
+code PR and a docs-only PR each report `pr-check` from GitHub Actions
+(app ID 15368). Review changes to workflow files and the selector carefully.
+Avoid skip-CI commit directives on PRs because they can suppress the check.
+
+Generate three [repository rulesets](https://docs.github.com/en/rest/repos/rules#create-a-repository-ruleset)
+with the intended release owner's numeric GitHub user ID. For example, in
+PowerShell, after confirming that `gh api user --jq .login` is the release owner,
+run the following from the repository root. Use a fresh directory each time.
+
+```powershell
+$ownerId = gh api user --jq .id
+$out = Join-Path $HOME 'doppel-rulesets'
+python scripts/prepare-rulesets.py --release-owner-id $ownerId --out $out
+```
+
+Generation only writes local files. Keep them out of source control.
+Review each payload before activation.
+
+| File | Effect |
+| --- | --- |
+| `main.json` | Require a PR, resolved review threads and a passing, up-to-date `pr-check`. Zero approvals for a sole maintainer. Block deletion and force pushes. |
+| `tag-create.json` | Only the named release owner can create tags matching `v*`. |
+| `tag-freeze.json` | Block updates and deletion of those tags for everyone, including the release owner. |
+
+### Activation by the release owner
+
+With GitHub Free, activate the rules immediately after the separately approved
+visibility change and before accepting contributions or pushing a tag.
+Check existing repository and inherited rules first. Create only missing
+rulesets. For each reviewed file, use the following command, replacing the
+filename as needed. This command changes live settings.
+
+```powershell
+gh api --method POST -H 'X-GitHub-Api-Version: 2026-03-10' repos/LynnfiniteOrg/doppel/rulesets --input (Join-Path $out 'main.json')
+```
+
+Read back each ruleset by ID under `repos/LynnfiniteOrg/doppel/rulesets/{id}`.
+Verify active enforcement, exact ref patterns, required check source and
+bypass lists against the generated files. Verify effective branch rules under
+`repos/LynnfiniteOrg/doppel/rules/branches/main`. Check that both tag rulesets
+include `refs/tags/v*` with no exclusions and only the creation rule has a bypass.
+Stop if the user exception is rejected or any rule is missing. Never
+create the beta tag to test protections.
+
 ## Publication boundary
 
 Creation of the protected `v0.1.0-beta.1` tag on the qualified main commit
