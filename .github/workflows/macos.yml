@@ -1,17 +1,7 @@
 name: macos
 
 on:
-  pull_request:
-    paths:
-      - '**/*_darwin*'
-      - 'internal/clone/**'
-      - 'internal/shim/native.c'
-      - 'internal/shim/preload*'
-      - 'internal/proc/**'
-      - 'internal/lock/**'
-      - 'internal/state/postgres/rename*'
-      - 'internal/testutil/space/**'
-      - '.github/workflows/macos.yml'
+  workflow_call:
   workflow_dispatch:
 
 permissions:

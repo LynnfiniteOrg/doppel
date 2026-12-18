@@ -4,9 +4,17 @@ Jobs use standard GitHub-hosted runners. Builds and tests have read-only reposit
 Workflows use the pull request event for proposed changes. Do not run contributor code
 with deployment credentials or on personal machines.
 
+Require only `pr-check` on `main`. [CI](../.github/workflows/ci.yml) runs on
+every PR and [selects jobs](../scripts/ci_paths.py) from the merge diff.
+Documentation-only changes still get a verdict. A failed plan, failed or
+cancelled test, or unexpected skip blocks the check. The platform workflows
+also support manual runs. Keep the check name in sync with the
+[branch ruleset](../scripts/prepare-rulesets.py).
+
 - [Linux](../.github/workflows/ci.yml) runs the offline suite with Postgres on code changes. Set `all_backends` on a manual run to exercise both backends. Both Linux offline suites use Ubuntu 24.04. Before upgrading the image, check that the Python socket test can rebind a listener held in a reference cycle.
 - [macOS](../.github/workflows/macos.yml) tests platform-specific packages and the native preload shim on relevant changes.
 - [Windows](../.github/workflows/windows.yml) tests process cleanup, locking, the Win32 shim and Postgres signalling on relevant changes.
+- [Install smoke](../.github/workflows/install-smoke.yml) tests installer changes on Linux, macOS and Windows for same-repository PRs into `main` only. A maintainer can run it manually on `main`.
 - [Weekly](../.github/workflows/weekly.yml) runs on Mondays at 04:00 UTC or by manual dispatch. It tests both state backends, cross-compilation, Python scripts, public apps, Docker, Node 22.6, XFS reflinks and the full macOS suite.
 - [Packaging](../.github/workflows/release.yml) builds Linux and macOS archives for amd64 and arm64 and a Windows amd64 ZIP. It checks the contents, checksums, native CLI, [pinned Go installs](install.md) and a local Linux image. Manual runs only produce development artifacts. The separate [beta publishing job](release.md) requires a protected tag.
 

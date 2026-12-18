@@ -1,13 +1,7 @@
 name: windows
 
 on:
-  pull_request:
-    paths:
-      - '**/*_windows*'
-      - 'internal/shim/win32/**'
-      - 'internal/proc/**'
-      - 'internal/lock/**'
-      - '.github/workflows/windows.yml'
+  workflow_call:
   workflow_dispatch:
 
 permissions:
