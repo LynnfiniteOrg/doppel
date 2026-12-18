@@ -93,7 +93,13 @@ func TestPythonShimClockAndStep(t *testing.T) {
 	python := findPython(t)
 	dir := t.TempDir()
 const fixedScript = `
-import datetime, email.utils, json, pickle, sqlite3, time, warnings
+import datetime, email.utils, json, logging, pickle, sqlite3, time, warnings
+record = logging.makeLogRecord({})
+fmt = logging.Formatter("%(asctime)s", datefmt="%Y-%m-%d")
+assert fmt.format(record) == time.strftime("%Y-%m-%d", time.localtime(record.created))
+class UTCFormatter(logging.Formatter):
+    converter = time.gmtime
+assert UTCFormatter("%(asctime)s", datefmt="%Y-%m-%d").format(record) == "2026-01-05"
 t0 = time.monotonic_ns()
 time.sleep(0.02)
 t1 = time.monotonic_ns()
