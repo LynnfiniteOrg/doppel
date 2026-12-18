@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
 	"sync"
@@ -235,11 +236,17 @@ func TestPlantedSlotBug(t *testing.T) {
 func TestPlantedRefundBug(t *testing.T) {
 	t.Parallel()
 	forSQLite(t, func(t *testing.T, b backend) {
+		app := appCopy(t, "", "", "")
+		cmd := exec.Command("node", "make-refund-demo.mjs")
+		cmd.Dir = app
+		if out, err := cmd.CombinedOutput(); err != nil {
+			t.Fatalf("prepare refund demo: %v\n%s", err, out)
+		}
 		e := sharedSnapshot(t, b)
 		good := e.fork("base", forkName(t, "good")).Name
 		bad := e.fork("base", forkName(t, "bad")).Name
-		e.run(good, "")
-		e.run(bad, appCopy(t, "src/server.ts", `await stripe.refunds.create({ payment_intent: String(booking.payment_intent_id) });`, ""))
+		e.run(good, app)
+		e.run(bad, filepath.Join(app, ".doppel-no-refund"))
 		d := e.diff(good, bad)
 		if len(d.Database) != 0 || len(d.Responses) != 0 || len(d.Files) != 0 {
 			t.Fatalf("the refund bug should not change rows or responses: %+v", d)
