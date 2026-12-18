@@ -445,6 +445,10 @@ func (g *Gate) Wait(limit time.Duration) {
 }
 
 func Body(contentType string, body []byte) any {
+	return parseBody(contentType, body, false)
+}
+
+func parseBody(contentType string, body []byte, requireSingleJSON bool) any {
 	if len(body) == 0 {
 		return nil
 	}
@@ -455,6 +459,9 @@ func Body(contentType string, body []byte) any {
 		dec.UseNumber()
 		var v any
 		if err := dec.Decode(&v); err == nil {
+			if requireSingleJSON && len(bytes.Trim(body[dec.InputOffset():], " \t\r\n")) != 0 {
+				break
+			}
 			return v
 		}
 	case media == "application/x-www-form-urlencoded":
