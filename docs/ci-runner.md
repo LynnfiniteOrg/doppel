@@ -15,7 +15,7 @@ also support manual runs. Keep the check name in sync with the
 - [macOS](../.github/workflows/macos.yml) tests platform-specific packages and the native preload shim on relevant changes.
 - [Windows](../.github/workflows/windows.yml) tests process cleanup, locking, the Win32 shim and Postgres signalling on relevant changes.
 - [Install smoke](../.github/workflows/install-smoke.yml) tests installer changes on Linux, macOS and Windows for same-repository PRs into `main` only. A maintainer can run it manually on `main`.
-- [Weekly](../.github/workflows/weekly.yml) runs on Mondays at 04:00 UTC or by manual dispatch. It tests both state backends, cross-compilation, Python scripts, public apps, Docker, Node 22.6, XFS reflinks and the full macOS suite.
+- [Nightly](../.github/workflows/nightly.yml) runs every day at 04:00 UTC or by manual dispatch. It tests both state backends, cross-compilation, Python scripts, public apps, Docker, Node 22.6, XFS reflinks and the full macOS suite.
 - [Packaging](../.github/workflows/release.yml) builds Linux and macOS archives for amd64 and arm64 and a Windows amd64 ZIP. It checks the contents, checksums, native CLI, [pinned Go installs](install.md) and a local Linux image. Manual runs only produce development artifacts. The separate [beta publishing job](release.md) requires a protected tag.
 
 ## Local-only checks
