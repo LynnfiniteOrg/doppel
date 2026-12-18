@@ -1,0 +1,128 @@
+name: install smoke
+
+on:
+  pull_request:
+    branches: [main]
+    paths:
+      - '.github/workflows/install-smoke.yml'
+      - 'scripts/install-smoke.py'
+  workflow_dispatch:
+    inputs:
+      package_run:
+        description: 'Optional completed package run ID from main. Test its exact commit and require its binaries.'
+        type: string
+
+permissions:
+  contents: read
+  actions: read
+
+concurrency:
+  group: install-smoke-${{ github.event.pull_request.number || github.run_id }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  install:
+    # Only trusted same-repository changes can exercise the private install.
+    if: >-
+      (github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main') ||
+      (github.event_name == 'pull_request' &&
+       github.event.pull_request.head.repo.id == github.event.repository.id)
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-24.04, macos-latest, windows-latest]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 15
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - name: Select the main commit and any matching private package
+        id: target
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REV: ${{ github.event.pull_request.base.sha || github.sha }}
+          INPUT_RUN: ${{ inputs.package_run }}
+        run: |
+          # Private organization membership may be hidden in author_association.
+          access=$(gh api "repos/$GITHUB_REPOSITORY/collaborators/$GITHUB_ACTOR/permission" --jq .permission)
+          [[ "$access" == admin || "$access" == write ]]
+          api="repos/$GITHUB_REPOSITORY/actions"
+          PACKAGE="$INPUT_RUN"
+          if [[ -z "$PACKAGE" ]]; then
+            # Binaries are uploaded before the separate runtime image check.
+            runs="$api/workflows/release.yml/runs?branch=main&event=workflow_dispatch&status=completed"
+            PACKAGE=$(gh api "$runs&head_sha=$REV" --jq '.workflow_runs[0].id // empty')
+            if [[ -n "$PACKAGE" ]]; then
+              count=$(gh api "$api/runs/$PACKAGE/artifacts?name=binaries" --jq '[.artifacts[] | select(.expired == false)] | length')
+              if [[ "$count" == 0 ]]; then PACKAGE=""; fi
+            fi
+          fi
+          if [[ -n "$PACKAGE" ]]; then
+            [[ "$PACKAGE" =~ ^[0-9]+$ ]]
+            info=$(gh api "$api/runs/$PACKAGE" --jq '
+              select(.path == ".github/workflows/release.yml" and .event == "workflow_dispatch" and
+                     .head_branch == "main" and .head_repository.id == .repository.id and
+                     .status == "completed") | [.head_sha, .conclusion] | @tsv')
+            read -r pin conclusion <<< "$info"
+            [[ "$pin" =~ ^[a-f0-9]{40}$ ]]
+            [[ -n "$INPUT_RUN" || "$pin" == "$REV" ]]
+            REV="$pin"
+            echo "Testing only the binaries from package run $PACKAGE (overall result: $conclusion)"
+            gh run download "$PACKAGE" --repo "$GITHUB_REPOSITORY" --name binaries --dir package
+            test -f package/SHA256SUMS
+          else
+            echo "No current binaries for this commit. Testing Go installs only."
+          fi
+          echo "Testing $REV"
+          echo "rev=$REV" >> "$GITHUB_OUTPUT"
+
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ steps.target.outputs.rev }}
+          path: source
+          persist-credentials: false
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: source/go.mod
+          cache: false
+      - name: Install the private module outside the checkout with empty caches
+        working-directory: ${{ runner.temp }}
+        env:
+          REV: ${{ steps.target.outputs.rev }}
+          GH_TOKEN: ${{ github.token }}
+          GIT_CONFIG_COUNT: '2'
+          GIT_CONFIG_KEY_0: credential.helper
+          GIT_CONFIG_VALUE_0: ''
+          GIT_CONFIG_KEY_1: credential.https://github.com.helper
+          GIT_CONFIG_VALUE_1: '!gh auth git-credential'
+          GOPRIVATE: github.com/LynnfiniteOrg
+          GOWORK: 'off'
+          GOBIN: ${{ runner.temp }}/installed
+          GOMODCACHE: ${{ runner.temp }}/modules
+          GOCACHE: ${{ runner.temp }}/build-cache
+        run: |
+          mkdir "$GOBIN" "$GOMODCACHE" "$GOCACHE"
+          go install -trimpath "github.com/LynnfiniteOrg/doppel/cmd/doppel@$REV"
+          # Let Go resolve the full commit, including tags and post-tag pseudo-versions.
+          go list -m -f '{{.Version}}' "github.com/LynnfiniteOrg/doppel@$REV" > "$GOBIN/module-version"
+      - name: Build from the clean checkout
+        working-directory: source
+        env:
+          GOMODCACHE: ${{ runner.temp }}/modules
+          GOCACHE: ${{ runner.temp }}/build-cache
+        run: go build -o bin/ ./cmd/doppel
+
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          path: smoke
+          sparse-checkout: scripts
+          persist-credentials: false
+      - name: Verify installed executables and initialize synthetic projects
+        env:
+          REV: ${{ steps.target.outputs.rev }}
+        run: |
+          python=python3
+          if [[ "$RUNNER_OS" == Windows ]]; then python=python; fi
+          "$python" smoke/scripts/install-smoke.py "$REV" "$RUNNER_TEMP/installed"
