@@ -693,7 +693,7 @@ func chooseAppCommand(ins *inspection) ([]string, bool) {
 		return append(ins.django.command(), "runserver", "127.0.0.1:${"+envvars.Port+"}", "--noreload"), ins.django.library
 	}
 	if ins.startCmd != "" {
-		cmd := scriptCommand(ins.detected.PackageManager, ins.startScript, ins.startCmd)
+		cmd := scriptCommand(ins.nodePkgMgr, ins.startScript, ins.startCmd)
 		return cmd, false
 	}
 	if ins.entryFile != "" {
