@@ -23,10 +23,15 @@ Cross-compiled binaries still need native qualification. See
 
 ## Decisions before any tag
 
-- Approve distribution terms and attribution, review bundled dependencies
-  for every target, and commit the reviewed root files `LICENSE` and
-  `THIRD_PARTY_NOTICES`. Both must be nonempty regular files to build a
-  beta. The check cannot assess completeness or legal suitability.
+- Verify the [Apache 2.0 licence](../LICENSE) and review
+  [third-party notices](../THIRD_PARTY_NOTICES) for the release inputs.
+  With the exact Go version in `go.mod`, run `go mod verify` and
+  `python scripts/third_party_notices.py --check`. If the inventory changes,
+  run the script without `--check`, inspect the diff and commit the reviewed
+  notices. The generator collects module-level texts for all five CLI
+  targets. Review new embedded code and package-specific terms separately.
+  The example app installs its own dependencies. Distribution of a container
+  image would require a separate review of its contents.
 - Decide the audience and whether signing, notarization or provenance
   attestations are required. SHA-256 detects corruption. It cannot
   authenticate a download from an untrusted source.

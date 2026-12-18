@@ -65,6 +65,6 @@ Known client/redirect errors on `/authorize` redirect back (`unsupported_respons
 
 ## Determinism and limits
 
-- IDs use state counters (`code_doppel...`, `at_doppel...`, `rt_doppel...`, `sid_doppel...`). ID tokens use a fixed public key (`internal/fakes/oidc/signing-key.pem`) — never trust outside doppel.
+- IDs use state counters (`code_doppel...`, `at_doppel...`, `rt_doppel...`, `sid_doppel...`). The fake signs ID tokens with a fixed private key (`internal/fakes/oidc/signing-key.pem`) distributed with doppel. Anyone can sign tokens with it. Trust the corresponding public key only in disposable tests.
 - `iat`, `auth_time`, `exp` (+1h), and `Date` headers use doppel's clock (`DOPPEL_CLOCK`, or stepping clock with [`clock_step`](../config.md#a-clock-that-steps)); code/token expiry is not enforced even when `clock_step` passes `exp`.
 - **Left out:** Access tokens are opaque (use `/introspect`, not JWKS); `response_type=code` (`query`/`form_post`) only; no implicit/hybrid, `fragment`, JAR/PAR/JARM, DPoP, CIBA, device flow, dynamic registration, `iss` response param, front/back-channel logout, key rotation, or encrypted ID tokens.
