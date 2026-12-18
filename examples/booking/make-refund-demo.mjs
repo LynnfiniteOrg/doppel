@@ -16,7 +16,7 @@ if (server.split(refund).length !== 2) {
 
 mkdirSync(demo);
 mkdirSync(join(demo, "src"));
-for (const name of ["doppel.json", "package.json", "scenario.ts", "scenario-double-booking.ts"]) {
+for (const name of ["doppel.json", "doppel.postgres.json", "package.json", "scenario.ts", "scenario-double-booking.ts"]) {
   copyFileSync(name, join(demo, name));
 }
 for (const name of readdirSync("src")) {

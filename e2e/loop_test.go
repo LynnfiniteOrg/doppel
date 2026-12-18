@@ -235,7 +235,7 @@ func TestPlantedSlotBug(t *testing.T) {
 
 func TestPlantedRefundBug(t *testing.T) {
 	t.Parallel()
-	forSQLite(t, func(t *testing.T, b backend) {
+	forBackends(t, func(t *testing.T, b backend) {
 		app := appCopy(t, "", "", "")
 		cmd := exec.Command("node", "make-refund-demo.mjs")
 		cmd.Dir = app
