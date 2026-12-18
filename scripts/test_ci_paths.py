@@ -7,7 +7,8 @@ class SelectJobsTest(unittest.TestCase):
     def test_docs_and_code(self):
         docs = ["README.md", "docs/config.md", "docs/release notes.md"]
         self.assertEqual(select(docs, same_repo_main=True), set())
-        for path in ("cmd/doppel/main.go", "e2e/cli_test.go", "go.sum", ".github/workflows/ci.yml"):
+        for path in ("cmd/doppel/main.go", "e2e/cli_test.go", "go.sum", ".github/workflows/ci.yml",
+                     "scripts/ci_go_test.py", "scripts/test_ci_go_test.py"):
             with self.subTest(path=path):
                 self.assertEqual(select(docs + [path], same_repo_main=False), {"linux"})
 

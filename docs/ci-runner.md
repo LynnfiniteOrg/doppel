@@ -18,6 +18,21 @@ also support manual runs. Keep the check name in sync with the
 - [Nightly](../.github/workflows/nightly.yml) runs every day at 04:00 UTC or by manual dispatch. It tests both state backends, cross-compilation, Python scripts, public apps, Docker, Node 22.6, XFS reflinks and the full macOS suite.
 - [Packaging](../.github/workflows/release.yml) builds Linux and macOS archives for amd64 and arm64 and a Windows amd64 ZIP. It checks the contents, checksums, native CLI, [pinned Go installs](install.md) and a local Linux image. Manual runs only produce development artifacts. The separate [beta publishing job](release.md) requires a protected tag.
 
+## Linux PR jobs
+
+The `test-linux` matrix runs six jobs in parallel. Job zero runs the Python
+script tests and every Go package except `./e2e`. Each other job discovers
+the runnable e2e tests with Go and takes every fifth name, starting at its
+own offset. This keeps subtests together and picks up new tests automatically.
+The [test runner](../scripts/ci_go_test.py) checks each shard's top-level
+results against its assignment. The single `pr-check` waits for the entire
+matrix. The nightly suite still runs all packages together.
+
+On a Linux checkout with the CI prerequisites installed, use
+`python3 scripts/ci_go_test.py 2 6 > results.jsonl` to reproduce the second
+e2e shard. CI also disables outbound networking before discovery and execution.
+Keep the packages job first if you resize the matrix.
+
 ## Local-only checks
 
 Checks that have not caught regressions in CI are run locally when touching relevant code instead of on every PR:

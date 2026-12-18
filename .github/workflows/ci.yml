@@ -65,6 +65,10 @@ jobs:
     if: >-
       !cancelled() &&
       (github.event_name == 'workflow_dispatch' || needs.plan.outputs.linux == 'true')
+    strategy:
+      fail-fast: false
+      matrix:
+        suite: [packages, e2e-1, e2e-2, e2e-3, e2e-4, e2e-5]
     runs-on: ubuntu-24.04
     timeout-minutes: 40
     env:
@@ -120,7 +124,10 @@ jobs:
         run: npm ci --no-audit --no-fund
       - name: Download Go modules before disabling the network
         run: go mod download
-      - name: Test full suite offline in a loopback-only network namespace
+      - name: Test offline in a loopback-only network namespace
+        env:
+          JOB_INDEX: ${{ strategy.job-index }}
+          JOB_COUNT: ${{ strategy.job-total }}
         run: |
           set -o pipefail
           sudo --preserve-env unshare --net -- sh -ec '
@@ -129,19 +136,8 @@ jobs:
               echo "network is reachable" >&2
               exit 1
             fi
-            exec sudo --preserve-env -u "$1" env "PATH=$2" "HOME=$3" "TMPDIR=$4" GOPROXY=off go test -json ./... -count=1 -timeout 30m
-          ' _ "$(id -un)" "$PATH" "$HOME" "${TMPDIR:-/tmp}" | tee "${RUNNER_TEMP:-/tmp}/test-results.jsonl" | python3 -c '
-          import json, sys
-          for line in sys.stdin:
-              try:
-                  ev = json.loads(line)
-              except Exception:
-                  sys.stdout.write(line)
-                  continue
-              out = ev.get("Output") or ""
-              if ev.get("Action") == "output" and out and (not ev.get("Test") or out.startswith("panic:")):
-                  sys.stdout.write(out)
-          '
+            exec sudo --preserve-env -u "$1" env "PATH=$2" "HOME=$3" "TMPDIR=$4" GOPROXY=off python3 scripts/ci_go_test.py "$5" "$6"
+          ' _ "$(id -un)" "$PATH" "$HOME" "${TMPDIR:-/tmp}" "$JOB_INDEX" "$JOB_COUNT" > "${RUNNER_TEMP:-/tmp}/test-results.jsonl"
       - name: Report slowest tests
         if: always()
         run: |
