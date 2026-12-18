@@ -235,15 +235,18 @@ def _install():
         def _time_ns():
             return _now_ns()
 
-        def _gmtime(secs=None):
-            if secs is None:
-                secs = _now_ns() // 1_000_000_000
-            return _real_gmtime(secs)
+        # logging.Formatter stores its converter on the class. Like the
+        # builtins, these callables must not bind the formatter as self.
+        class _TimeConverter:
+            def __init__(self, convert):
+                self.convert = convert
 
-        def _localtime(secs=None):
-            if secs is None:
-                secs = _now_ns() // 1_000_000_000
-            return _real_localtime(secs)
+            def __call__(self, secs=None):
+                if secs is None:
+                    secs = _now_ns() // 1_000_000_000
+                return self.convert(secs)
+
+        _localtime = _TimeConverter(_real_localtime)
 
         def _ctime(secs=None):
             if secs is None:
@@ -262,7 +265,7 @@ def _install():
 
         _time_mod.time = _time
         _time_mod.time_ns = _time_ns
-        _time_mod.gmtime = _gmtime
+        _time_mod.gmtime = _TimeConverter(_real_gmtime)
         _time_mod.localtime = _localtime
         _time_mod.ctime = _ctime
         _time_mod.asctime = _asctime
@@ -2733,6 +2736,25 @@ def _install():
         if _app_socket and not _in_container:
             if _WinNamedPipeServer is None:
                 os.close = _doppel_os_close
+            else:
+                from asyncio.windows_events import IocpProactor
+
+                _real_accept = IocpProactor.accept
+
+                async def _accept_pipe(proactor, listener):
+                    # The listener fd is the connected wake socket, so AcceptEx
+                    # cannot accept on it. Leave the byte queued for accept().
+                    await proactor.recv(listener, 1, _socket_mod.MSG_PEEK)
+                    conn, addr = listener.accept()
+                    conn.settimeout(listener.gettimeout())
+                    return conn, addr
+
+                def _proactor_accept(proactor, listener):
+                    if getattr(listener, "_doppel_pipe_server", None) is not None:
+                        return proactor._loop.create_task(_accept_pipe(proactor, listener))
+                    return _real_accept(proactor, listener)
+
+                IocpProactor.accept = _proactor_accept
             if _real_socket_close is not None:
                 _socket_mod.close = _doppel_socket_close
 
