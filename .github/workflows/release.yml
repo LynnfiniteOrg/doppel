@@ -2,17 +2,22 @@ name: package
 
 on:
   workflow_dispatch:
+  push:
+    tags: ['v0.1.0-beta.1']
 
 permissions:
   contents: read
 
 concurrency:
-  group: release-${{ github.ref }}
+  group: package-${{ github.event_name }}-${{ github.ref }}
 
 jobs:
   build:
     timeout-minutes: 30
     runs-on: ubuntu-latest
+    outputs:
+      artifact: ${{ steps.upload.outputs.artifact-id }}
+      manifest: ${{ steps.verify.outputs.manifest }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -20,40 +25,109 @@ jobs:
       - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
           go-version-file: go.mod
-          cache: true
-      - name: Build macOS and Linux binaries
+          cache: false
+      - name: Build and check the archives and native CLI
         run: |
-          version="dev-${GITHUB_SHA::7}"
-          mkdir dist
-          for target in darwin/arm64 darwin/amd64 linux/amd64 linux/arm64; do
-            os="${target%/*}"
-            arch="${target#*/}"
-            name="doppel_${version}_${os}_${arch}"
-            mkdir "dist/$name"
-            CGO_ENABLED=0 GOOS="$os" GOARCH="$arch" go build -trimpath \
-              -ldflags "-s -w -X github.com/LynnfiniteOrg/doppel/internal/cli.Version=$version" \
-              -o "dist/$name/doppel" ./cmd/doppel
-            cp README.md "dist/$name/"
-            tar -C dist -czf "dist/$name.tar.gz" "$name"
-            rm -r "dist/$name"
-          done
-          (cd dist && sha256sum ./*.tar.gz > SHA256SUMS)
+          version="dev-${GITHUB_SHA::12}"
+          if [[ "$GITHUB_EVENT_NAME" == push ]]; then
+            version="$GITHUB_REF_NAME"
+          fi
+          python3 scripts/package_cli.py "$version"
           echo "VERSION=$version" >> "$GITHUB_ENV"
-      - name: Check the Linux binary runs and reports its version
+      - name: Check pinned Go installs using the local module cache
+        run: python3 scripts/check-install.py
+      - name: Check the Linux runtime image without publishing
         run: |
-          check="$RUNNER_TEMP/check"
-          rm -rf "$check" && mkdir "$check"
-          arch="$(go env GOARCH)"
-          tar -xzf "dist/doppel_${VERSION}_linux_${arch}.tar.gz" -C "$check"
-          "$check/doppel_${VERSION}_linux_${arch}/doppel" version --json | grep -F "\"$VERSION\""
-          (cd dist && sha256sum -c SHA256SUMS)
+          docker build -f runtime/Dockerfile --build-arg VERSION="$VERSION" -t doppel-runtime:ci .
+          docker run --rm --network none doppel-runtime:ci version --json |
+            jq -e --arg v "$VERSION" '.version == $v'
+        shell: bash
+      - name: Verify and record the checksum manifest
+        id: verify
+        working-directory: dist
+        run: |
+          sha256sum --strict -c SHA256SUMS
+          echo "manifest=$(sha256sum SHA256SUMS | cut -d' ' -f1)" >> "$GITHUB_OUTPUT"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        id: upload
         with:
           name: binaries
           path: dist/
           if-no-files-found: error
           retention-days: 3
-      - name: Check the Linux runtime image without publishing
+
+  publish:
+    needs: build
+    if: >-
+      github.event_name == 'push' && github.event.created && !github.event.deleted &&
+      github.repository_id == '1501151834' && github.ref_protected &&
+      github.ref == 'refs/tags/v0.1.0-beta.1'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      actions: read
+      contents: write
+    # No checkout, build tools or execution of downloaded code in the write job.
+    steps:
+      - name: Recover only the verified files from this build
+        env:
+          GH_TOKEN: ${{ github.token }}
+          ARTIFACT: ${{ needs.build.outputs.artifact }}
+          MANIFEST: ${{ needs.build.outputs.manifest }}
         run: |
-          docker build -f runtime/Dockerfile -t doppel-runtime:ci .
-          docker run --rm --network none doppel-runtime:ci version --json
+          gh api "repos/$GITHUB_REPOSITORY/actions/artifacts/$ARTIFACT/zip" > binaries.zip
+          mkdir dist
+          cd dist
+          prefix="doppel_${GITHUB_REF_NAME}"
+          for file in SHA256SUMS "${prefix}"_{darwin,linux}_{amd64,arm64}.tar.gz "${prefix}_windows_amd64.zip"; do
+            unzip -p ../binaries.zip "$file" > "$file"
+          done
+          echo "$MANIFEST  SHA256SUMS" | sha256sum --strict -c -
+          test "$(wc -l < SHA256SUMS)" -eq 5
+          sha256sum --strict -c SHA256SUMS
+      - name: Upload to a new draft and publish only a complete prerelease
+        uses: actions/github-script@ed597411d8f924073f98dfc5c65a23a2325f34cd # v8
+        with:
+          script: |
+            const fs = require('node:fs')
+            const crypto = require('node:crypto')
+            const tag = process.env.GITHUB_REF_NAME
+            const repo = context.repo
+            const releases = github.rest.repos
+            async function checkRefs() {
+              const ref = async ref => (await github.rest.git.getRef({...repo, ref})).data.object
+              const main = await ref('heads/main')
+              let target = await ref('tags/' + tag)
+              if (target.type === 'tag') {
+                target = (await github.rest.git.getTag({...repo, tag_sha: target.sha})).data.object
+              }
+              if (target.type !== 'commit' || target.sha !== context.sha || main.sha !== context.sha) {
+                throw new Error('The protected tag and main must still point to the built commit')
+              }
+            }
+            await checkRefs()
+            for await (const {data} of github.paginate.iterator(releases.listReleases, repo)) {
+              if (data.some(r => r.tag_name === tag)) {
+                throw new Error('A release or draft already exists for this tag. Inspect it before retrying.')
+              }
+            }
+            const options = {...repo, prerelease: true, make_latest: 'false'}
+            const {data: draft} = await releases.createRelease({
+              ...options, tag_name: tag, target_commitish: context.sha, draft: true,
+              name: 'doppel ' + tag, body: 'Beta build. Verify your archive against SHA256SUMS before extracting.'
+            })
+            const release_id = draft.id
+            const expected = new Map()
+            for (const name of fs.readdirSync('dist')) {
+              const data = fs.readFileSync('dist/' + name)
+              expected.set(name, 'sha256:' + crypto.createHash('sha256').update(data).digest('hex'))
+              await releases.uploadReleaseAsset({...repo, release_id, name, data})
+            }
+            const {data: uploaded} = await releases.getRelease({...repo, release_id})
+            if (!uploaded.draft || uploaded.tag_name !== tag || uploaded.assets.length !== expected.size ||
+                uploaded.assets.some(a => a.state !== 'uploaded' || !expected.has(a.name) ||
+                  a.digest !== expected.get(a.name))) {
+              throw new Error('Draft or uploaded assets changed. Inspect the draft before retrying.')
+            }
+            await checkRefs()
+            await releases.updateRelease({...options, release_id, draft: false})
