@@ -1,6 +1,7 @@
 # Booking demo app
 
-A small TypeScript app doppel is developed against. It is built to exercise every layer:
+Try the [missing refund walkthrough](../../README.md#catch-the-missing-refund) first.
+It runs this TypeScript app under doppel with synthetic data and local services.
 
 | Feature | Layer it tests |
 |---|---|
@@ -13,12 +14,13 @@ A small TypeScript app doppel is developed against. It is built to exercise ever
 | A JSON invoice for each paid booking, stored in S3 with the AWS SDK | Object storage |
 | Two scenarios: `default` (sign up, book, pay, cancel with a refund) and `double-booking` (two people want one slot; the first books and pays, the second is refused) | Running the same thing against two forks |
 
-## Run it
+## Run the app without doppel
 
-Needs Node 22.6 or newer (TypeScript runs through Node's type stripping; `node:sqlite` is behind a flag before 22.13, which the scripts pass).
+This mode uses real service endpoints by default. Use the walkthrough above for
+the local demo. The app needs Node 22.6 or newer for TypeScript and SQLite.
 
 ```sh
-npm install
+npm ci
 npm run seed     # fills data/booking.db
 npm start        # http://127.0.0.1:3000
 ```
