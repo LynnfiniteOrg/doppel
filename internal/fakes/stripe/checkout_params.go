@@ -80,7 +80,7 @@ func notInMode(param, mode string) *apiError {
 	return fail(400, "invalid_request_error", "", param, fmt.Sprintf("You can not pass `%s` in `%s` mode.", param, mode))
 }
 
-var customFieldKey = regexp.MustCompile(`^[A-Za-z0-9_]{1,200}$`)
+var customFieldKey = regexp.MustCompile(`^[A-Za-z0-9_]+$`)
 
 func (f *Fake) checkoutExtras(p map[string]any, mode, customer string) (object, *apiError) {
 	out := object{}
@@ -286,7 +286,7 @@ func customFields(fields []any) ([]any, *apiError) {
 		if key == "" {
 			return nil, invalid(prefix+"[key]", "Missing required param: "+prefix+"[key].")
 		}
-		if !customFieldKey.MatchString(key) {
+		if len(key) > 200 || !customFieldKey.MatchString(key) {
 			return nil, fail(400, "invalid_request_error", "", prefix+"[key]",
 				"Invalid "+prefix+"[key]: must be alphanumeric and at most 200 characters.")
 		}

@@ -171,11 +171,14 @@ type RunResult struct {
 }
 
 type preparedFork struct {
+	keep      bool
 	ok        bool
 	runs      int
 	createdAt time.Time
 	tables    []state.Table
 	changes   diff.Changes
+	calls     []record.Call
+	callsOK   bool
 }
 
 func (f preparedFork) matches(fork *ForkMeta, snap *SnapshotMeta, prepared *preparedSnapshot) bool {
@@ -389,6 +392,9 @@ func (p *Project) run(ctx context.Context, c *config.Config, snap SnapshotMeta, 
 	}
 	defer stateLog.Close()
 	forkStateDir := filepath.Join(fork.Path, "state")
+	if n > 1 {
+		_ = os.Remove(filepath.Join(fork.Path, forkDeltaName))
+	}
 	stateStart := time.Now()
 	running, err := st.Start(ctx, forkStateDir, stateLog)
 	if res.Cost != nil {
@@ -407,14 +413,25 @@ func (p *Project) run(ctx context.Context, c *config.Config, snap SnapshotMeta, 
 		return dumpRunningBefore(ctx, snap.State.Type, st, running, forkStateDir)
 	}
 	var beforeTables []state.Table
-	fromSnapshot := n == 1 && len(c.Run.Setup) == 0 && cache.matches(&snap)
+	first := n == 1 && len(c.Run.Setup) == 0
+	if first && capture == nil && tryDelta(&snap) {
+		if base, current, ok := p.readDelta(ctx, &snap, st, forkStateDir); ok && len(diff.Compute(base, current)) == 0 {
+			cache, _ = p.prepareSnapshot(ctx, &snap)
+		}
+	}
+	fromSnapshot := first && cache.matches(&snap)
 	beforeOK := fromSnapshot
 	if fromSnapshot {
 		beforeTables = cache.tables
+		if capture != nil && snap.State.Type == "sqlite" && fork.Method == clone.Copy && !fork.Pooled &&
+			fork.DiskBytes >= 16<<20 && os.Getenv("DOPPEL_SQLITE_WRITEBACK") == "1" {
+			defer startSQLiteWriteback(forkStateDir, snap.State.Databases)()
+		}
 	}
 	runErr := p.runSession(ctx, c, fork, running, dumpBefore, clk, scenario, n, res, t, hooks, &beforeTables, &beforeOK)
 	var afterTables []state.Table
 	afterOK := false
+	liveCapture := false
 	var stopErr error
 	stopped = true
 	tdStart := time.Now()
@@ -423,8 +440,17 @@ func (p *Project) run(ctx context.Context, c *config.Config, snap SnapshotMeta, 
 			dumpCtx, cancel := context.WithTimeout(ctx, 30*time.Second)
 			afterTables, afterOK, stopErr = ld.DumpAndStop(dumpCtx)
 			cancel()
+			liveCapture = afterOK
 		} else {
 			stopErr = running.Stop()
+			if stopErr == nil && fromSnapshot && cache.deferred != nil {
+				beforeTables, afterTables, afterOK = p.readDelta(ctx, &snap, st, forkStateDir)
+				if !afterOK {
+					var err error
+					beforeTables, err = cache.full()
+					beforeOK = err == nil
+				}
+			}
 		}
 		if stopErr == nil && !afterOK {
 			if dumpAdapter, aerr := adapters.New(snap.State, nil); aerr == nil {
@@ -452,9 +478,16 @@ func (p *Project) run(ctx context.Context, c *config.Config, snap SnapshotMeta, 
 	}
 	var changes diff.Changes
 	res.Coverage, changes = coverageAndChanges(calls, fakes.ConfiguredServices(c.Fakes), beforeTables, afterTables, callsOK, beforeOK && afterOK)
+	if n == 1 && afterOK && (capture == nil || capture.keep) {
+		if fromSnapshot && beforeOK && (liveCapture || tryDelta(&snap)) {
+			p.cacheForkDelta(ctx, &snap, fork, changes, nil)
+		} else if liveCapture {
+			p.cacheForkDelta(ctx, &snap, fork, nil, afterTables)
+		}
+	}
 	if afterOK && capture != nil {
-		*capture = preparedFork{ok: true, runs: n, createdAt: fork.CreatedAt}
-		if fromSnapshot {
+		*capture = preparedFork{ok: true, runs: n, createdAt: fork.CreatedAt, calls: calls, callsOK: callsOK}
+		if fromSnapshot && beforeOK {
 			capture.changes = changes
 		} else {
 			capture.tables = afterTables

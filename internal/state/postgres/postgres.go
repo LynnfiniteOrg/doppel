@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"crypto/sha256"
+	"encoding/binary"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -186,25 +187,58 @@ func (s State) initDBDirect(ctx context.Context, bin, dir string, log io.Writer)
 	return nil
 }
 
+type copyReadMode uint8
+
+const (
+	ordinaryRead copyReadMode = iota
+	verifiedOnly
+	verifyOrRead
+)
+
 func (s State) DumpReadOnly(ctx context.Context, dir string, log io.Writer) ([]state.Table, error) {
+	tables, _, err := s.dumpCopy(ctx, dir, log, ordinaryRead)
+	return tables, err
+}
+
+func (s State) CaptureSnapshotCopy(ctx context.Context, dir string) ([]state.Table, bool) {
+	tables, verified, err := s.dumpCopy(ctx, dir, io.Discard, verifiedOnly)
+	return tables, verified && err == nil
+}
+
+func (s State) DumpComparisonCopy(ctx context.Context, dir string) ([]state.Table, bool, error) {
+	return s.dumpCopy(ctx, dir, io.Discard, verifyOrRead)
+}
+
+func (s State) dumpCopy(ctx context.Context, dir string, log io.Writer, mode copyReadMode) ([]state.Table, bool, error) {
 	tmp, err := os.MkdirTemp("", "doppel-dump-")
 	if err != nil {
-		return nil, err
+		return nil, false, err
 	}
 	defer os.RemoveAll(tmp)
 	work := filepath.Join(tmp, "state")
 	if _, err := clone.DirWithOptions(dir, work, clone.Options{Skip: state.SkipPostgresTransient}); err != nil {
-		return nil, err
+		return nil, false, err
 	}
 	running, err := s.Start(ctx, work, log)
 	if err != nil {
-		return nil, err
+		return nil, false, err
+	}
+	srv := running.(*server)
+	if mode != ordinaryRead {
+		tables, xmax, ok := srv.captureLiveDump(ctx)
+		if ok || mode == verifiedOnly {
+			tables, verified, err := srv.stopAfterCapture(tables, xmax, ok)
+			if mode == verifyOrRead && !verified && err == nil {
+				return s.dumpCopy(ctx, dir, log, ordinaryRead)
+			}
+			return tables, verified, err
+		}
 	}
 	tables, err := running.Dump(ctx)
-	if serr := running.(*server).stopImmediate(); err == nil && serr != nil {
+	if serr := srv.stopImmediate(); err == nil && serr != nil {
 		err = fmt.Errorf("stop: %w", serr)
 	}
-	return tables, err
+	return tables, false, err
 }
 
 const maxConfHashBytes = 1 << 20
@@ -951,11 +985,13 @@ func (s *server) captureLiveDump(ctx context.Context) ([]state.Table, string, bo
 			  AND a.attnum > '0'
 			  AND NOT a.attisdropped
 			  AND (
-				a.atttypid >= '16384'
-				OR t.typname LIKE 'reg%'
-				OR elem.typname LIKE 'reg%'
-				OR t.typtype NOT IN ('b', 'r', 'm')
+				elem.typname LIKE 'reg%'
 				OR (elem.oid IS NOT NULL AND elem.typtype NOT IN ('b', 'r', 'm'))
+				OR NOT (
+					(a.atttypid < '16384' AND t.typtype IN ('b', 'r', 'm') AND t.typname NOT LIKE 'reg%')
+					OR (t.typtype = 'e' AND t.typelem = '0'
+					    AND t.typoutput = 'pg_catalog.enum_out'::pg_catalog.regproc)
+				)
 			  )
 		)`).Scan(&hasCustomSerialization); err != nil || hasCustomSerialization {
 		return nil, "", false
@@ -980,8 +1016,10 @@ func dumpConnReadOnly(ctx context.Context, conn *pgx.Conn) ([]state.Table, error
 }
 
 func (s *server) DumpAndStop(ctx context.Context) ([]state.Table, bool, error) {
-	s.closePredConn()
-	tables, beforeXmax, ok := s.captureLiveDump(ctx)
+	return s.stopAfterCapture(s.captureLiveDump(ctx))
+}
+
+func (s *server) stopAfterCapture(tables []state.Table, beforeXmax string, ok bool) ([]state.Table, bool, error) {
 	if beforeStopHook != nil {
 		beforeStopHook(ok)
 	}
@@ -1231,13 +1269,14 @@ func dumpConnMode(ctx context.Context, conn *pgx.Conn, readOnly bool) ([]state.T
 		    WHERE i.indrelid = c.oid AND i.indisprimary
 		    ORDER BY pg_catalog.array_position(i.indkey::pg_catalog.int2[], a.attnum)
 		  ), ARRAY[]::pg_catalog.text[]),
-		  COALESCE(ARRAY(
-		    SELECT a.attname::pg_catalog.text
+		  cols.names, cols.types
+		FROM pg_catalog.pg_class c JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace
+		CROSS JOIN LATERAL (
+		    SELECT pg_catalog.array_agg(a.attname::pg_catalog.text ORDER BY a.attnum) AS names,
+		           pg_catalog.array_agg(a.atttypid ORDER BY a.attnum) AS types
 		    FROM pg_catalog.pg_attribute a
 		    WHERE a.attrelid = c.oid AND a.attnum > 0 AND NOT a.attisdropped
-		    ORDER BY a.attnum
-		  ), ARRAY[]::pg_catalog.text[])
-		FROM pg_catalog.pg_class c JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace
+		) cols
 		WHERE c.relkind IN ('r', 'p')
 		  AND n.nspname NOT IN ('pg_catalog', 'information_schema')
 		  AND n.nspname NOT LIKE 'pg_toast%'
@@ -1248,11 +1287,14 @@ func dumpConnMode(ctx context.Context, conn *pgx.Conn, readOnly bool) ([]state.T
 	type rel struct {
 		schema, name string
 		key, cols    []string
+		types        []uint32
+		projection   string
 	}
 	var rels []rel
+	utf8 := conn.PgConn().ParameterStatus("client_encoding") == "UTF8" && conn.PgConn().ParameterStatus("server_encoding") == "UTF8"
 	for rows.Next() {
 		var r rel
-		if err := rows.Scan(&r.schema, &r.name, &r.key, &r.cols); err != nil {
+		if err := rows.Scan(&r.schema, &r.name, &r.key, &r.cols, &r.types); err != nil {
 			rows.Close()
 			return nil, err
 		}
@@ -1261,6 +1303,9 @@ func dumpConnMode(ctx context.Context, conn *pgx.Conn, readOnly bool) ([]state.T
 		}
 		if r.cols == nil {
 			r.cols = []string{}
+		}
+		if utf8 {
+			r.projection = directDumpProjection(r.cols, r.types)
 		}
 		rels = append(rels, r)
 	}
@@ -1280,7 +1325,11 @@ func dumpConnMode(ctx context.Context, conn *pgx.Conn, readOnly bool) ([]state.T
 			batch.Queue("BEGIN TRANSACTION READ ONLY")
 		}
 		for _, r := range chunk {
-			batch.Queue("SELECT pg_catalog.row_to_json(t)::pg_catalog.text FROM " + pgx.Identifier{r.schema, r.name}.Sanitize() + " t")
+			projection := "pg_catalog.row_to_json(t)::pg_catalog.text"
+			if r.projection != "" {
+				projection = r.projection
+			}
+			batch.Queue("SELECT " + projection + " FROM " + pgx.Identifier{r.schema, r.name}.Sanitize() + " t")
 		}
 		if readOnly {
 			batch.Queue("ROLLBACK")
@@ -1306,7 +1355,12 @@ func dumpConnMode(ctx context.Context, conn *pgx.Conn, readOnly bool) ([]state.T
 				}
 				return nil, fmt.Errorf("table %s: %w", name, err)
 			}
-			data, err := readDumpRows(qrows)
+			var data []state.Row
+			if r.projection != "" {
+				data, err = readDirectRows(qrows, r.cols, r.types)
+			} else {
+				data, err = readDumpRows(qrows)
+			}
 			if err != nil {
 				br.Close()
 				if readOnly {
@@ -1356,11 +1410,7 @@ func readDumpRows(rows pgx.Rows) ([]state.Row, error) {
 		return nil
 	}
 	for rows.Next() {
-		var raw []byte
-		if err := rows.Scan(&raw); err != nil {
-			return nil, err
-		}
-		buf.Write(raw)
+		buf.Write(rows.RawValues()[0])
 		buf.WriteByte('\n')
 		pending++
 		if buf.Len() >= dumpDecodeChunkBytes {
@@ -1376,4 +1426,92 @@ func readDumpRows(rows pgx.Rows) ([]state.Row, error) {
 		return nil, err
 	}
 	return out, nil
+}
+
+func dumpWireType(oid uint32) uint32 {
+	switch oid {
+	case pgtype.TextOID, pgtype.VarcharOID, pgtype.BoolOID, pgtype.Int2OID, pgtype.Int4OID, pgtype.Int8OID:
+		return oid
+	case pgtype.TimestampOID, pgtype.TimestamptzOID, pgtype.DateOID, pgtype.NumericOID, pgtype.Float4OID, pgtype.Float8OID, pgtype.UUIDOID:
+		return pgtype.JSONOID
+	default:
+		return 0
+	}
+}
+
+func directDumpProjection(cols []string, types []uint32) string {
+	if len(cols) == 0 || len(cols) != len(types) {
+		return ""
+	}
+	projection := make([]string, len(cols))
+	for i, oid := range types {
+		id := pgx.Identifier{"t", cols[i]}.Sanitize()
+		switch dumpWireType(oid) {
+		case 0:
+			return ""
+		case pgtype.JSONOID:
+			id = "pg_catalog.to_json(" + id + ")"
+		}
+		projection[i] = id
+	}
+	return strings.Join(projection, ",")
+}
+
+func readDirectRows(rows pgx.Rows, cols []string, types []uint32) ([]state.Row, error) {
+	defer rows.Close()
+	out := []state.Row{}
+	fields := rows.FieldDescriptions()
+	if len(fields) != len(cols) {
+		return nil, errors.New("column count changed during dump")
+	}
+	for i, field := range fields {
+		if field.DataTypeOID != dumpWireType(types[i]) {
+			return nil, fmt.Errorf("column %s changed type during dump", cols[i])
+		}
+	}
+	prev := make([]any, len(cols))
+	for rows.Next() {
+		row := make(state.Row, len(cols))
+		for i, b := range rows.RawValues() {
+			if b == nil {
+				row[cols[i]] = nil
+				continue
+			}
+			switch fields[i].DataTypeOID {
+			case pgtype.BoolOID:
+				row[cols[i]] = b[0] == 1 || b[0] == 't'
+				continue
+			case pgtype.Int2OID, pgtype.Int4OID, pgtype.Int8OID:
+				if fields[i].Format == pgx.TextFormatCode {
+					row[cols[i]] = json.Number(b)
+				} else {
+					var n int64
+					switch len(b) {
+					case 2:
+						n = int64(int16(binary.BigEndian.Uint16(b)))
+					case 4:
+						n = int64(int32(binary.BigEndian.Uint32(b)))
+					case 8:
+						n = int64(binary.BigEndian.Uint64(b))
+					default:
+						return nil, fmt.Errorf("invalid integer for column %s", cols[i])
+					}
+					row[cols[i]] = json.Number(strconv.FormatInt(n, 10))
+				}
+				continue
+			case pgtype.JSONOID:
+				if len(b) < 2 || b[0] != '"' {
+					row[cols[i]] = json.Number(b)
+					continue
+				}
+				b = b[1 : len(b)-1]
+			}
+			if s, ok := prev[i].(string); !ok || s != string(b) {
+				prev[i] = string(b)
+			}
+			row[cols[i]] = prev[i]
+		}
+		out = append(out, row)
+	}
+	return out, rows.Err()
 }

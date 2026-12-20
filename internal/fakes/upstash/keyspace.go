@@ -23,11 +23,42 @@ type entry struct {
 	typ      string
 	str      string
 	hash     *orderedHash
-	list     []string
+	listData []string
+	listHead int
 	set      map[string]struct{}
 	zset     map[string]float64
 	zorder   []zmember
 	expireAt int64
+}
+
+func (e *entry) list() []string { return e.listData[e.listHead:] }
+
+func (e *entry) pushLeft(values ...string) {
+	if e.listHead < len(values) {
+		list := e.list()
+		e.listHead = max(len(list), len(values))
+		e.listData = make([]string, e.listHead+len(list))
+		copy(e.listData[e.listHead:], list)
+	}
+	for _, v := range values {
+		e.listHead--
+		e.listData[e.listHead] = v
+	}
+}
+
+func (e *entry) pop(left bool) string {
+	i := len(e.listData) - 1
+	if left {
+		i = e.listHead
+	}
+	v := e.listData[i]
+	e.listData[i] = ""
+	if left {
+		e.listData = e.listData[1:]
+	} else {
+		e.listData = e.listData[:i]
+	}
+	return v
 }
 
 type orderedHash struct {
@@ -93,7 +124,7 @@ func (e *entry) empty() bool {
 	case typeHash:
 		return e.hash.len() == 0
 	case typeList:
-		return len(e.list) == 0
+		return len(e.list()) == 0
 	case typeSet:
 		return len(e.set) == 0
 	case typeZSet:
@@ -214,8 +245,9 @@ func saveDatabase(d *database, now int64) []savedKey {
 				s.Fields = append(s.Fields, [2]bstr{bstr(f), bstr(e.hash.values[f])})
 			}
 		case typeList:
-			for _, v := range e.list {
-				s.Items = append(s.Items, bstr(v))
+			s.Items = make([]bstr, len(e.list()))
+			for i, v := range e.list() {
+				s.Items[i] = bstr(v)
 			}
 		case typeSet:
 			for _, v := range e.sortedSet() {
@@ -246,8 +278,9 @@ func loadDatabase(keys []savedKey) (*database, error) {
 				e.hash.set(string(f[0]), string(f[1]))
 			}
 		case typeList:
-			for _, v := range s.Items {
-				e.list = append(e.list, string(v))
+			e.listData = make([]string, len(s.Items))
+			for i, v := range s.Items {
+				e.listData[i] = string(v)
 			}
 		case typeSet:
 			e.set = map[string]struct{}{}

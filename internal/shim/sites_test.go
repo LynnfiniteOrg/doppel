@@ -160,6 +160,44 @@ func TestNodeShimCallSiteNames(t *testing.T) {
 	}
 }
 
+func TestNodeShimDirectDrawCallSites(t *testing.T) {
+	env := nodeEnv(t)
+	dir := sitesDir(t)
+	const key = "s/run/1/app"
+	const script = `
+const assert = require("node:assert/strict");
+const { randomUUID } = require("node:crypto");
+const prepare = Error.prepareStackTrace = () => "custom";
+Error.stackTraceLimit = 3;
+const recur = eval("(function f(n) { return n ? f(n-1) : [String(Math.random()), randomUUID()]; })\n//# sourceURL=label.js");
+const near = recur(19), far = recur(20);
+const capture = Error.captureStackTrace;
+const seen = [];
+Error.captureStackTrace = (holder, skip) => {
+  seen.push([skip.name, Error.stackTraceLimit]);
+  capture(holder, skip);
+};
+const direct = [String(Math.random()), randomUUID()];
+Error.captureStackTrace = capture;
+assert.deepEqual(seen, [["callerSite", 5], ["callerSite", 5]]);
+assert.equal(Error.prepareStackTrace, prepare);
+assert.equal(Error.stackTraceLimit, 3);
+console.log(JSON.stringify([...near, ...direct, ...far]));
+`
+	if err := os.WriteFile(filepath.Join(dir, "draws.cjs"), []byte(script), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	var got []string
+	if err := json.Unmarshal([]byte(runIn(t, dir, with(env, "DOPPEL_SEED="+key), "draws.cjs")), &got); err != nil {
+		t.Fatal(err)
+	}
+	want := streamDraws(t, env, dir, key+"#draws.cjs", "math", "uuid", "math", "uuid")
+	want = append(want, streamDraws(t, env, dir, key, "math", "uuid")...)
+	if !reflect.DeepEqual(got, want) {
+		t.Errorf("through eval and a patched capture hook: got %q, want %q", got, want)
+	}
+}
+
 func TestNodeShimStreamsSettingReachesChildren(t *testing.T) {
 	env := nodeEnv(t)
 	dir := t.TempDir()

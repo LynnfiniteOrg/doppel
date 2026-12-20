@@ -29,6 +29,7 @@
 // With fortification, glibc's headers define open, read, and fread inline, and this file defines them.
 #undef _FORTIFY_SOURCE
 #define _GNU_SOURCE
+#include <dlfcn.h>
 #include <errno.h>
 #include <fcntl.h>
 #include <limits.h>
@@ -79,9 +80,27 @@ static void now(int64_t *sec, long *nsec) {
 static void map_clock(const char *path) {
   int fd = open(path, O_RDONLY | O_CLOEXEC);
   if (fd < 0) return;
+  struct stat st;
+  if (fstat(fd, &st) || !S_ISREG(st.st_mode) || st.st_size < (off_t)sizeof(int64_t)) {
+    close(fd);
+    return;
+  }
   void *m = mmap(NULL, sizeof(int64_t), PROT_READ, MAP_SHARED, fd, 0);
   close(fd);
-  if (m != MAP_FAILED) clock_file = m;
+  if (m == MAP_FAILED) return;
+  clock_file = m;
+  // Let the Node preload use its original Date.now for this mapping. The process
+  // and file identities distinguish a new child or a replaced clock file.
+  const char *options = getenv("NODE_OPTIONS");
+  if (!options || !strstr(options, "/node.cjs\"")) return;
+  if (!dlsym(RTLD_DEFAULT, "napi_get_version")) {
+    dlerror(); // Other runtimes inherit NODE_OPTIONS too.
+    return;
+  }
+  char id[80];
+  snprintf(id, sizeof(id), "%ld:%llu:%llu", (long)getpid(),
+           (unsigned long long)st.st_dev, (unsigned long long)st.st_ino);
+  setenv("DOPPEL_INTERNAL_MAPPED_CLOCK", id, 1);
 }
 
 // days_from_civil counts days from 1970-01-01 to a proleptic Gregorian date.
@@ -801,7 +820,6 @@ INTERPOSE(doppel_ungetc, ungetc);
 
 // Linux: these definitions come before libc's in symbol lookup; other clocks go to the next
 // definition, libc's.
-#include <dlfcn.h>
 
 // Deep binding would let a plugin bypass preloaded clock functions (Prisma uses it).
 // Keep normal loader symbol ordering while the fixed clock is active.

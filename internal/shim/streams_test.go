@@ -89,7 +89,7 @@ type streamLine struct {
 	UUID string  `json:"uuid"`
 }
 
-func nodeEnv(t *testing.T, extra ...string) []string {
+func nodeEnv(t testing.TB, extra ...string) []string {
 	t.Helper()
 	if _, err := exec.LookPath("node"); err != nil {
 		t.Skip("node is not installed")

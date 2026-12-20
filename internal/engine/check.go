@@ -312,32 +312,10 @@ func (p *Project) Check(ctx context.Context, o CheckOptions) (*CheckResult, erro
 	}
 	outcomes := make([]scenarioOutcome, len(picks))
 	disks := newDiskTracker()
-	recordFork := func(out *scenarioOutcome, fStart time.Time, m *ForkMeta, err error) error {
-		if err != nil || m == nil {
-			return err
-		}
-		out.forksCreated++
-		if m.Pooled {
-			out.pooledForks++
-		}
-		if out.cloneMethod == "" {
-			out.cloneMethod = m.Method
-		}
-		out.forkMS += time.Since(fStart).Milliseconds()
-		out.initialDisk += m.DiskBytes
-		if out.forkBytes == nil {
-			out.forkBytes = map[string]int64{}
-		}
-		out.forkBytes[m.Name] = m.DiskBytes
-		disks.set(m.Name, m.DiskBytes)
-		return nil
-	}
 	firstWave := min(o.Parallel, len(runnable))
 	for _, i := range runnable[:firstWave] {
-		errs[i] = forkScenario(&res.Scenarios[i], names[i], o.Control, func(name string) error {
-			fStart := time.Now()
-			m, err := p.forkSnapshot(snap, name)
-			return recordFork(&outcomes[i], fStart, m, err)
+		errs[i] = p.createCheckForks(snap, &res.Scenarios[i], names[i], o.Control, &outcomes[i], disks, func(name string) (*ForkMeta, error) {
+			return p.forkSnapshot(snap, name)
 		})
 	}
 	same := sameCheckout(baseConfig.Dir, branchConfig.Dir)
@@ -395,10 +373,8 @@ func (p *Project) Check(ctx context.Context, o CheckOptions) (*CheckResult, erro
 				s.Forks = []string{}
 			}
 		} else if n >= firstWave {
-			errs[i] = forkScenario(&res.Scenarios[i], names[i], o.Control, func(name string) error {
-				fStart := time.Now()
-				m, err := p.forkBuildOf(ctx, snap, name)
-				return recordFork(&outcomes[i], fStart, m, err)
+			errs[i] = p.createCheckForks(snap, &res.Scenarios[i], names[i], o.Control, &outcomes[i], disks, func(name string) (*ForkMeta, error) {
+				return p.forkBuildOf(ctx, snap, name)
 			})
 			held = cr.keeper.forked(errs[i] == nil)
 		}
@@ -586,6 +562,52 @@ func (p *Project) checkSnapshotNeeds(ctx context.Context, o CheckOptions, res *C
 		return false, false, "", nil
 	}
 	return true, false, "", nil
+}
+
+func (p *Project) createCheckForks(snap *SnapshotMeta, s *ScenarioCheckResult, names checkFork, control string, out *scenarioOutcome, disks *diskTracker, create func(string) (*ForkMeta, error)) error {
+	start := time.Now()
+	parallel := false
+	if snap.DiskBytes >= 16<<20 && (snap.State.Type == "sqlite" || snap.State.Type == "postgres") {
+		_, err := p.ownPoolDir(snap.Name, false)
+		parallel = errors.Is(err, os.ErrNotExist)
+	}
+	var branch *ForkMeta
+	var branchErr error
+	var wg sync.WaitGroup
+	if parallel {
+		wg.Go(func() { branch, branchErr = create(names.branch) })
+	}
+	err := forkScenario(s, names, control, func(name string) error {
+		var m *ForkMeta
+		var err error
+		if parallel && name == names.branch {
+			wg.Wait()
+			m, err = branch, branchErr
+		} else {
+			m, err = create(name)
+		}
+		if err == nil {
+			out.recordFork(m, disks)
+			out.initialDisk += m.DiskBytes
+		}
+		return err
+	})
+	wg.Wait()
+	out.forkMS = time.Since(start).Milliseconds()
+	if err != nil && len(s.Forks) == 0 && branch != nil {
+		out.recordFork(branch, disks)
+		out.initialDisk += branch.DiskBytes
+		_, _, dropErr := p.removeForkIf(branch.Name, func(m ForkMeta) (bool, error) {
+			return !m.CreatedAt.Equal(branch.CreatedAt), nil
+		})
+		if dropErr != nil && !hasCode(dropErr, ErrForkNotFound) {
+			s.Kept = true
+			s.Forks = append(s.Forks, branch.Name)
+		} else {
+			disks.drop(branch.Name)
+		}
+	}
+	return err
 }
 
 func forkScenario(s *ScenarioCheckResult, f checkFork, control string, fork func(name string) error) error {
@@ -792,6 +814,21 @@ type scenarioOutcome struct {
 	forkBytes    map[string]int64
 }
 
+func (out *scenarioOutcome) recordFork(m *ForkMeta, disks *diskTracker) {
+	out.forksCreated++
+	if m.Pooled {
+		out.pooledForks++
+	}
+	if out.cloneMethod == "" {
+		out.cloneMethod = m.Method
+	}
+	if out.forkBytes == nil {
+		out.forkBytes = map[string]int64{}
+	}
+	out.forkBytes[m.Name] = m.DiskBytes
+	disks.set(m.Name, m.DiskBytes)
+}
+
 func (p *Project) checkScenario(ctx context.Context, cr *checkRun, i int, s *ScenarioCheckResult, request string, f checkFork, out *scenarioOutcome) (err error) {
 	o, snap, same, baseCheckout, branchCheckout := cr.o, cr.snap, cr.same, cr.baseCheckout, cr.branchCheckout
 	scenarioDisks := newDiskTracker()
@@ -872,7 +909,7 @@ func (p *Project) checkScenario(ctx context.Context, cr *checkRun, i int, s *Sce
 
 	prepared := cr.snapCache
 	var baseErr, branchErr, controlErr error
-	var baseDump, branchDump, controlDump preparedFork
+	baseDump, branchDump, controlDump := preparedFork{keep: o.Keep}, preparedFork{keep: o.Keep}, preparedFork{keep: o.Keep}
 	baseRun := func() {
 		s.Base, baseErr = p.runCoordinatedCached(ctx, f.base, RunOptions{Scenario: request, Code: o.Base, MaxConcurrentRuns: o.MaxConcurrentRuns}, baseCheckout, &baseDump, hooks, cr.snapCache)
 	}
@@ -928,9 +965,9 @@ func (p *Project) checkScenario(ctx context.Context, cr *checkRun, i int, s *Sce
 	diffStart := time.Now()
 	var r, plain *diff.Report
 	if always {
-		r, plain, err = p.comparePrepared(ctx, f.base, f.branch, f.control, prepared, preparedForks)
+		r, plain, err = p.comparePrepared(ctx, f.base, f.branch, f.control, prepared, preparedForks, true)
 	} else {
-		r, _, err = p.comparePrepared(ctx, f.base, f.branch, "", prepared, preparedForks)
+		r, _, err = p.comparePrepared(ctx, f.base, f.branch, "", prepared, preparedForks, false)
 	}
 	if err != nil {
 		return err
@@ -956,20 +993,9 @@ func (p *Project) checkScenario(ctx context.Context, cr *checkRun, i int, s *Sce
 		if ferr != nil {
 			return fail(ferr)
 		}
-		out.forksCreated++
-		if m.Pooled {
-			out.pooledForks++
-		}
-		if out.cloneMethod == "" {
-			out.cloneMethod = m.Method
-		}
 		out.forkMS += time.Since(fStart).Milliseconds()
-		if out.forkBytes == nil {
-			out.forkBytes = map[string]int64{}
-		}
-		out.forkBytes[m.Name] = m.DiskBytes
+		out.recordFork(m, cr.disks)
 		scenarioDisks.set(m.Name, m.DiskBytes)
-		cr.disks.set(m.Name, m.DiskBytes)
 		s.Forks = append(s.Forks, f.control)
 		cStart := time.Now()
 		controlRun()
@@ -980,7 +1006,7 @@ func (p *Project) checkScenario(ctx context.Context, cr *checkRun, i int, s *Sce
 		}
 		preparedForks[f.control] = controlDump
 		diffStart = time.Now()
-		if r, _, err = p.comparePrepared(ctx, f.base, f.branch, f.control, prepared, preparedForks); err != nil {
+		if r, _, err = p.comparePrepared(ctx, f.base, f.branch, f.control, prepared, preparedForks, false); err != nil {
 			return fail(err)
 		}
 		out.took = time.Since(diffStart)

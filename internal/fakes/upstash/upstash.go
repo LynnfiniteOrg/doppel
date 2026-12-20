@@ -264,17 +264,20 @@ func (f *Fake) redis(r *http.Request, raw []byte, host string) reply {
 		if err := decodeJSON(raw, &cmds); err != nil || len(cmds) == 0 {
 			return jsonReply(400, map[string]string{"error": "ERR " + r.URL.Path[1:] + " takes a JSON array of commands, each an array"})
 		}
-		var all [][]string
-		for _, cmd := range cmds {
+		all := make([][]string, len(cmds))
+		recordedReq := make([]any, len(cmds))
+		for i, cmd := range cmds {
 			args, err := argStrings(cmd)
 			if err != nil {
 				return jsonReply(400, map[string]string{"error": err.msg})
 			}
-			all = append(all, args)
-		}
-		recordedReq := make([]any, len(all))
-		for i, args := range all {
-			recordedReq[i] = recordArgs(args)
+			all[i] = args
+			for j, arg := range args {
+				if _, ok := cmd[j].(string); !ok || len(arg) > recordLimit {
+					cmd[j] = recordString(arg)
+				}
+			}
+			recordedReq[i] = cmd
 		}
 		if r.URL.Path == "/multi-exec" {
 			for _, args := range all {
@@ -313,7 +316,7 @@ func (f *Fake) redis(r *http.Request, raw []byte, host string) reply {
 	}
 	body, recordedResp := result(c.exec(args), b64)
 	status := 200
-	if _, failed := body["error"]; failed {
+	if _, failed := recordedResp["error"]; failed {
 		status = 400
 	}
 	rep := jsonReply(status, body)
@@ -386,11 +389,15 @@ func pathArgs(r *http.Request, raw []byte) ([]string, error) {
 	return args, nil
 }
 
-func result(v any, b64 bool) (map[string]any, map[string]any) {
+type redisResult struct {
+	Value any `json:"result"`
+}
+
+func result(v any, b64 bool) (any, map[string]any) {
 	if err, isErr := v.(*redisError); isErr {
 		return map[string]any{"error": err.msg}, map[string]any{"error": err.msg}
 	}
-	return map[string]any{"result": encode(v, b64)}, map[string]any{"result": recordValue(v)}
+	return redisResult{encode(v, b64)}, map[string]any{"result": recordValue(v)}
 }
 
 func encode(v any, b64 bool) any {

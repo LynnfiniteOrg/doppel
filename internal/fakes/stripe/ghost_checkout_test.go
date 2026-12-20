@@ -182,6 +182,26 @@ func TestGhostCheckoutCollection(t *testing.T) {
 	}
 }
 
+func TestCheckoutCustomFieldKey(t *testing.T) {
+	for _, tc := range []struct {
+		key string
+		ok  bool
+	}{
+		{strings.Repeat("aA_0", 50), true},
+		{strings.Repeat("a", 201), false},
+		{"bad-key", false},
+		{"café", false},
+		{"", false},
+	} {
+		_, err := customFields([]any{map[string]any{
+			"key": tc.key, "type": "text", "label": map[string]any{"type": "custom", "custom": "Message"},
+		}})
+		if (err == nil) != tc.ok {
+			t.Errorf("key %q: err = %v, want valid = %v", tc.key, err, tc.ok)
+		}
+	}
+}
+
 func TestGhostCheckoutDonation(t *testing.T) {
 	h := newHarness(t, t.TempDir())
 	prod := h.ok("POST", "/v1/products", "name", "Support Ghost")

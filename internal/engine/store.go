@@ -209,7 +209,7 @@ func (p *Project) loadFork(name, canon string) (*ForkMeta, error) {
 	if err != nil {
 		return nil, err
 	}
-	done, failed, _ := p.completedRuns(canon)
+	done, failed, _, _ := p.completedRuns(canon)
 	m.Runs, m.FailedRuns = len(done), len(failed)
 	return m, nil
 }
@@ -248,10 +248,10 @@ func (p *Project) runDirs(fork string) ([]string, error) {
 	return dirs, nil
 }
 
-func (p *Project) completedRuns(fork string) (done, failed []string, err error) {
+func (p *Project) completedRuns(fork string) (done, failed []string, died int, err error) {
 	dirs, err := p.runDirs(fork)
 	if err != nil {
-		return nil, nil, err
+		return nil, nil, 0, err
 	}
 	for _, dir := range dirs {
 		var r RunResult
@@ -259,9 +259,12 @@ func (p *Project) completedRuns(fork string) (done, failed []string, err error) 
 			failed = append(failed, dir)
 		} else {
 			done = append(done, dir)
+			if r.AppExited {
+				died++
+			}
 		}
 	}
-	return done, failed, nil
+	return done, failed, died, nil
 }
 
 type Listing struct {

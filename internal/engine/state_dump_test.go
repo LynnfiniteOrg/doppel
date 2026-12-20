@@ -344,6 +344,13 @@ func TestStateDumpSkipsInvalidUTF8AndSymlinksAndOversized(t *testing.T) {
 }
 
 func TestCheckReusesLivePostgresDump(t *testing.T) {
+	t.Run("direct", func(t *testing.T) { checkLivePostgresDump(t, false, false) })
+	t.Run("branch setup", func(t *testing.T) { checkLivePostgresDump(t, true, false) })
+	t.Run("legacy snapshot", func(t *testing.T) { checkLivePostgresDump(t, true, true) })
+}
+
+func checkLivePostgresDump(t *testing.T, withSetup, legacy bool) {
+	t.Helper()
 	pgBin, err := postgres.BinDir()
 	if err != nil {
 		t.Skip(err)
@@ -375,12 +382,17 @@ fetch(process.env.APP_URL + "/health").then(r => {
   if (!r.ok) process.exit(1);
   execFileSync(process.env.PSQL_BIN, [process.env.DB_URL, "-v", "ON_ERROR_STOP=1", "-c", "INSERT INTO items VALUES (2, '%s')"]);
 });`, insertedValue)
+		setup := ""
+		if withSetup && insertedValue == "from-branch" {
+			setup = fmt.Sprintf(`"setup": [[%s, "${DOPPEL_DATABASE_URL}", "-v", "ON_ERROR_STOP=1", "-c", "UPDATE items SET v = 'setup' WHERE id = 1"]]`, psqlJSON)
+		}
 		cfg := fmt.Sprintf(`{
   "name": "live-dump-test",
   "state": { "type": "postgres", "database": "app" },
   "snapshot": {
     "setup": [[%s, "${DOPPEL_DATABASE_URL}", "-v", "ON_ERROR_STOP=1", "-c", "CREATE TABLE items (id int PRIMARY KEY, v text); INSERT INTO items VALUES (1, 'seed')"]]
   },
+  "run": {%s},
   "app": {
     "command": ["node", "server.cjs"],
     "env": { "PORT": "${DOPPEL_PORT}" },
@@ -392,7 +404,7 @@ fetch(process.env.APP_URL + "/health").then(r => {
       "env": { "APP_URL": "${DOPPEL_APP_URL}", "DB_URL": "${DOPPEL_DATABASE_URL}", "PSQL_BIN": %s }
     }
   }
-}`, string(psqlJSON), string(psqlJSON))
+}`, string(psqlJSON), setup, string(psqlJSON))
 		for name, body := range map[string]string{
 			"server.cjs":   serverJS,
 			"scenario.cjs": scenarioJS,
@@ -417,12 +429,39 @@ fetch(process.env.APP_URL + "/health").then(r => {
 	onPreparedForkHit = func(string) { hits.Add(1) }
 	t.Cleanup(func() { onPreparedForkHit = prev })
 
+	var original map[string]stateFileEntry
+	if legacy {
+		s, err := p.Snapshot(context.Background(), "base", SnapshotOptions{})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := removeStateDump(s.Path); err != nil {
+			t.Fatal(err)
+		}
+		original, err = scanStateMetadata(filepath.Join(s.Path, "state"))
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
 	res, err := p.Check(context.Background(), CheckOptions{Snapshot: "base", Code: branchDir, Keep: true})
 	if err != nil {
 		t.Fatalf("Check failed: %v", err)
 	}
-	if !res.Changed || res.Diff == nil || res.Diff.Equal || len(res.Diff.Database) != 1 {
-		t.Fatalf("expected 1 database diff from branch change, got %+v", res)
+	if legacy {
+		dir := p.snapshotDir("base")
+		if res.SnapshotBuilt || !stateFilesMatchMeta(filepath.Join(dir, "state"), original) {
+			t.Fatal("upgrading the cache must leave the original cluster untouched")
+		}
+		if _, err := os.Stat(filepath.Join(dir, stateDumpName)); err != nil {
+			t.Fatalf("missing verified snapshot dump: %v", err)
+		}
+	}
+	wantRows, wantSetup := 1, 0
+	if withSetup {
+		wantRows, wantSetup = 2, 1
+	}
+	if !res.Changed || res.Diff == nil || res.Diff.Equal || len(res.Diff.Database) != wantRows || len(res.Diff.Setup) != wantSetup {
+		t.Fatalf("expected %d row and %d setup differences, got %+v", wantRows, wantSetup, res.Diff)
 	}
 	if got := hits.Load(); got != 2 {
 		t.Fatalf("preparedFork hits = %d, want 2 (base and branch must reuse DumpAndStop live capture)", got)
@@ -436,8 +475,8 @@ fetch(process.env.APP_URL + "/health").then(r => {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if got := cacheHits.Load(); got != 1 {
-		t.Fatalf("persistent Postgres snapshot state dump cache hits = %d, want 1", got)
+	if got := cacheHits.Swap(0); got != int64(wantSetup) || !reflect.DeepEqual(standalone.Setup, res.Diff.Setup) {
+		t.Fatalf("expected a baseline read only for setup, hits=%d, setup=%+v", got, standalone.Setup)
 	}
 	wantJSON, err := json.Marshal(standalone.Database)
 	if err != nil {
@@ -450,6 +489,23 @@ fetch(process.env.APP_URL + "/health").then(r => {
 	if string(gotJSON) != string(wantJSON) {
 		t.Fatalf("live-reused Check database diff != standalone Diff:\ngot:  %s\nwant: %s", gotJSON, wantJSON)
 	}
+	clearDeltas := func() {
+		t.Helper()
+		for _, name := range []string{res.Base.Fork, res.Branch.Fork} {
+			if err := os.Remove(filepath.Join(p.forkDir(name), forkDeltaName)); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+	clearDeltas()
+	reloaded, err := p.Diff(context.Background(), res.Base.Fork, res.Branch.Fork, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := cacheHits.Load(); got != 1 || !reflect.DeepEqual(reloaded.Database, standalone.Database) || !reflect.DeepEqual(reloaded.Setup, standalone.Setup) {
+		t.Fatalf("uncached forks must use the snapshot dump once and preserve the report, hits=%d, database=%+v", got, reloaded.Database)
+	}
+	clearDeltas()
 	if err := removeStateDump(p.snapshotDir("base")); err != nil {
 		t.Fatal(err)
 	}
@@ -466,5 +522,49 @@ fetch(process.env.APP_URL + "/health").then(r => {
 	}
 	if string(uncachedJSON) != string(wantJSON) {
 		t.Fatalf("uncached Postgres Diff != cached Diff:\nuncached: %s\ncached:   %s", uncachedJSON, wantJSON)
+	}
+	if !missingSnapshotDump(p.snapshotDir("base")) {
+		t.Fatal("standalone comparison wrote to the snapshot")
+	}
+	for _, name := range []string{res.Base.Fork, res.Branch.Fork} {
+		var d forkDelta
+		if !readDumpFile(p.forkDir(name), forkDeltaName, &d) || d.Changes == nil {
+			t.Fatalf("comparison did not save verified changes for %s", name)
+		}
+		if withSetup && name == res.Branch.Fork && (d.Setup == nil || d.Setup.Summary["items"].Updated != 1) {
+			t.Fatalf("missing setup summary for %s: %+v", name, d.Setup)
+		}
+	}
+	repeated, err := p.Diff(t.Context(), res.Base.Fork, res.Branch.Fork, "")
+	if err != nil || !reflect.DeepEqual(repeated, standalone) {
+		t.Fatalf("reading old forks twice changed the report: %+v (%v)", repeated, err)
+	}
+	if legacy {
+		if !stateFilesMatchMeta(filepath.Join(p.snapshotDir("base"), "state"), original) {
+			t.Fatal("standalone comparison changed the snapshot cluster")
+		}
+		t.Run("run from retired snapshot", func(t *testing.T) {
+			ctx := context.Background()
+			f, err := p.Fork(ctx, "base", "retained")
+			if err != nil {
+				t.Fatal(err)
+			}
+			if _, err := p.Snapshot(ctx, "base", SnapshotOptions{Replace: true}); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := p.Run(ctx, f.Name, "default", baseDir); err != nil {
+				t.Fatal(err)
+			}
+			retired, current, err := p.snapshotBuild(f.Snapshot, f.SnapshotCreatedAt)
+			if err != nil || current {
+				t.Fatalf("expected retired build, current=%v, err=%v", current, err)
+			}
+			if _, ok := readStateDump(retired.Path, retired.State); !ok {
+				t.Fatal("missing verified dump for the retired build")
+			}
+			if _, err := os.Stat(filepath.Join(f.Path, forkDeltaName)); err != nil {
+				t.Fatal(err)
+			}
+		})
 	}
 }

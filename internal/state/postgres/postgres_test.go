@@ -119,6 +119,72 @@ func TestInitStartDump(t *testing.T) {
 	}
 }
 
+func TestDumpAndStopScalarEnums(t *testing.T) {
+	if _, err := BinDir(); err != nil {
+		t.Skip(err)
+	}
+	pgslot.Acquire(t)
+	ctx := context.Background()
+	dir := filepath.Join(t.TempDir(), "state")
+	s := State{Database: "app"}
+	if err := s.Init(ctx, dir, io.Discard); err != nil {
+		t.Fatal(err)
+	}
+	r, err := s.Start(ctx, dir, io.Discard)
+	if err != nil {
+		t.Fatal(err)
+	}
+	conn, err := pgx.Connect(ctx, r.Env()["DOPPEL_DATABASE_URL"])
+	if err != nil {
+		r.Stop()
+		t.Fatal(err)
+	}
+	_, err = conn.Exec(ctx, `
+		CREATE SCHEMA "Billing";
+		CREATE TYPE "Billing".region AS ENUM ('west', 'east');
+		CREATE TYPE "Billing"."Split Mode" AS ENUM ('null', 'true', '123', E'quote"\\line\nλ');
+		CREATE TABLE "Billing".modes (
+			id "Billing"."Split Mode" PRIMARY KEY,
+			previous "Billing"."Split Mode",
+			region "Billing".region NOT NULL DEFAULT 'west'
+		);
+		INSERT INTO "Billing".modes VALUES ('null', E'quote"\\line\nλ'), ('true', NULL), ('123', 'true');
+	`)
+	conn.Close(ctx)
+	if err != nil {
+		r.Stop()
+		t.Fatal(err)
+	}
+	live, ok, err := r.(state.LiveDumper).DumpAndStop(ctx)
+	if err != nil || !ok {
+		t.Fatalf("DumpAndStop for scalar enums: ok=%v err=%v", ok, err)
+	}
+	cloned, err := state.DumpCopy(ctx, s, dir, io.Discard)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !reflect.DeepEqual(live, cloned) {
+		t.Fatalf("DumpAndStop = %#v, DumpCopy = %#v", live, cloned)
+	}
+	compared, verified, err := s.DumpComparisonCopy(ctx, dir)
+	if err != nil || !verified || !reflect.DeepEqual(compared, cloned) {
+		t.Fatalf("enum comparison copy = %#v, verified=%v, err=%v", compared, verified, err)
+	}
+	if len(live) != 1 || live[0].Name != "Billing.modes" || !slices.Equal(live[0].Key, []string{"id"}) {
+		t.Fatalf("unexpected enum table: %#v", live)
+	}
+	got := map[any]any{}
+	for _, row := range live[0].Rows {
+		if row["region"] != "west" {
+			t.Fatalf("unexpected region: %v", row["region"])
+		}
+		got[row["id"]] = row["previous"]
+	}
+	if want := map[any]any{"null": "quote\"\\line\nλ", "true": nil, "123": "true"}; !reflect.DeepEqual(got, want) {
+		t.Fatalf("enum labels = %#v, want %#v", got, want)
+	}
+}
+
 func verifyReloadResetDeclined(t *testing.T, s State, dir string) {
 	t.Helper()
 	ctx := context.Background()
@@ -317,6 +383,10 @@ func TestDumpAndStopDeclinesUnsafeStates(t *testing.T) {
 		if len(tables) != 1 || tables[0].Name != "login_audit" || len(tables[0].Rows) != 1 {
 			t.Fatalf("expected exactly 1 login_audit row (from DumpCopy only), got %+v", tables)
 		}
+		compared, verified, err := s.DumpComparisonCopy(ctx, dir)
+		if err != nil || verified || !reflect.DeepEqual(tables, compared) {
+			t.Fatalf("login trigger comparison = %+v, verified=%v, err=%v", compared, verified, err)
+		}
 	})
 
 	t.Run("writer commits after live dump before stop", func(t *testing.T) {
@@ -432,6 +502,9 @@ func TestDumpAndStopDeclinesUnsafeStates(t *testing.T) {
 		if ok {
 			t.Fatal("DumpAndStop must decline live capture when a custom type/json cast exists")
 		}
+		if _, ok := s.CaptureSnapshotCopy(ctx, dir); ok {
+			t.Fatal("a custom JSON cast must also prevent caching a legacy snapshot")
+		}
 		r2, err := s.Start(ctx, dir, io.Discard)
 		if err != nil {
 			t.Fatal(err)
@@ -457,6 +530,10 @@ func TestDumpAndStopDeclinesUnsafeStates(t *testing.T) {
 		tables, err := state.DumpCopy(ctx, s, dir, io.Discard)
 		if err != nil {
 			t.Fatal(err)
+		}
+		compared, verified, err := s.DumpComparisonCopy(ctx, dir)
+		if err != nil || verified || !reflect.DeepEqual(compared, tables) {
+			t.Fatalf("unsafe comparison copy = %#v, verified=%v, err=%v", compared, verified, err)
 		}
 		foundCustom := false
 		for _, tbl := range tables {
@@ -588,6 +665,8 @@ func TestDumpAndStopDeclinesUnsafeStates(t *testing.T) {
 	}{
 		{"regclass column declines live capture", `CREATE TABLE refs (id int PRIMARY KEY, r regclass); INSERT INTO refs VALUES (1, 'refs'::regclass)`},
 		{"regclass array column declines live capture", `CREATE TABLE refs (id int PRIMARY KEY, rs regclass[]); INSERT INTO refs VALUES (1, ARRAY['refs'::regclass])`},
+		{"enum array column declines live capture", `CREATE TYPE mood AS ENUM ('a'); CREATE TABLE docs (moods mood[])`},
+		{"enum domain column declines live capture", `CREATE TYPE mood AS ENUM ('a'); CREATE DOMAIN status AS mood; CREATE TABLE docs (v status)`},
 		{"built-in composite catalog type declines live capture", `CREATE TABLE catrows (id int PRIMARY KEY, typ pg_catalog.pg_type)`},
 		{"built-in composite catalog type array declines live capture", `CREATE TABLE catrows (id int PRIMARY KEY, typs pg_catalog.pg_type[])`},
 	} {

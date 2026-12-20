@@ -874,3 +874,29 @@ func TestMovingClock(t *testing.T) {
 		t.Fatalf("keys expired by the time the run ends are not saved: %v", files)
 	}
 }
+
+func TestPipelineRecordsMixedArguments(t *testing.T) {
+	for _, path := range []string{"/pipeline", "/multi-exec"} {
+		t.Run(path[1:], func(t *testing.T) {
+			h := newHarness(t, t.TempDir())
+			long := strings.Repeat("x", recordLimit+1)
+			cmds := []any{a("SET", "n", 42), a("SET", "b", true), a("SET", "v", long), a("GET", "n"), a("GET", "unknown")}
+			status, reply := h.post(path, cmds, map[string]string{"Upstash-Encoding": "base64"})
+			raw, _ := json.Marshal(reply)
+			if status != 200 || string(raw) != `[{"result":"OK"},{"result":"OK"},{"result":"OK"},{"result":"NDI="},{"result":null}]` {
+				t.Fatalf("reply = %d %s", status, raw)
+			}
+			h.close()
+			calls, err := record.Load(h.calls)
+			if err != nil || len(calls) != 1 {
+				t.Fatalf("recording: %v (%d)", err, len(calls))
+			}
+			want, _ := json.Marshal([]any{a("SET", "n", "42"), a("SET", "b", "true"), a("SET", "v", recordString(long)), a("GET", "n"), a("GET", "unknown")})
+			got, _ := json.Marshal(calls[0].Request)
+			resp, _ := json.Marshal(calls[0].Response)
+			if string(got) != string(want) || string(resp) != `[{"result":"OK"},{"result":"OK"},{"result":"OK"},{"result":"42"},{"result":null}]` {
+				t.Fatalf("recorded request %s and reply %s", got, resp)
+			}
+		})
+	}
+}

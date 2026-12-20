@@ -3,6 +3,7 @@ package diff
 import (
 	"encoding/json"
 	"os"
+	"strconv"
 	"strings"
 	"testing"
 
@@ -616,5 +617,56 @@ func TestReportCostRoundTripsWithExtraSections(t *testing.T) {
 	}
 	if out.Cost == nil || out.Cost.A == nil || !out.Cost.A.Pooled || out.Cost.TotalDiskBytes != 2100 || out.Cost.PeakDiskBytes != 2300 {
 		t.Fatalf("round-tripped Cost = %#v, want %#v", out.Cost, in.Cost)
+	}
+}
+
+func TestRecipientRulesCheckBothSidesAndFields(t *testing.T) {
+	const rule = `{"expect":[
+		{"section":"emails","match":{"change":"changed","a":{"to":["old@example.test"],"subject":"First"},"b":{"to":["new@example.test"],"subject":"Second"},"fields":[{"path":"subject","a":"First","b":"Second"}]}},
+		{"section":"sms","match":{"change":"only_in_a","a":{"To":"5550101","Body":"one"},"b":null}}
+	]}`
+	email := func(old, next, subject string) ItemDiff {
+		return ItemDiff{Change: "changed",
+			A:      map[string]any{"to": []string{old}, "subject": "First"},
+			B:      map[string]any{"to": []string{next}, "subject": subject},
+			Fields: []Field{{Path: "subject", A: "First", B: subject}},
+		}
+	}
+	sms := func(to, body string) ItemDiff {
+		return ItemDiff{Change: "only_in_a", A: map[string]any{"To": to, "Body": body}}
+	}
+	report := &Report{
+		Emails: []ItemDiff{
+			email("old@example.test", "other@example.test", "Second"),
+			email("other@example.test", "new@example.test", "Second"),
+			email("old@example.test", "new@example.test", "Second"),
+			email("old@example.test", "new@example.test", "Unapproved"),
+		},
+		SMS: []ItemDiff{sms("5550102", "one"), sms("5550101", "two"), sms("5550101", "one")},
+	}
+	res := expectations(t, rule).Match(report, nil)
+	if len(res.Expected) != 2 || len(res.Unexpected) != 5 || len(res.Unmet) != 0 {
+		t.Fatalf("wrong matches: %+v", res)
+	}
+	if canonical(res.Expected[0].Difference) != canonical(jsonObject(report.Emails[2])) ||
+		canonical(res.Expected[1].Difference) != canonical(jsonObject(report.SMS[2])) {
+		t.Fatalf("approved another recipient or message: %+v", res.Expected)
+	}
+}
+
+func BenchmarkMatchNewsletter(b *testing.B) {
+	r := &Report{}
+	e := &Expectations{}
+	for i := range 3000 {
+		address := strconv.Itoa(i) + "@example.test"
+		message := map[string]any{"to": []any{address}, "subject": "News"}
+		r.Emails = append(r.Emails, ItemDiff{Change: "only_in_b", B: message})
+		e.rules = append(e.rules, Expectation{ID: address, Section: "emails", Count: 1,
+			Match: map[string]any{"change": "only_in_b", "a": nil, "b": message}})
+	}
+	for b.Loop() {
+		if res := e.Match(r, nil); !res.AsExpected || len(res.Expected) != len(r.Emails) {
+			b.Fatal("failed to match the newsletter")
+		}
 	}
 }

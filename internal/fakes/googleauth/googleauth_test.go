@@ -320,8 +320,8 @@ func checkIDToken(t *testing.T, a *Auth, tok string) map[string]any {
 }
 
 func TestCertificateIsStable(t *testing.T) {
-	if certificatePEM == "" || !strings.HasPrefix(certificatePEM, "-----BEGIN CERTIFICATE-----") {
-		t.Fatal(certificatePEM)
+	if cert := certificatePEM(); cert != certificatePEM() || !strings.HasPrefix(cert, "-----BEGIN CERTIFICATE-----") {
+		t.Fatal(cert)
 	}
 }
 

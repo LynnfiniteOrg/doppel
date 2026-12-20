@@ -92,3 +92,31 @@ func TestLargeSectionDiffsQuickly(t *testing.T) {
 		}
 	}
 }
+
+func repeatedOrders(name, stamp string, count int, edited bool) *Side {
+	s := &Side{Name: name, Calls: make([]record.Call, count)}
+	for i := range s.Calls {
+		amount := n("500")
+		if edited && i == count/2 {
+			amount = n("550")
+		}
+		s.Calls[i] = call("app", record.Response, "POST", "/orders",
+			map[string]any{"customer_id": n(fmt.Sprint(i))},
+			map[string]any{"amount": amount, "created_at": stamp, "status": "paid"})
+	}
+	return s
+}
+
+func BenchmarkControlRepeatedOrders(b *testing.B) {
+	const count = 200
+	a := repeatedOrders("a", "2026-01-05T09:00:01Z", count, false)
+	branch := repeatedOrders("b", "2026-01-05T09:00:02Z", count, true)
+	control := repeatedOrders("c", "2026-01-05T09:00:03Z", count, false)
+	b.ReportAllocs()
+	for b.Loop() {
+		r := Compare(a, branch, control)
+		if len(r.Responses) != 1 || len(r.Responses[0].Fields) != 1 || r.Responses[0].Fields[0].Path != "response.amount" {
+			b.Fatal("expected only the changed amount")
+		}
+	}
+}

@@ -43,7 +43,7 @@ func render(e *entry) rendering {
 		}
 		out = block("{", "}", lines)
 	case typeList:
-		out = stringArray(e.list)
+		out = stringArray(e.list())
 	case typeSet:
 		out = stringArray(e.sortedSet())
 	case typeZSet:

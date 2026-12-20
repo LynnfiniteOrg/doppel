@@ -884,6 +884,41 @@ func (e *Expectations) Match(r *Report, scenario *Finding) *ExpectationResult {
 	return res
 }
 
+type findingKey struct {
+	section, first, second string
+}
+
+func indexFinding(section string, m map[string]any) (findingKey, bool) {
+	key := findingKey{section: section}
+	switch section {
+	case "database":
+		if m["key"] == nil {
+			return key, false
+		}
+		key.first, _ = m["table"].(string)
+		key.second = canonical(m["key"])
+	case "files":
+		key.first, _ = m["path"].(string)
+	case "setup":
+		key.first, _ = m["table"].(string)
+	case "emails":
+		key.first = canonical(object(m["a"])["to"])
+		key.second = canonical(object(m["b"])["to"])
+	case "sms", "calls", "responses", "blocked":
+		field := "path"
+		if section == "sms" {
+			field = "To"
+		} else if section == "blocked" {
+			field = "host"
+		}
+		key.first, _ = object(m["a"])[field].(string)
+		key.second, _ = object(m["b"])[field].(string)
+	default:
+		return key, false
+	}
+	return key, true
+}
+
 func (e *Expectations) MatchScenarios(scenarios []ScenarioReport) (*ExpectationResult, []*ExpectationResult) {
 	var findings []Finding
 	compared := map[string]bool{}
@@ -901,25 +936,17 @@ func (e *Expectations) MatchScenarios(scenarios []ScenarioReport) (*ExpectationR
 	res := &ExpectationResult{Expected: []ExpectedFinding{}, Unexpected: []Finding{}, Unmet: []UnmetExpectation{}}
 	owner := make([]string, len(findings))
 	keys := make([]string, len(findings))
-	type rowID struct{ table, key string }
 	indices := make([]int, len(findings))
 	exact := map[string][]int{}
-	rows := map[rowID][]int{}
-	paths := map[string][]int{}
-	var needExact, needRows, needPaths bool
+	byIdentity := map[findingKey][]int{}
+	needed := map[string]bool{}
+	var needExact bool
 	for _, rule := range e.rules {
-		switch {
-		case rule.exact:
+		if rule.exact {
 			needExact = true
-		case rule.Section == "database" && rule.Match["key"] != nil:
-			needRows = true
-		case rule.Section == "files":
-			needPaths = true
+		} else {
+			needed[rule.Section] = true
 		}
-	}
-	row := func(m map[string]any) rowID {
-		table, _ := m["table"].(string)
-		return rowID{table, canonical(m["key"])}
 	}
 	for i, f := range findings {
 		indices[i] = i
@@ -927,13 +954,10 @@ func (e *Expectations) MatchScenarios(scenarios []ScenarioReport) (*ExpectationR
 			keys[i] = approvalKey(f)
 			exact[keys[i]] = append(exact[keys[i]], i)
 		}
-		switch {
-		case needRows && f.Section == "database":
-			k := row(f.Difference)
-			rows[k] = append(rows[k], i)
-		case needPaths && f.Section == "files":
-			path, _ := f.Difference["path"].(string)
-			paths[path] = append(paths[path], i)
+		if needed[f.Section] {
+			if k, ok := indexFinding(f.Section, f.Difference); ok {
+				byIdentity[k] = append(byIdentity[k], i)
+			}
 		}
 	}
 	for _, rule := range e.rules {
@@ -941,14 +965,10 @@ func (e *Expectations) MatchScenarios(scenarios []ScenarioReport) (*ExpectationR
 		distinct := map[string]bool{}
 		spans := map[string]bool{}
 		candidates := indices
-		switch {
-		case rule.exact:
+		if rule.exact {
 			candidates = exact[rule.key]
-		case rule.Section == "database" && rule.Match["key"] != nil:
-			candidates = rows[row(rule.Match)]
-		case rule.Section == "files":
-			path, _ := rule.Match["path"].(string)
-			candidates = paths[path]
+		} else if k, ok := indexFinding(rule.Section, rule.Match); ok {
+			candidates = byIdentity[k]
 		}
 		for _, i := range candidates {
 			f := findings[i]

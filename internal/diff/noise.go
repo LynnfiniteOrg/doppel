@@ -169,11 +169,11 @@ func pairUp(xs, ys []*entry, compatible func(x, y *entry) bool) (partner []int, 
 		for j, y := range ys {
 			index[by(y)] = append(index[by(y)], j)
 		}
-		var cands []cand
-		for i, x := range xs {
+		appendCandidates := func(dst []cand, i int) []cand {
 			if partner[i] >= 0 {
-				continue
+				return dst
 			}
+			x := xs[i]
 			for _, j := range index[by(x)] {
 				y := ys[j]
 				if used[j] || !ok(x, y) {
@@ -181,9 +181,81 @@ func pairUp(xs, ys []*entry, compatible func(x, y *entry) bool) (partner []int, 
 				}
 				s := score(x, y)
 				if atLeastHalf(s, x, y, max(len(x.leaves), len(y.leaves))) {
-					cands = append(cands, cand{i, j, s})
+					dst = append(dst, cand{i, j, s})
 				}
 			}
+			return dst
+		}
+
+		controls := controlList{entries: ys}
+		var positions map[*entry]int
+		uniqueWinner := func(x *entry) int {
+			if len(index[by(x)]) <= 16 {
+				return -1
+			}
+			matches := controls.matchingNonStringLeaf(x)
+			if len(matches) != 1 {
+				return -1
+			}
+			y := matches[0]
+			if by(x) != by(y) || !ok(x, y) {
+				return -1
+			}
+			s := score(x, y)
+			maxWithoutLeaf := float64(len(x.leaves) - 1)
+			if s <= maxWithoutLeaf+nearScores || !atLeastHalf(s, x, y, max(len(x.leaves), len(y.leaves))) {
+				return -1
+			}
+			if positions == nil {
+				positions = make(map[*entry]int, len(ys))
+				for j, y := range ys {
+					positions[y] = j
+				}
+			}
+			return positions[y]
+		}
+		distinctWinners := func() ([]cand, bool) {
+			claimed := make([]bool, len(ys))
+			var winners, row []cand
+			for i, x := range xs {
+				if partner[i] >= 0 {
+					continue
+				}
+				if j := uniqueWinner(x); j >= 0 && !used[j] && !claimed[j] {
+					claimed[j] = true
+					winners = append(winners, cand{i: i, j: j})
+					continue
+				}
+				row = appendCandidates(row[:0], i)
+				if len(row) == 0 {
+					continue
+				}
+				best, second := row[0], -1.0
+				for _, c := range row[1:] {
+					if c.s > best.s {
+						best, second = c, best.s
+					} else {
+						second = max(second, c.s)
+					}
+				}
+				if claimed[best.j] || best.s <= second+nearScores {
+					return nil, false
+				}
+				claimed[best.j] = true
+				winners = append(winners, best)
+			}
+			return winners, true
+		}
+		if winners, ok := distinctWinners(); ok {
+			for _, c := range winners {
+				partner[c.i], used[c.j] = c.j, true
+			}
+			return
+		}
+
+		var cands []cand
+		for i := range xs {
+			cands = appendCandidates(cands, i)
 		}
 		sort.SliceStable(cands, func(a, b int) bool {
 			ca, cb := cands[a], cands[b]
@@ -201,7 +273,7 @@ func pairUp(xs, ys []*entry, compatible func(x, y *entry) bool) (partner []int, 
 			used[c.j] = true
 			chosen := noiseOf(xs[c.i], ys[c.j])
 			for _, d := range own[c.i] {
-				if d.j != c.j && !used[d.j] && d.s > c.s-1e-9 && noiseOf(xs[c.i], ys[d.j]) != chosen {
+				if d.j != c.j && !used[d.j] && d.s > c.s-nearScores && noiseOf(xs[c.i], ys[d.j]) != chosen {
 					ambiguous[c.i] = true
 				}
 			}

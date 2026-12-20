@@ -21,7 +21,7 @@ var (
 	}
 	countKeys      = []string{"model", "messages", "system", "tools", "tool_choice", "thinking", "output_config", "output_format", "cache_control", "speed"}
 	notImplemented = []string{"container", "mcp_servers", "context_management", "compaction", "thread"}
-	toolName       = regexp.MustCompile(`^[a-zA-Z0-9_-]{1,128}$`)
+	toolName       = regexp.MustCompile(`^[a-zA-Z0-9_-]+$`)
 )
 
 func text(v any, at string) (string, *apiError) {
@@ -200,7 +200,7 @@ func parse(m object, h headers, count bool) (*llm.Request, *apiError) {
 			if name == "" {
 				return nil, invalid("tools.%d.custom.name: Field required", i)
 			}
-			if !toolName.MatchString(name) {
+			if len(name) > 128 || !toolName.MatchString(name) {
 				return nil, invalid("tools.%d.custom.name: String should match pattern '^[a-zA-Z0-9_-]{1,128}$'", i)
 			}
 			schema, ok := t["input_schema"].(map[string]any)

@@ -195,6 +195,20 @@ func writeStateDump(dir string, st config.State, tables []state.Table) error {
 	if err != nil {
 		return err
 	}
+	return writeDumpFile(dir, stateDumpName, stateDump{
+		Version: stateDumpVersion,
+		State:   st,
+		DumpEnv: currentStateDumpEnv(st),
+		Files:   entries,
+		Tables:  tables,
+	})
+}
+
+func writeDumpFile(dir, name string, value any) error {
+	return publishDumpFile(dir, name, value, false)
+}
+
+func publishDumpFile(dir, name string, value any, onlyIfMissing bool) error {
 	tmp, err := os.CreateTemp(dir, ".state.dump-*")
 	if err != nil {
 		return err
@@ -212,19 +226,16 @@ func writeStateDump(dir string, st config.State, tables []state.Table) error {
 		return err
 	}
 	lw := &limitWriter{w: gz, max: maxStateDumpBytes}
-	encErr := json.NewEncoder(lw).Encode(stateDump{
-		Version: stateDumpVersion,
-		State:   st,
-		DumpEnv: currentStateDumpEnv(st),
-		Files:   entries,
-		Tables:  tables,
-	})
+	encErr := json.NewEncoder(lw).Encode(value)
 	gzErr := gz.Close()
 	closeErr := tmp.Close()
 	if err := firstError(encErr, gzErr, closeErr); err != nil {
 		return err
 	}
-	if err := os.Rename(tmpName, filepath.Join(dir, stateDumpName)); err != nil {
+	if onlyIfMissing {
+		return os.Link(tmpName, filepath.Join(dir, name))
+	}
+	if err := os.Rename(tmpName, filepath.Join(dir, name)); err != nil {
 		return err
 	}
 	cleanup = false
@@ -235,44 +246,8 @@ func readStateDump(dir string, st config.State) ([]state.Table, bool) {
 	if stateDumpEnvBypassed(st) {
 		return nil, false
 	}
-	r, err := os.OpenRoot(dir)
-	if err != nil {
-		return nil, false
-	}
-	defer r.Close()
-	linfo, err := r.Lstat(stateDumpName)
-	if err != nil || !linfo.Mode().IsRegular() {
-		return nil, false
-	}
-	f, err := r.Open(stateDumpName)
-	if err != nil {
-		return nil, false
-	}
-	defer f.Close()
-	finfo, err := f.Stat()
-	if err != nil || !finfo.Mode().IsRegular() || !os.SameFile(linfo, finfo) {
-		return nil, false
-	}
-	gz, err := gzip.NewReader(f)
-	if err != nil {
-		return nil, false
-	}
-	defer gz.Close()
-	lr := &io.LimitedReader{R: gz, N: maxStateDumpBytes + 1}
-	dec := json.NewDecoder(lr)
-	dec.UseNumber()
 	var d stateDump
-	if err := dec.Decode(&d); err != nil || d.Version != stateDumpVersion || d.Files == nil {
-		return nil, false
-	}
-	var extra any
-	if !errors.Is(dec.Decode(&extra), io.EOF) {
-		return nil, false
-	}
-	if _, err := io.Copy(io.Discard, lr); err != nil || lr.N == 0 {
-		return nil, false
-	}
-	if err := gz.Close(); err != nil {
+	if !readDumpFile(dir, stateDumpName, &d) || d.Version != stateDumpVersion || d.Files == nil {
 		return nil, false
 	}
 	if !reflect.DeepEqual(d.State, st) || !reflect.DeepEqual(d.DumpEnv, currentStateDumpEnv(st)) {
@@ -285,6 +260,49 @@ func readStateDump(dir string, st config.State) ([]state.Table, bool) {
 		onStateDumpCacheHit(dir)
 	}
 	return d.Tables, true
+}
+
+func readDumpFile(dir, name string, value any) bool {
+	r, err := os.OpenRoot(dir)
+	if err != nil {
+		return false
+	}
+	defer r.Close()
+	linfo, err := r.Lstat(name)
+	if err != nil || !linfo.Mode().IsRegular() {
+		return false
+	}
+	f, err := r.Open(name)
+	if err != nil {
+		return false
+	}
+	defer f.Close()
+	finfo, err := f.Stat()
+	if err != nil || !finfo.Mode().IsRegular() || !os.SameFile(linfo, finfo) {
+		return false
+	}
+	gz, err := gzip.NewReader(f)
+	if err != nil {
+		return false
+	}
+	defer gz.Close()
+	lr := &io.LimitedReader{R: gz, N: maxStateDumpBytes + 1}
+	dec := json.NewDecoder(lr)
+	dec.UseNumber()
+	if err := dec.Decode(value); err != nil {
+		return false
+	}
+	var extra any
+	if !errors.Is(dec.Decode(&extra), io.EOF) {
+		return false
+	}
+	if _, err := io.Copy(io.Discard, lr); err != nil || lr.N == 0 {
+		return false
+	}
+	if err := gz.Close(); err != nil {
+		return false
+	}
+	return true
 }
 
 func openStateRoot(root string) (*os.Root, error) {
