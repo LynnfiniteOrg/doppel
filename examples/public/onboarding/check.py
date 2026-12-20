@@ -1,44 +1,57 @@
 """Run inside the disposable example image, with /base as the working directory."""
 
+import base64
 import json
 import os
 from pathlib import Path
 import shutil
 import subprocess
+from urllib.parse import urlencode
 
 app = os.environ["APP"]
 subprocess.run(["doppel", "init"], check=True)
 config = Path("doppel.json")
 draft = json.loads(config.read_text())
 
+request = {"method": "GET", "path": "/", "status": 200}
 if app == "rails":
     draft["env"].update(
         RAILS_ENV="test",
-        DISABLE_BOOTSNAP="1",
-        RUBYOPT="-rbundler/setup -rzeitwerk -rdoppel_shim",
+        SECRET_KEY_BASE="doppel-test-only",  # Prevent Rails from creating tmp/local_secret.txt.
+        BOOTSNAP_READONLY="1",
+        RUBYOPT="-rbundler/setup -rbootsnap/setup -rzeitwerk -rdoppel_shim",
+        SCHEMA="${DOPPEL_STATE_DIR}/schema.rb",
     )
-    draft["app"]["command"] = ["bundle", "exec", "puma", "-C", "-", "-b", "unix://${DOPPEL_APP_SOCKET}"]
+    # RUBYOPT already loads Bundler. Keep the migration and its schema dump on each fork.
+    draft["run"] = {"setup": [["ruby", "bin/rails", "db:migrate"]], "setup_isolated": True}
+    draft["app"]["command"] = ["ruby", "-S", "puma", "-C", "-", "-b", "unix://${DOPPEL_APP_SOCKET}"]
     draft["app"]["ready"]["path"] = "/up"
     draft["snapshot"]["setup"].append([
         "bundle", "exec", "rails", "runner", 'Product.create!(name: "Doppel", inventory_count: 0)'
     ])
-    Path("doppel-scenario.rb").write_text("""\
-require "net/http"
-url = URI(ENV.fetch("DOPPEL_APP_URL") + "/products/1/subscribers")
-response = Net::HTTP.post_form(url, "subscriber[email]" => "reader@example.org")
-abort "Unexpected status #{response.code}" unless response.code == "302"
-""")
+    form = urlencode({"subscriber[email]": "reader@example.org"})
+    request = {
+        "method": "POST", "path": "/products/1/subscribers", "status": 302,
+        "headers": {"Content-Type": ["application/x-www-form-urlencoded"]},
+        "body": base64.b64encode(form.encode()).decode(),
+    }
 elif app == "django":
     # The home page counts visits. Use the book list for readiness and skip the seed probe.
+    draft["run"]["setup"][0].insert(1, "-B")  # Read existing bytecode without writing into shared directories.
+    draft["run"]["setup_isolated"] = True
     draft["app"]["ready"]["path"] = "/catalog/books/"
     del draft["snapshot"]["seed"]
-    Path("doppel-scenario.py").write_text("""\
-import os
-from urllib.request import urlopen
+    request["path"] = "/catalog/"
+elif app == "next":
+    draft["app"]["command"] = ["node", ".next/standalone/server.js"]
+    draft["app"]["env"]["HOSTNAME"] = "127.0.0.1"
+    draft["env"]["NODE_COMPILE_CACHE"] = "/tmp/next-cache"
+else:
+    raise ValueError(app)
 
-with urlopen(os.environ["DOPPEL_APP_URL"] + "/catalog/") as response:
-    assert response.status == 200
-""")
+# A replay sends the request to the live app and checks its status in the CLI process.
+Path("doppel-request.json").write_text(json.dumps({"version": 1, "steps": [request]}, indent=2))
+draft["scenarios"]["default"] = {"replay": "doppel-request.json"}
 
 config.write_text(json.dumps(draft, indent=2))
 for path in Path(".").glob("doppel*"):

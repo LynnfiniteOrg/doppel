@@ -7,8 +7,10 @@ import { randomUUID } from "node:crypto";
 import { open, type DB } from "./db.ts";
 
 // The benchmark grows the number of rooms, customers and bookings together.
-// Keep the same time window and occupancy distribution at both scales.
-const scale = process.argv.includes("--benchmark-128x") ? 128 : 1;
+// Keep the same time window and occupancy distribution at every scale.
+const flag = process.argv.slice(2).find(arg => arg.startsWith("--benchmark-"));
+const scale = flag === undefined ? 1 : Number(/^--benchmark-(\d+)x$/.exec(flag)?.[1]);
+if (!Number.isSafeInteger(scale) || scale < 1) throw new Error("Expected a positive benchmark scale, e.g. --benchmark-128x");
 const counts = { rooms: 12 * scale, days: 75, hoursPerDay: 10, users: 2000 * scale, bookings: 5000 * scale };
 
 const firstNames = ["Ava", "Ben", "Chloe", "Daniel", "Elena", "Felix", "Grace", "Hugo", "Isla", "Jonas", "Kira", "Liam", "Maya", "Noah", "Olivia", "Priya", "Quinn", "Ravi", "Sofia", "Tom", "Uma", "Victor", "Wen", "Yusuf", "Zoe"];

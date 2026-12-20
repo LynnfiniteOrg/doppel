@@ -384,8 +384,16 @@ func TestStateContinues(t *testing.T) {
 	g := newRig(t, "")
 	g.form("/v3/mg.example.com/messages", url.Values{"from": {"a@mg.example.com"}, "to": {"b@example.com"}, "text": {"x"}})
 	g.finish()
+	legacy, err := json.MarshalIndent(g.f.data, "", "  ")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(g.file, legacy, 0o644); err != nil {
+		t.Fatal(err)
+	}
 	h := newRig(t, g.file)
-	_, out := h.form("/v3/mg.example.com/messages", url.Values{"from": {"a@mg.example.com"}, "to": {"b@example.com"}, "text": {"x"}})
+	const html = "<p>A & B</p>"
+	_, out := h.form("/v3/mg.example.com/messages", url.Values{"from": {"a@mg.example.com"}, "to": {"b@example.com"}, "html": {html}})
 	if out["id"] != "<20260105090000.000002@mg.example.com>" {
 		t.Fatalf("id: %v", out)
 	}
@@ -393,6 +401,36 @@ func TestStateContinues(t *testing.T) {
 		t.Fatalf("events: %v", got)
 	}
 	h.finish()
+	data, err := os.ReadFile(h.file)
+	if err != nil || !bytes.Contains(data, []byte(html)) {
+		t.Fatalf("expected literal HTML in the saved batch, read error: %v", err)
+	}
+	reopened := newRig(t, g.file)
+	same(t, reopened.f.data, h.f.data)
+	reopened.finish()
+}
+
+func TestBatchSubstitutionPreservesLiteralTextAndJSONValues(t *testing.T) {
+	got := Emails(map[string]any{
+		"to":   []any{"ada@example.com", "bob@example.com"},
+		"text": "Hi %recipient.name%%recipient.id%! %recipient.missing% / %recipient.bad key%",
+		"html": "<p>%recipient.data% %recipient.ok%</p>",
+		"recipient-variables": `{
+			"ada@example.com": {"name":"%recipient.id%", "id":9007199254740993, "data":{"url":"?a=1&b=2"}, "ok":true},
+			"bob@example.com": {"name":"Bob", "id":null, "data":[1,"<x>"], "ok":false}
+		}`,
+	})
+	if len(got) != 2 {
+		t.Fatalf("got %d emails", len(got))
+	}
+	for i, want := range []struct{ text, html string }{
+		{"Hi %recipient.id%9007199254740993! %recipient.missing% / %recipient.bad key%", `<p>{"url":"?a=1&b=2"} true</p>`},
+		{"Hi Bob! %recipient.missing% / %recipient.bad key%", `<p>[1,"<x>"] false</p>`},
+	} {
+		if got[i]["text"] != want.text || got[i]["html"] != want.html {
+			t.Errorf("recipient %d: text %q, html %q", i, got[i]["text"], got[i]["html"])
+		}
+	}
 }
 
 func TestBatchReplyToAndRepeatedEventFilters(t *testing.T) {

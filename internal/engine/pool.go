@@ -626,7 +626,8 @@ func (p *Project) warmOneStep(ctx context.Context, snapshot string, target int) 
 	}
 
 	buildDir := filepath.Join(poolDir, "building-"+randomHex(8))
-	method, err = clone.DirWithOptions(snap.Path, buildDir, forkCloneOptions(snap.State.Type))
+	var entryBytes int64
+	method, entryBytes, err = clone.DirWithSize(snap.Path, buildDir, forkCloneOptions(snap.State.Type))
 	if err != nil {
 		_, _, _ = p.movePoolEntryToTrash(buildDir)
 		return false, false, "", 0, len(readyNames), inv, err
@@ -639,7 +640,6 @@ func (p *Project) warmOneStep(ctx context.Context, snapshot string, target int) 
 		_, _, _ = p.movePoolEntryToTrash(buildDir)
 		return false, false, "", 0, len(readyNames), inv, rerr
 	}
-	entryBytes := dirBytes(buildDir)
 	cfgPath := ""
 	if p.Config != nil && p.ConfigFile != "" {
 		cfgPath = filepath.Join(p.Config.Dir, p.ConfigFile)

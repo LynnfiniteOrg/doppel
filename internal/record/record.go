@@ -3,10 +3,12 @@ package record
 import (
 	"bufio"
 	"bytes"
+	"crypto/sha256"
 	"encoding/base64"
 	"encoding/json"
 	"fmt"
 	"io"
+	"maps"
 	"mime"
 	"net/http"
 	"net/url"
@@ -56,6 +58,8 @@ type Call struct {
 }
 
 type Recorder struct {
+	index     lineIndex
+	track     bool
 	mu        sync.Mutex
 	file      *os.File
 	strayPath string
@@ -64,9 +68,9 @@ type Recorder struct {
 	seq       int
 	n         map[string]int
 
-	replace   []string
+	replace   replacements
 	warnings  []*warning
-	observers []func(service string, line []byte)
+	observers []observer
 	obsSeq    int
 	obsMu     sync.Mutex
 	obsCond   *sync.Cond
@@ -76,6 +80,14 @@ type Recorder struct {
 type warning struct {
 	problem, first string
 	n              int
+}
+
+func CreateRun(path string) (*Recorder, error) {
+	r, err := Create(path)
+	if err == nil {
+		r.track = true
+	}
+	return r, err
 }
 
 func Create(path string) (*Recorder, error) {
@@ -113,22 +125,13 @@ func (r *Recorder) Strays() int {
 func (r *Recorder) Normalize(from, to string) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	r.replace = append(r.replace, from, to)
+	r.replace.add(from, to)
 	seen := map[string]bool{from: true}
 	for _, enc := range encodings {
 		if f := enc(from); !seen[f] {
 			seen[f] = true
-			r.replace = append(r.replace, f, enc(to))
+			r.replace.add(f, enc(to))
 		}
-	}
-	pairs := make([][2]string, 0, len(r.replace)/2)
-	for i := 0; i < len(r.replace); i += 2 {
-		pairs = append(pairs, [2]string{r.replace[i], r.replace[i+1]})
-	}
-	sort.SliceStable(pairs, func(i, j int) bool { return len(pairs[i][0]) > len(pairs[j][0]) })
-	r.replace = r.replace[:0]
-	for _, p := range pairs {
-		r.replace = append(r.replace, p[0], p[1])
 	}
 }
 
@@ -148,30 +151,10 @@ var encodings = func() []func(string) string {
 }()
 
 func (r *Recorder) normalize(c Call) Call {
-	if len(r.replace) == 0 {
+	if r.replace.root.next == nil && r.replace.root.value == nil {
 		return c
 	}
-	rp := strings.NewReplacer(r.replace...)
-	var walk func(v any) any
-	walk = func(v any) any {
-		switch v := v.(type) {
-		case string:
-			return rp.Replace(v)
-		case map[string]any:
-			out := make(map[string]any, len(v))
-			for k, x := range v {
-				out[k] = walk(x)
-			}
-			return out
-		case []any:
-			out := make([]any, len(v))
-			for i, x := range v {
-				out[i] = walk(x)
-			}
-			return out
-		}
-		return v
-	}
+	rp := &r.replace
 	c.Path = rp.Replace(c.Path)
 	if c.Traffic != nil && c.Traffic.Path != "" {
 		if norm := normalizeEscapedPath(c.Traffic.Path, rp); norm != c.Traffic.Path {
@@ -180,16 +163,59 @@ func (r *Recorder) normalize(c Call) Call {
 			c.Traffic = &t
 		}
 	}
-	c.Query = walk(c.Query)
-	c.Request = walk(c.Request)
-	c.Response = walk(c.Response)
+	c.Query, _ = rp.normalizeValue(c.Query)
+	c.Request, _ = rp.normalizeValue(c.Request)
+	c.Response, _ = rp.normalizeValue(c.Response)
 	if c.Headers != nil {
-		c.Headers = walk(c.Headers).(map[string]any)
+		h, _ := rp.normalizeValue(c.Headers)
+		c.Headers = h.(map[string]any)
 	}
 	return c
 }
 
-func normalizeEscapedPath(escaped string, rp *strings.Replacer) string {
+func (r *replacements) normalizeValue(value any) (any, bool) {
+	switch v := value.(type) {
+	case string:
+		if next := r.Replace(v); next != v {
+			return next, true
+		}
+	case map[string]any:
+		if v == nil {
+			return map[string]any{}, true
+		}
+		var out map[string]any
+		for key, child := range v {
+			if next, changed := r.normalizeValue(child); changed {
+				if out == nil {
+					out = maps.Clone(v)
+				}
+				out[key] = next
+			}
+		}
+		if out != nil {
+			return out, true
+		}
+	case []any:
+		if v == nil {
+			return []any{}, true
+		}
+		var out []any
+		for i, child := range v {
+			if next, changed := r.normalizeValue(child); changed {
+				if out == nil {
+					out = slices.Clone(v)
+				}
+				out[i] = next
+			}
+		}
+		if out != nil {
+			return out, true
+		}
+	}
+	return value, false
+}
+
+func normalizeEscapedPath(escaped string, rp *replacements) string {
 	out := rp.Replace(escaped)
 	segs := strings.Split(out, "/")
 	for i, seg := range segs {
@@ -206,12 +232,21 @@ func normalizeEscapedPath(escaped string, rp *strings.Replacer) string {
 	return strings.Join(segs, "/")
 }
 
+type observer struct {
+	services map[string]bool
+	notify   func(service string, line []byte)
+}
+
 func (r *Recorder) Observe(fn func(service string, line []byte)) {
+	r.ObserveServices(nil, fn)
+}
+
+func (r *Recorder) ObserveServices(services map[string]bool, fn func(service string, line []byte)) {
 	if fn == nil {
 		return
 	}
 	r.mu.Lock()
-	r.observers = append(r.observers, fn)
+	r.observers = append(r.observers, observer{maps.Clone(services), fn})
 	r.mu.Unlock()
 }
 
@@ -224,12 +259,20 @@ func (r *Recorder) Add(c Call) {
 	raw.Seq = r.seq
 	r.n[c.Service]++
 	line, err := json.Marshal(c)
+	if err == nil && r.track && len(line) >= largeResponse {
+		r.index.add(c, line)
+	}
 	if err != nil {
 		line, _ = json.Marshal(Call{Seq: c.Seq, Service: c.Service, Kind: c.Kind, Method: c.Method, Path: c.Path, Status: c.Status, Response: "unrecordable: " + err.Error()})
 	}
 	r.file.Write(append(line, '\n'))
-	obs := slices.Clone(r.observers)
+	var obs []func(string, []byte)
 	svc := c.Service
+	for _, o := range r.observers {
+		if o.services == nil || o.services[svc] {
+			obs = append(obs, o.notify)
+		}
+	}
 	var ticket int
 	var rawLine []byte
 	if len(obs) > 0 {
@@ -317,15 +360,29 @@ func Load(path string) ([]Call, error) {
 }
 
 func Read(r io.Reader) ([]Call, error) {
+	return readIndexed(r, nil)
+}
+
+func readIndexed(r io.Reader, entries map[int]largeLine) ([]Call, error) {
 	var calls []Call
 	sc := bufio.NewScanner(r)
-	sc.Buffer(make([]byte, 1<<20), 64<<20)
+	sc.Buffer(make([]byte, 32<<10), 64<<20)
 	for sc.Scan() {
-		dec := json.NewDecoder(bytes.NewReader(sc.Bytes()))
+		line := sc.Bytes()
+		idx, ok := entries[len(calls)+1]
+		reuse := ok && sha256.Sum256(line) == idx.digest
+		if reuse {
+			line = idx.meta
+		}
+		dec := json.NewDecoder(bytes.NewReader(line))
 		dec.UseNumber()
 		var c Call
 		if err := dec.Decode(&c); err != nil {
 			return nil, err
+		}
+		if reuse {
+			c.Response = idx.text
+			c.Traffic.ResponseBody = bytes.Clone(idx.wire)
 		}
 		calls = append(calls, c)
 	}

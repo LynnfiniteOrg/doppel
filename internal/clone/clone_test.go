@@ -55,9 +55,12 @@ func TestDirMatchesFilesystem(t *testing.T) {
 	dir := t.TempDir()
 	src := filepath.Join(dir, "src")
 	data := writeTree(t, src, 1<<20)
-	method, err := Dir(src, filepath.Join(dir, "dst"))
+	method, size, err := DirWithSize(src, filepath.Join(dir, "dst"), Options{})
 	if err != nil {
 		t.Fatal(err)
+	}
+	if want := int64(len(data) + len("hello")); size != want {
+		t.Fatalf("regular bytes = %d, want %d without counting the link", size, want)
 	}
 	checkTree(t, filepath.Join(dir, "dst"), data)
 	if want := expectedMethod(t, dir); method != want {
@@ -115,8 +118,12 @@ func TestDirWithOptionsSkip(t *testing.T) {
 				t.Setenv("DOPPEL_CLONE", "copy")
 			}
 			dst := filepath.Join(dir, "dst-"+name)
-			if _, err := DirWithOptions(src, dst, Options{Skip: skip}); err != nil {
+			_, size, err := DirWithSize(src, dst, Options{Skip: skip})
+			if err != nil {
 				t.Fatal(err)
+			}
+			if want := int64(len("keep.txt") + len("sub/keep2.txt")); size != want {
+				t.Fatalf("regular bytes = %d, want %d", size, want)
 			}
 			for _, mustExist := range []string{"keep.txt", "sub/keep2.txt", "emptydir"} {
 				if _, err := os.Stat(filepath.Join(dst, filepath.FromSlash(mustExist))); err != nil {

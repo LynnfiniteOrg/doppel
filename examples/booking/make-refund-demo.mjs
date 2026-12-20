@@ -20,7 +20,7 @@ for (const name of ["doppel.json", "doppel.postgres.json", "package.json", "scen
   copyFileSync(name, join(demo, name));
 }
 for (const name of readdirSync("src")) {
-  if (name !== "server.ts" && name.endsWith(".ts")) {
+  if (name !== "server.ts" && (name.endsWith(".ts") || name === "prepared.cjs")) {
     copyFileSync(join("src", name), join(demo, "src", name));
   }
 }

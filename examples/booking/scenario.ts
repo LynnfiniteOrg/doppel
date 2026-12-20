@@ -1,17 +1,9 @@
 // Scenario: sign up, find a slot, book it, pay, wait for the payment webhook, cancel.
 // Talks to APP_URL. Exits non-zero if the app does something unexpected.
-const base = process.env.APP_URL ?? "http://127.0.0.1:3000";
+import { bookingAPI } from "./src/scenario-http.ts";
 
-async function call(method: string, path: string, body?: unknown): Promise<any> {
-  const res = await fetch(base + path, {
-    method,
-    headers: body === undefined ? {} : { "content-type": "application/json" },
-    body: body === undefined ? undefined : JSON.stringify(body),
-  });
-  const payload = await res.json();
-  if (!res.ok) throw new Error(`${method} ${path}: ${res.status} ${JSON.stringify(payload)}`);
-  return payload;
-}
+const base = process.env.APP_URL ?? "http://127.0.0.1:3000";
+const call = bookingAPI(base);
 
 const user = await call("POST", "/users", { email: "sam.rivera@example.com", name: "Sam Rivera", phone: "+12025550142" });
 const { slots } = await call("GET", "/slots?limit=5");

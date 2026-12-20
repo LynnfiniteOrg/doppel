@@ -116,6 +116,23 @@ func Compare(a, b, control *Side) *Report {
 	r.compareSetup(a, b)
 	r.compareDatabase(a, b, control)
 	r.compareFiles(a, b, control)
+	if !slices.EqualFunc(a.Calls, b.Calls, identicalCall) || control != nil && !slices.EqualFunc(a.Calls, control.Calls, identicalCall) {
+		r.compareCalls(a, b, control)
+	}
+	r.checkReferences()
+	sort.Strings(r.Noise)
+	r.Equal = len(r.Setup)+len(r.Database)+len(r.Files)+len(r.Calls)+len(r.Emails)+len(r.SMS)+r.extraCount()+len(r.Responses)+len(r.Blocked) == 0
+	r.Summary = r.BuildSummary()
+	return r
+}
+
+func identicalCall(a, b record.Call) bool {
+	return a.Seq == b.Seq && a.Service == b.Service && a.Kind == b.Kind && a.Method == b.Method &&
+		a.Host == b.Host && a.Path == b.Path && a.Status == b.Status && identicalObject(a.Headers, b.Headers) &&
+		identicalValue(a.Query, b.Query) && identicalValue(a.Request, b.Request) && identicalValue(a.Response, b.Response)
+}
+
+func (r *Report) compareCalls(a, b, control *Side) {
 	aSec, bSec := split(a.Calls), split(b.Calls)
 	var cSec sections
 	if control != nil {
@@ -135,11 +152,12 @@ func Compare(a, b, control *Side) *Report {
 	}
 	r.Responses = r.compareItems("responses", aSec.responses, bSec.responses, cSec.responses, control != nil, callIdentity)
 	r.Blocked = r.compareItems("blocked", aSec.blocked, bSec.blocked, cSec.blocked, control != nil, callIdentity)
-	r.checkReferences()
-	sort.Strings(r.Noise)
-	r.Equal = len(r.Setup)+len(r.Database)+len(r.Files)+len(r.Calls)+len(r.Emails)+len(r.SMS)+r.extraCount()+len(r.Responses)+len(r.Blocked) == 0
-	r.Summary = r.BuildSummary()
-	return r
+}
+
+func identicalChanges(a, b *TableChanges) bool {
+	return a != nil && b != nil && slices.Equal(a.Key, b.Key) && maps.EqualFunc(a.Changes, b.Changes, func(x, y Change) bool {
+		return x.Kind == y.Kind && identicalObject(x.Before, y.Before) && identicalObject(x.After, y.After)
+	})
 }
 
 func (r *Report) compareDatabase(a, b, control *Side) {
@@ -151,6 +169,9 @@ func (r *Report) compareDatabase(a, b, control *Side) {
 		names[n] = true
 	}
 	for _, name := range sortedKeys(names) {
+		if control == nil && identicalChanges(a.Changes[name], b.Changes[name]) {
+			continue
+		}
 		key := keyOf(a.Changes[name], b.Changes[name])
 		ea, eb := rowEntries(a.Changes[name]), rowEntries(b.Changes[name])
 		if control != nil {

@@ -36,6 +36,14 @@ type ReadOnlyDumper interface {
 	DumpReadOnly(ctx context.Context, dir string, log io.Writer) ([]Table, error)
 }
 
+type DeltaDumper interface {
+	DumpDelta(ctx context.Context, beforeDir, afterDir string) (before, after []Table, ok bool)
+}
+
+type SnapshotCounter interface {
+	SnapshotRows(ctx context.Context, maxCacheBytes int64) map[string]int
+}
+
 type LiveDumper interface {
 	DumpAndStop(ctx context.Context) (tables []Table, ok bool, err error)
 }

@@ -171,11 +171,14 @@ type RunResult struct {
 }
 
 type preparedFork struct {
+	keep      bool
 	ok        bool
 	runs      int
 	createdAt time.Time
 	tables    []state.Table
 	changes   diff.Changes
+	calls     []record.Call
+	callsOK   bool
 }
 
 func (f preparedFork) matches(fork *ForkMeta, snap *SnapshotMeta, prepared *preparedSnapshot) bool {
@@ -241,6 +244,9 @@ func (p *Project) runCoordinatedCached(ctx context.Context, forkName string, opt
 	c, err := p.codeConfig(opts.Code)
 	if err != nil {
 		return nil, err
+	}
+	if co != nil && !co.setup && c.Run.NeedsCheckoutLock() {
+		return nil, errorf(ErrConfigInvalid, "run.setup now needs exclusive use of %s, rerun check", c.Dir)
 	}
 	matches := func() error {
 		if c.State.Type != snap.State.Type {
@@ -344,10 +350,17 @@ func (p *Project) runCoordinatedCached(ctx context.Context, forkName string, opt
 	if herr := p.recordRun(res); herr != nil {
 		res.Warnings = append(res.Warnings, "record run history: "+herr.Error())
 	}
-	if werr := writeJSON(filepath.Join(dir, "run.json"), res); err == nil {
+	reportPath := filepath.Join(dir, "run.json")
+	_, statErr := os.Lstat(reportPath)
+	werr := writeJSON(reportPath, res)
+	if err == nil {
 		err = werr
 	}
-	fork.DiskBytes = dirBytes(fork.Path)
+	if errors.Is(statErr, os.ErrNotExist) && werr == nil {
+		fork.DiskBytes = afterBytes + dirBytes(reportPath)
+	} else {
+		fork.DiskBytes = dirBytes(fork.Path)
+	}
 	if fork.InitialDiskBytes == 0 {
 		fork.InitialDiskBytes = beforeBytes
 	}
@@ -389,17 +402,22 @@ func (p *Project) run(ctx context.Context, c *config.Config, snap SnapshotMeta, 
 	}
 	defer stateLog.Close()
 	forkStateDir := filepath.Join(fork.Path, "state")
-	stateStart := time.Now()
-	running, err := st.Start(ctx, forkStateDir, stateLog)
-	if res.Cost != nil {
-		res.Cost.Timings.StateMS = time.Since(stateStart).Milliseconds()
+	if n > 1 {
+		_ = os.Remove(filepath.Join(fork.Path, forkDeltaName))
 	}
-	if err != nil {
-		return fmt.Errorf("start state: %w", err)
+	first := n == 1 && len(c.Run.Setup) == 0
+	sessionCtx, abort := context.WithCancelCause(ctx)
+	defer abort(nil)
+	startup := startRunState(sessionCtx, abort, st, forkStateDir, stateLog, res.Cost, c.App.StartWithState && first && cache != nil)
+	running := startup.running
+	if startup.ready == nil {
+		if err := startup.wait(); err != nil {
+			return err
+		}
 	}
 	stopped := false
 	defer func() {
-		if !stopped {
+		if !stopped && startup.wait() == nil {
 			_ = running.Stop()
 		}
 	}()
@@ -407,14 +425,39 @@ func (p *Project) run(ctx context.Context, c *config.Config, snap SnapshotMeta, 
 		return dumpRunningBefore(ctx, snap.State.Type, st, running, forkStateDir)
 	}
 	var beforeTables []state.Table
-	fromSnapshot := n == 1 && len(c.Run.Setup) == 0 && cache.matches(&snap)
+	if first && capture == nil && tryDelta(&snap) {
+		if base, current, ok := p.readDelta(ctx, &snap, st, forkStateDir); ok && len(diff.Compute(base, current)) == 0 {
+			cache, _ = p.prepareSnapshot(ctx, &snap)
+		}
+	}
+	fromSnapshot := first && cache.matches(&snap)
+	if !fromSnapshot {
+		if err := startup.wait(); err != nil {
+			return err
+		}
+	}
 	beforeOK := fromSnapshot
 	if fromSnapshot {
 		beforeTables = cache.tables
+		if capture != nil && snap.State.Type == "sqlite" && fork.Method == clone.Copy && !fork.Pooled &&
+			fork.DiskBytes >= 16<<20 && os.Getenv("DOPPEL_SQLITE_WRITEBACK") == "1" {
+			defer startSQLiteWriteback(forkStateDir, snap.State.Databases)()
+		}
 	}
-	runErr := p.runSession(ctx, c, fork, running, dumpBefore, clk, scenario, n, res, t, hooks, &beforeTables, &beforeOK)
+	rec, err := record.CreateRun(filepath.Join(res.Dir, "calls.jsonl"))
+	if err != nil {
+		return err
+	}
+	runErr := p.runSession(sessionCtx, c, fork, startup, dumpBefore, clk, scenario, n, res, t, hooks, &beforeTables, &beforeOK, rec)
+	if runErr != nil {
+		abort(runErr)
+	}
+	if err := startup.wait(); err != nil {
+		return context.Cause(sessionCtx)
+	}
 	var afterTables []state.Table
 	afterOK := false
+	liveCapture := false
 	var stopErr error
 	stopped = true
 	tdStart := time.Now()
@@ -423,8 +466,17 @@ func (p *Project) run(ctx context.Context, c *config.Config, snap SnapshotMeta, 
 			dumpCtx, cancel := context.WithTimeout(ctx, 30*time.Second)
 			afterTables, afterOK, stopErr = ld.DumpAndStop(dumpCtx)
 			cancel()
+			liveCapture = afterOK
 		} else {
 			stopErr = running.Stop()
+			if stopErr == nil && fromSnapshot && cache.deferred != nil {
+				beforeTables, afterTables, afterOK = p.readDelta(ctx, &snap, st, forkStateDir)
+				if !afterOK {
+					var err error
+					beforeTables, err = cache.full()
+					beforeOK = err == nil
+				}
+			}
 		}
 		if stopErr == nil && !afterOK {
 			if dumpAdapter, aerr := adapters.New(snap.State, nil); aerr == nil {
@@ -445,16 +497,23 @@ func (p *Project) run(ctx context.Context, c *config.Config, snap SnapshotMeta, 
 	if stopErr != nil {
 		return fmt.Errorf("stop state: %w", stopErr)
 	}
-	calls, cerr := record.Load(filepath.Join(res.Dir, "calls.jsonl"))
+	calls, cerr := rec.Load()
 	callsOK := cerr == nil
 	if cerr != nil {
 		res.Warnings = append(res.Warnings, "load calls for coverage: "+cerr.Error())
 	}
 	var changes diff.Changes
 	res.Coverage, changes = coverageAndChanges(calls, fakes.ConfiguredServices(c.Fakes), beforeTables, afterTables, callsOK, beforeOK && afterOK)
+	if n == 1 && afterOK && (capture == nil || capture.keep) {
+		if fromSnapshot && beforeOK && (liveCapture || tryDelta(&snap)) {
+			p.cacheForkDelta(ctx, &snap, fork, changes, nil)
+		} else if liveCapture {
+			p.cacheForkDelta(ctx, &snap, fork, nil, afterTables)
+		}
+	}
 	if afterOK && capture != nil {
-		*capture = preparedFork{ok: true, runs: n, createdAt: fork.CreatedAt}
-		if fromSnapshot {
+		*capture = preparedFork{ok: true, runs: n, createdAt: fork.CreatedAt, calls: calls, callsOK: callsOK}
+		if fromSnapshot && beforeOK {
 			capture.changes = changes
 		} else {
 			capture.tables = afterTables
@@ -472,17 +531,14 @@ func dumpRunningBefore(ctx context.Context, stateType string, st state.State, ru
 	return running.Dump(ctx)
 }
 
-func (p *Project) runSession(ctx context.Context, c *config.Config, fork *ForkMeta, running state.Running, dumpBefore func(context.Context) ([]state.Table, error), clk *clock.Clock, scenario config.Scenario, n int, res *RunResult, t *ticket, hooks *diskHooks, beforeTables *[]state.Table, beforeOK *bool) (err error) {
+func (p *Project) runSession(ctx context.Context, c *config.Config, fork *ForkMeta, startup *stateStartup, dumpBefore func(context.Context) ([]state.Table, error), clk *clock.Clock, scenario config.Scenario, n int, res *RunResult, t *ticket, hooks *diskHooks, beforeTables *[]state.Table, beforeOK *bool, rec *record.Recorder) (err error) {
+	running := startup.running
 	var tdStart time.Time
 	defer func() {
 		if !tdStart.IsZero() && res.Cost != nil {
 			res.Cost.Timings.TeardownMS += time.Since(tdStart).Milliseconds()
 		}
 	}()
-	rec, err := record.Create(filepath.Join(res.Dir, "calls.jsonl"))
-	if err != nil {
-		return err
-	}
 	defer func() {
 		res.Calls = rec.Counts()
 		res.Stray = rec.Strays()
@@ -620,24 +676,59 @@ func (p *Project) runSession(ctx context.Context, c *config.Config, fork *ForkMe
 	requests := record.NewRequests()
 	fk.SetApp(url, requests.Deliveries(toApp))
 	normalizeAddresses(rec, strings.TrimPrefix(url, "http://"), fk.Addresses())
+	l, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		return err
+	}
+	defer l.Close()
+	token := make([]byte, 8)
+	rand.Read(token)
+	prefix := "/_doppel/" + hex.EncodeToString(token)
+	scenarioVars := maps.Clone(vars)
+	scenarioVars[envvars.AppURL] = "http://" + l.Addr().String() + prefix
+	rec.Normalize(l.Addr().String()+prefix, "doppel-app")
+	rec.Normalize(l.Addr().String(), "doppel-app")
+	execute := func(ctx context.Context) error {
+		return p.runScenario(ctx, c, scenario, fmt.Sprintf("run/%d/scenario", n), withClock(scenarioVars, clk), res)
+	}
+	if err := context.Cause(ctx); err != nil {
+		return err
+	}
+	var early chan error
+	if scenario.StartEarly {
+		early = make(chan error, 1)
+		go func() {
+			err := execute(ctx)
+			if err != nil {
+				startup.abort(err)
+			}
+			early <- err
+		}()
+	}
+
 	appStart := time.Now()
 	a, err := p.startApp(ctx, c, fmt.Sprintf("run/%d/app", n), withClock(appVars, clk), filepath.Join(res.Dir, "app.log"), port, url, socket, requests)
 	if res.Cost != nil {
 		res.Cost.Timings.AppStartMS = time.Since(appStart).Milliseconds()
 	}
+	if err == nil {
+		defer a.stop()
+		err = startup.wait()
+		if err == nil {
+			err = context.Cause(ctx)
+		}
+	}
 	if err != nil {
-		return err
+		startup.abort(err)
+		if early != nil {
+			l.Close()
+			<-early
+			res.OK = false
+		}
+		return context.Cause(ctx)
 	}
 	res.AppPID = a.process.Pid()
-	defer a.stop()
 
-	l, err := net.Listen("tcp", "127.0.0.1:0")
-	if err != nil {
-		return err
-	}
-	token := make([]byte, 8)
-	rand.Read(token)
-	prefix := "/_doppel/" + hex.EncodeToString(token)
 	px := recordingProxy(c, prefix, a.url, clk.Transport(transport), rec, act, gate, requests, mon)
 	px.SetInbox(in)
 	if pc, ok := running.(state.PredicateChecker); ok {
@@ -647,21 +738,18 @@ func (p *Project) runSession(ctx context.Context, c *config.Config, fork *ForkMe
 	go srv.Serve(l)
 	defer srv.Close()
 
-	scenarioVars := maps.Clone(vars)
-	scenarioVars[envvars.AppURL] = "http://" + l.Addr().String() + prefix
-
-	rec.Normalize(l.Addr().String()+prefix, "doppel-app")
-	rec.Normalize(l.Addr().String(), "doppel-app")
 	scenStart := time.Now()
-	if err := p.runScenario(ctx, c, scenario, fmt.Sprintf("run/%d/scenario", n), withClock(scenarioVars, clk), res); err != nil {
-		if res.Cost != nil {
-			res.Cost.Timings.ScenarioMS = time.Since(scenStart).Milliseconds()
-		}
-		samplePeak()
-		return err
+	if early != nil {
+		err = <-early
+	} else {
+		err = execute(ctx)
 	}
 	if res.Cost != nil {
 		res.Cost.Timings.ScenarioMS = time.Since(scenStart).Milliseconds()
+	}
+	if err != nil {
+		samplePeak()
+		return err
 	}
 	settleStart := time.Now()
 	px.Settle("at the end of the run")

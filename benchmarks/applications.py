@@ -29,6 +29,21 @@ GHOST_CASES = {
 }
 
 
+def booking_config(profile):
+    config_name = "doppel.postgres.json" if profile == "booking-pg" else "doppel.json"
+    config = json.loads((BOOKING / config_name).read_text(encoding="utf-8"))
+    if profile == "booking-128x":
+        config["snapshot"]["setup"][0].append("--benchmark-128x")
+    # Keep both binaries on the same schedule. The reference CLI predates start_early.
+    for scenario in config["scenarios"].values():
+        scenario.pop("start_early", None)
+    for name in BOOKING_CASES:
+        config["scenarios"].setdefault(name, {
+            "command": ["node", "booking.mjs", name], "env": {"APP_URL": "${DOPPEL_APP_URL}"}
+        })
+    return config
+
+
 def prepare_booking(root, profile):
     path = root / "booking"
     shutil.copytree(BOOKING / "src", path / "src")
@@ -44,14 +59,7 @@ def prepare_booking(root, profile):
         else:
             (path / directory).symlink_to(source, target_is_directory=True)
     shutil.copy2(ROOT / "benchmarks/booking.mjs", path)
-    config_name = "doppel.postgres.json" if profile == "booking-pg" else "doppel.json"
-    config = json.loads((BOOKING / config_name).read_text(encoding="utf-8"))
-    if profile == "booking-128x":
-        config["snapshot"]["setup"][0].append("--benchmark-128x")
-    for name in BOOKING_CASES:
-        config["scenarios"].setdefault(name, {
-            "command": ["node", "booking.mjs", name], "env": {"APP_URL": "${DOPPEL_APP_URL}"}
-        })
+    config = booking_config(profile)
     (path / "doppel.json").write_text(json.dumps(config), encoding="utf-8")
     subprocess.run(["node", "make-refund-demo.mjs"], cwd=path, stdout=subprocess.DEVNULL, check=True)
     altered = path / ".doppel-no-refund"
@@ -234,6 +242,7 @@ def metadata(binary, storage, profiles, ghost_dir):
     if any(p != "ghost" for p in profiles):
         inputs.append(ROOT / "benchmarks/booking.mjs")
         inputs.extend((BOOKING / "src").glob("*.ts"))
+        inputs.extend((BOOKING / "src").glob("*.cjs"))
         for pattern in ("*.json", "*.mjs", "*.ts"):
             inputs.extend(BOOKING.glob(pattern))
     digest = hashlib.sha256(json.dumps(sorted(profiles)).encode())

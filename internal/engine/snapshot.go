@@ -117,6 +117,7 @@ func (p *Project) Snapshot(ctx context.Context, name string, o SnapshotOptions) 
 	var recorded []string
 	blocked, err := p.buildSnapshot(ctx, running, tmp, name, o.RecordHTTP, clk, &recorded)
 	var tables []state.Table
+	var rows map[string]int
 	cacheable := false
 	if err == nil {
 		if ld, ok := running.(state.LiveDumper); ok {
@@ -138,25 +139,30 @@ func (p *Project) Snapshot(ctx context.Context, name string, o SnapshotOptions) 
 				}
 			}
 		} else {
-			tables, err = running.Dump(ctx)
-			if err != nil {
-				err = fmt.Errorf("read snapshot: %w", err)
+			if counter, ok := running.(state.SnapshotCounter); ok {
+				rows = counter.SnapshotRows(ctx, maxStateDumpBytes)
+			}
+			if rows == nil {
+				tables, err = running.Dump(ctx)
+				if err != nil {
+					err = fmt.Errorf("read snapshot: %w", err)
+				}
+				cacheable = true
 			}
 			stopped = true
 			if serr := running.Stop(); err == nil && serr != nil {
 				err = fmt.Errorf("stop state: %w", serr)
-			}
-			if err == nil {
-				cacheable = true
 			}
 		}
 	} else {
 		stopped = true
 		_ = running.Stop()
 	}
-	rows := map[string]int{}
-	for _, t := range tables {
-		rows[t.Name] = len(t.Rows)
+	if rows == nil {
+		rows = make(map[string]int, len(tables))
+		for _, t := range tables {
+			rows[t.Name] = len(t.Rows)
+		}
 	}
 	if cerr := clk.Close(); err == nil {
 		err = cerr

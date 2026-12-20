@@ -159,3 +159,41 @@ func TestObserve(t *testing.T) {
 		}
 	}
 }
+
+func TestObserveServices(t *testing.T) {
+	rec, err := Create(filepath.Join(t.TempDir(), "calls.jsonl"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer rec.Close()
+	rec.Normalize("server.local", "doppel-app")
+	filter := map[string]bool{"mail": true}
+	var events []string
+	rec.ObserveServices(filter, func(service string, line []byte) {
+		if !strings.Contains(string(line), "server.local") {
+			t.Errorf("filtered observer received normalized data: %s", line)
+		}
+		events = append(events, "filtered-"+service)
+		line[0] = '!'
+	})
+	delete(filter, "mail")
+	rec.Add(Call{Service: "upstash"})
+	if rec.obsSeq != 0 {
+		t.Fatal("unobserved service queued a raw notification")
+	}
+	rec.Observe(func(service string, line []byte) {
+		if !json.Valid(line) {
+			t.Errorf("observer received a shared buffer: %s", line)
+		}
+		events = append(events, service)
+	})
+	rec.Add(Call{Service: "mail", Path: "server.local"})
+	rec.Add(Call{Service: "stripe"})
+	if got := strings.Join(events, ","); got != "filtered-mail,mail,stripe" {
+		t.Fatalf("unexpected notifications: %s", got)
+	}
+	calls, err := Load(rec.file.Name())
+	if err != nil || len(calls) != 3 || calls[0].Service != "upstash" || calls[1].Path != "doppel-app" || calls[2].Seq != 3 {
+		t.Fatalf("recorded calls: %+v, %v", calls, err)
+	}
+}

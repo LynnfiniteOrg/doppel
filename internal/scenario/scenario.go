@@ -23,14 +23,16 @@ type File struct {
 	Steps   []Step `json:"steps"`
 }
 type Step struct {
-	RecordedBase string      `json:"recorded_base,omitempty"`
-	Method       string      `json:"method"`
-	Path         string      `json:"path"`
-	Query        url.Values  `json:"query,omitempty"`
-	Headers      http.Header `json:"headers,omitempty"`
-	Body         []byte      `json:"body,omitempty"`
-	Status       int         `json:"status"`
-	Bindings     []Binding   `json:"bindings,omitempty"`
+	RecordedBase string          `json:"recorded_base,omitempty"`
+	Method       string          `json:"method"`
+	Path         string          `json:"path"`
+	Query        url.Values      `json:"query,omitempty"`
+	Headers      http.Header     `json:"headers,omitempty"`
+	Body         []byte          `json:"body,omitempty"`
+	JSONBody     json.RawMessage `json:"json_body,omitempty"`
+	Status       int             `json:"status"`
+	ExpectJSON   bool            `json:"expect_json,omitempty"`
+	Bindings     []Binding       `json:"bindings,omitempty"`
 }
 
 type Reference struct {
@@ -115,6 +117,15 @@ func cleanHeaders(in http.Header) http.Header {
 		out.Del(n)
 	}
 	return out
+}
+
+func hasContentType(headers http.Header) bool {
+	for name := range headers {
+		if strings.EqualFold(name, "Content-Type") {
+			return true
+		}
+	}
+	return false
 }
 
 func Export(calls []record.Call) (*File, ExportResult, error) {
@@ -253,12 +264,23 @@ func (f *File) Validate() error {
 		if s.Method == "" || s.Status < 100 || s.Status > 599 {
 			return fmt.Errorf("step %d needs method and recorded HTTP status", i)
 		}
+		if s.JSONBody != nil {
+			if s.Body != nil {
+				return fmt.Errorf("step %d cannot set both body and json_body", i)
+			}
+			if !json.Valid(s.JSONBody) {
+				return fmt.Errorf("step %d has an invalid json_body", i)
+			}
+		}
 		for _, b := range s.Bindings {
 			if b.Ref.Step < 0 || b.Ref.Step >= i || !strings.HasPrefix(b.Ref.Pointer, "/") {
 				return fmt.Errorf("step %d reference must point into an earlier JSON response", i)
 			}
 			switch b.Target {
 			case "path", "query", "header", "form":
+				if b.Target == "form" && s.JSONBody != nil {
+					return fmt.Errorf("step %d cannot bind form fields in json_body", i)
+				}
 				if b.Index < 0 {
 					return fmt.Errorf("step %d negative binding index", i)
 				}
@@ -361,6 +383,12 @@ func (f *File) Replay(ctx context.Context, base string, log io.Writer) error {
 	for i, original := range f.Steps {
 		s := original
 		s.Headers = cleanHeaders(s.Headers)
+		if s.JSONBody != nil {
+			s.Body = s.JSONBody
+			if !hasContentType(s.Headers) {
+				s.Headers.Set("Content-Type", "application/json")
+			}
+		}
 		rebindHeaders(s.Headers, s.RecordedBase, base)
 		s.Query = cloneValues(s.Query)
 		var body any
@@ -451,7 +479,10 @@ func (f *File) Replay(ctx context.Context, base string, log io.Writer) error {
 		if resp.StatusCode != s.Status {
 			return fmt.Errorf("step %d unexpected HTTP status", i)
 		}
-		value, _ := decode(raw)
+		value, err := decode(raw)
+		if err != nil && s.ExpectJSON {
+			return fmt.Errorf("step %d expected a JSON response: %w", i, err)
+		}
 		responses = append(responses, value)
 	}
 	return nil

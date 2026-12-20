@@ -179,6 +179,55 @@ func TestMatchingGivesTheOldReport(t *testing.T) {
 	}
 }
 
+func TestIdenticalCallsAndRowsMatchFullComparison(t *testing.T) {
+	makeSide := func(name, subject, recipient, response, value string) *Side {
+		mail := record.Call{Service: "mailgun", Kind: record.Request, Method: "POST",
+			Path: "/v3/example.test/messages", Status: 200, Request: map[string]any{
+				"from": "news@example.test", "to": []any{"first@example.test", recipient},
+				"subject": subject, "text": "Hello %recipient.name%",
+				"recipient-variables": `{"first@example.test":{"name":"Ada"},"last@example.test":{"name":"Tom"}}`,
+			}}
+		data := record.Call{Service: "app", Kind: record.Response, Method: "GET", Path: "/issue", Status: 200,
+			Headers: map[string]any{"content-type": "application/json"}, Query: map[string]any{"tag": []any{"weekly"}},
+			Response: map[string]any{"item": []any{map[string]any{"message": response}}}}
+		return &Side{Name: name, Calls: []record.Call{data, mail}, Changes: Compute(nil, []state.Table{
+			{Name: "issues", Key: []string{"number"}, Rows: []state.Row{{"number": json.Number("42"), "title": value}}},
+		})}
+	}
+	for _, change := range []string{"none", "subject", "recipient", "response", "header", "query", "row", "noisy control"} {
+		for _, withControl := range []bool{false, true} {
+			equalReports(t, fmt.Sprintf("%s, control=%v", change, withControl), func() (a, b, c *Side) {
+				original := func(name string) *Side {
+					return makeSide(name, "Issue", "last@example.test", "message", "title")
+				}
+				a, b = original("a"), original("b")
+				if withControl {
+					c = original("c")
+				}
+				switch change {
+				case "subject":
+					b.Calls[1].Request.(map[string]any)["subject"] = "Correction"
+				case "recipient":
+					b.Calls[1].Request.(map[string]any)["to"].([]any)[1] = "another@example.test"
+				case "response":
+					b.Calls[0].Response = map[string]any{"item": []any{map[string]any{"message": "edit"}}}
+				case "header":
+					b.Calls[0].Headers["content-type"] = "text/plain"
+				case "query":
+					b.Calls[0].Query = nil
+				case "row":
+					b = makeSide("b", "Issue", "last@example.test", "message", "new title")
+				case "noisy control":
+					if c != nil {
+						c = makeSide("c", "Issue", "last@example.test", "new message", "title")
+					}
+				}
+				return
+			})
+		}
+	}
+}
+
 func TestMatchingGivesTheOldReportWhenAmbiguous(t *testing.T) {
 	resp := func(a, b string) record.Call {
 		return record.Call{Service: "app", Kind: record.Response, Method: "GET", Path: "/posts/p1", Status: 200, Response: map[string]any{"a": a, "b": b}}
@@ -299,5 +348,39 @@ func TestMatchingWithIdenticalPrefixAndControl(t *testing.T) {
 			}
 			return a, b, c
 		})
+	}
+}
+
+func TestControlRepeatedOrders(t *testing.T) {
+	equalReports(t, "reordered controls", func() (a, b, c *Side) {
+		a = repeatedOrders("a", "2026-01-05T09:00:01Z", 24, false)
+		b = repeatedOrders("b", "2026-01-05T09:00:02Z", 24, true)
+		c = repeatedOrders("c", "2026-01-05T09:00:03Z", 24, false)
+		c.Calls[0], c.Calls[23] = c.Calls[23], c.Calls[0]
+		return a, b, c
+	})
+}
+
+func TestControlUniqueIDWithBetterAlternative(t *testing.T) {
+	equalReports(t, "unique ID but other fields disagree", func() (a, b, c *Side) {
+		a = repeatedOrders("a", "2026-01-05T09:00:01Z", 24, false)
+		b = repeatedOrders("b", "2026-01-05T09:00:02Z", 24, true)
+		c = repeatedOrders("c", "2026-01-05T09:00:03Z", 24, false)
+		c.Calls[0].Response = map[string]any{"amount": n("900"), "status": "cancelled"}
+		return a, b, c
+	})
+}
+
+func TestControlPartnersCompeteForSameMatch(t *testing.T) {
+	order := func(id, amount int) *entry {
+		return newEntry("/orders", "orders", map[string]any{
+			"method": "POST", "status": 200, "id": id, "amount": amount,
+		})
+	}
+	xs := []*entry{order(1, 500), order(1, 550)}
+	ys := []*entry{order(1, 550), order(2, 600)}
+	partners, ambiguous := pairUp(xs, ys, func(x, y *entry) bool { return true })
+	if partners[0] != 1 || partners[1] != 0 || ambiguous[0] || ambiguous[1] {
+		t.Fatalf("partners = %v, ambiguous = %v", partners, ambiguous)
 	}
 }

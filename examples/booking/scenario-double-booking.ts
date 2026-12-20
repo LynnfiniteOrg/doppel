@@ -1,20 +1,10 @@
 // Scenario: two people want the same slot. The first books and pays; the second is refused, and
 // the slot stops being listed. Nothing is cancelled. Talks to APP_URL. Exits non-zero if the app
 // does something unexpected.
-const base = process.env.APP_URL ?? "http://127.0.0.1:3000";
+import { bookingAPI } from "./src/scenario-http.ts";
 
-async function call(method: string, path: string, body?: unknown, expect?: number): Promise<any> {
-  const res = await fetch(base + path, {
-    method,
-    headers: body === undefined ? {} : { "content-type": "application/json" },
-    body: body === undefined ? undefined : JSON.stringify(body),
-  });
-  const payload = await res.json();
-  if (expect === undefined ? !res.ok : res.status !== expect) {
-    throw new Error(`${method} ${path}: ${res.status} ${JSON.stringify(payload)}`);
-  }
-  return payload;
-}
+const base = process.env.APP_URL ?? "http://127.0.0.1:3000";
+const call = bookingAPI(base);
 
 const ana = await call("POST", "/users", { email: "ana.okafor@example.com", name: "Ana Okafor", phone: "+12025550143" });
 const lee = await call("POST", "/users", { email: "lee.chen@example.com", name: "Lee Chen", phone: "+12025550144" });

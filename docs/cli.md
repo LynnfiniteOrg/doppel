@@ -109,6 +109,8 @@ and the recorded statuses before treating a match as a successful baseline.
 
 ## fork
 
+Seed logs stay in the snapshot's `logs/` directory. Each fork records its own run logs. This leaves application files and directories named `logs` inside the saved state intact.
+
 `doppel fork <snapshot> <fork> [--json]`. Claims a compatible pre-warmed entry from `forks/.pool/<snapshot>/` (`pooled: true`) when available, or clones snapshot state/files/fake state via CoW (`clonefile` / `FICLONE`) or parallel copy; reports `disk_bytes`, `initial_disk_bytes`, and `delta_bytes`.
 
 When a snapshot has pre-warmed entries in `forks/.pool/<snapshot>/`, `fork` claims one atomically via `rename` instead of cloning from scratch (unless `DOPPEL_CLONE=copy` requires a copy and the entry wasn't created with `copy`, or the snapshot inputs are stale). Both direct cloning and pool warming omit snapshot-only caches (`files.manifest.json`, `state.dump.json.gz`) and transient Postgres runtime files (such as `postmaster.pid`, `pg_stat_tmp/*`, `pgsql_tmp/*`).
@@ -165,6 +167,20 @@ or `for=sql&query=...` with optional `db` naming a SQLite file/stem or the Postg
 ## diff
 
 `doppel diff <a> <b> [--control c] [--expect file.json] [--format text|markdown] [--json]`. Compares what `a` and `b` changed relative to their snapshot baselines across `setup`, `database`, `files`, `calls`, `emails`, `sms`, fake-declared sections, `responses`, and `blocked`, emitting a deterministic ranked `summary` (`total`, `counts`, top 10 items in `top`, `omitted`) and optional operational `cost` telemetry (`clone_method`, `pooled`, disk bytes, `peak_disk_bytes`, excluded from `equal`). When `control` is given (a second run on `a`'s code), fields differing between `a` and `control` are learned as `noise` (`<noise>`) and ignored in comparison.
+
+### Reading saved state
+
+Each fork uses the exact snapshot build it came from. On large SQLite databases, doppel can compare table pages and overflow data to locate rows that might have changed. SQLite reads those rows. If a single database has committed changes in a write-ahead log, doppel can ask SQLite to checkpoint a private copy before comparing pages. This leaves the original database and its sidecars untouched. Tables without a suitable primary key use a full read. Different schemas, unresolved journals and unsupported database layouts can also trigger a full read.
+
+After a first run, doppel can save the fork's database changes in `state.delta.json.gz` for a later `diff`. This applies to standalone runs and `check --keep` when a suitable baseline and final state are available. SQLite requires a run without `run.setup`. Postgres can include setup changes when it captures the final state before shutdown and has a valid snapshot dump. The cache has owner-only permissions on Unix and a 4 MiB uncompressed limit. It can contain row values. A second run invalidates it. Calls and files are still read from the saved forks during `diff`.
+
+Before reusing the changes, doppel checks the snapshot and fork identities, state settings, relevant Postgres environment variables and both state directories. For Postgres it checks file names, sizes and modification times, as with the snapshot dump. For SQLite it also hashes the file contents and limits this cache to state directories up to 16 MiB each. A missing, unreadable or stale cache triggers a database read. If you manually restore a Postgres cluster while preserving file metadata, remove the affected snapshot dump and fork change caches first.
+
+An older Postgres snapshot may lack `state.dump.json.gz`. An eligible first `run` or `check --keep` can create it from a disposable copy, without reseeding or starting the original cluster. Ordinary scalar enums with the built-in output function are supported. Custom casts, domains and arrays of user-defined enums still take the full read path. An existing unreadable or stale dump is left alone.
+
+For older saved forks missing `state.delta.json.gz`, a standalone `diff` can save verified changes after the first read. This requires one successful run, a recorded disk size, and either a supported SQLite page comparison without setup or verified Postgres reads of the snapshot and fork. For Postgres, the cache can include a setup summary bound to the exact bytes of the setup baseline. This leaves the snapshot and database files unchanged. Concurrent readers publish at most one complete cache file. If the cache cannot be written or the filesystem lacks hard links, the comparison continues without saving a cache.
+
+See [performance benchmarks](performance.md) to compare a fresh check with a saved-fork diff.
 
 ### Line diffs of text values
 

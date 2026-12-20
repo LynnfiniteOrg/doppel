@@ -14,6 +14,16 @@ class ApplicationTests(unittest.TestCase):
         for cases in (apps.BOOKING_CASES, apps.GHOST_CASES):
             self.assertEqual(Counter(cases.values()), {"small": 2, "medium": 2, "large": 2})
 
+    def test_booking_config_for_reference_cli(self):
+        for profile in ("booking", "booking-pg", "booking-128x"):
+            with self.subTest(profile=profile):
+                config = apps.booking_config(profile)
+                self.assertEqual(set(config["scenarios"]), set(apps.BOOKING_CASES))
+                for scenario in config["scenarios"].values():
+                    self.assertNotIn("start_early", scenario)
+                self.assertEqual("--benchmark-128x" in config["snapshot"]["setup"][0], profile == "booking-128x")
+                self.assertEqual(config["state"]["type"], "postgres" if profile == "booking-pg" else "sqlite")
+
     def test_check_seed(self):
         for name, scale, total in (("booking", 1, 16012), ("booking-pg", 1, 16012),
                                    ("booking-128x", 128, 2049536)):

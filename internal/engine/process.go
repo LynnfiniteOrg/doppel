@@ -269,6 +269,10 @@ func (p *Project) startApp(ctx context.Context, c *config.Config, role string, v
 	if k != nil && c.Streams != "process" {
 		k.Request = requests.Current
 	}
+	if err := context.Cause(ctx); err != nil {
+		log.Close()
+		return nil, err
+	}
 	process, err := proc.Start(argv, c.Dir, env, log, k)
 	if err != nil {
 		log.Close()

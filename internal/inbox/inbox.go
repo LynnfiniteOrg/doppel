@@ -118,10 +118,7 @@ func (in *Inbox) Attach(rec *record.Recorder) {
 	if rec == nil {
 		return
 	}
-	rec.Observe(func(service string, line []byte) {
-		if !observedServices[service] {
-			return
-		}
+	rec.ObserveServices(observedServices, func(_ string, line []byte) {
 		dec := json.NewDecoder(bytes.NewReader(line))
 		dec.UseNumber()
 		var call record.Call

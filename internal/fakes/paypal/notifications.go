@@ -16,6 +16,7 @@ import (
 	"net/http"
 	"net/url"
 	"strings"
+	"sync"
 
 	"github.com/LynnfiniteOrg/doppel/internal/record"
 )
@@ -29,14 +30,14 @@ var (
 	keyPEM []byte
 	//go:embed webhook-cert.pem
 	CertPEM []byte
-	signer  = func() *rsa.PrivateKey {
+	signer  = sync.OnceValue(func() *rsa.PrivateKey {
 		b, _ := pem.Decode(keyPEM)
 		k, err := x509.ParsePKCS1PrivateKey(b.Bytes)
 		if err != nil {
 			panic(err)
 		}
 		return k
-	}()
+	})
 )
 
 type transmission struct {
@@ -49,7 +50,7 @@ type transmission struct {
 func Sign(transmissionID, time, webhookID string, body []byte) string {
 	msg := fmt.Sprintf("%s|%s|%s|%d", transmissionID, time, webhookID, crc32.ChecksumIEEE(body))
 	digest := sha256.Sum256([]byte(msg))
-	sig, err := rsa.SignPKCS1v15(nil, signer, crypto.SHA256, digest[:])
+	sig, err := rsa.SignPKCS1v15(nil, signer(), crypto.SHA256, digest[:])
 	if err != nil {
 		panic(err)
 	}

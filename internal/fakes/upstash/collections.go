@@ -313,12 +313,11 @@ func cmdPush(c *cmdCtx, a []string) any {
 	}
 	values := a[2:]
 	if name[0] == 'L' {
-		e.list = slices.Insert(e.list, 0, values...)
-		slices.Reverse(e.list[:len(values)])
+		e.pushLeft(values...)
 	} else {
-		e.list = append(e.list, values...)
+		e.listData = append(e.listData, values...)
 	}
-	return int64(len(e.list))
+	return int64(len(e.list()))
 }
 
 func cmdPop(c *cmdCtx, a []string) any {
@@ -341,14 +340,9 @@ func cmdPop(c *cmdCtx, a []string) any {
 		return nil
 	}
 	var out []any
-	for i := int64(0); i < count && len(e.list) > 0; i++ {
-		if strings.ToUpper(a[0]) == "LPOP" {
-			out = append(out, e.list[0])
-			e.list = e.list[1:]
-		} else {
-			out = append(out, e.list[len(e.list)-1])
-			e.list = e.list[:len(e.list)-1]
-		}
+	left := strings.ToUpper(a[0]) == "LPOP"
+	for i := int64(0); i < count && len(e.list()) > 0; i++ {
+		out = append(out, e.pop(left))
 	}
 	c.tidy(a[1], e)
 	if !withCount {
@@ -374,8 +368,8 @@ func cmdLRange(c *cmdCtx, a []string) any {
 	if e == nil {
 		return out
 	}
-	if i, j, ok := span(start, stop, len(e.list)); ok {
-		for _, v := range e.list[i:j] {
+	if i, j, ok := span(start, stop, len(e.list())); ok {
+		for _, v := range e.list()[i:j] {
 			out = append(out, v)
 		}
 	}
@@ -390,7 +384,7 @@ func cmdLLen(c *cmdCtx, a []string) any {
 	if e == nil {
 		return int64(0)
 	}
-	return int64(len(e.list))
+	return int64(len(e.list()))
 }
 
 func listIndex(i int64, n int) (int, bool) {
@@ -412,8 +406,8 @@ func cmdLIndex(c *cmdCtx, a []string) any {
 	if e == nil {
 		return nil
 	}
-	if j, ok := listIndex(i, len(e.list)); ok {
-		return e.list[j]
+	if j, ok := listIndex(i, len(e.list())); ok {
+		return e.list()[j]
 	}
 	return nil
 }
@@ -430,11 +424,11 @@ func cmdLSet(c *cmdCtx, a []string) any {
 	if e == nil {
 		return errNoKey
 	}
-	j, ok := listIndex(i, len(e.list))
+	j, ok := listIndex(i, len(e.list()))
 	if !ok {
 		return rerr("ERR index out of range")
 	}
-	e.list[j] = a[3]
+	e.list()[j] = a[3]
 	return status("OK")
 }
 
@@ -455,9 +449,9 @@ func cmdLRem(c *cmdCtx, a []string) any {
 	if limit < 0 {
 		limit = -limit
 	}
-	keep := make([]string, 0, len(e.list))
+	keep := make([]string, 0, len(e.list()))
 	if count >= 0 {
-		for _, v := range e.list {
+		for _, v := range e.list() {
 			if v == a[3] && (count == 0 || removed < limit) {
 				removed++
 				continue
@@ -465,16 +459,16 @@ func cmdLRem(c *cmdCtx, a []string) any {
 			keep = append(keep, v)
 		}
 	} else {
-		for i := len(e.list) - 1; i >= 0; i-- {
-			if e.list[i] == a[3] && removed < limit {
+		for i := len(e.list()) - 1; i >= 0; i-- {
+			if e.list()[i] == a[3] && removed < limit {
 				removed++
 				continue
 			}
-			keep = append(keep, e.list[i])
+			keep = append(keep, e.list()[i])
 		}
 		slices.Reverse(keep)
 	}
-	e.list = keep
+	e.listData, e.listHead = keep, 0
 	c.tidy(a[1], e)
 	return removed
 }
@@ -492,10 +486,10 @@ func cmdLTrim(c *cmdCtx, a []string) any {
 	if e == nil {
 		return ok
 	}
-	if i, j, ok := span(start, stop, len(e.list)); ok {
-		e.list = slices.Clone(e.list[i:j])
+	if i, j, ok := span(start, stop, len(e.list())); ok {
+		e.listData, e.listHead = slices.Clone(e.list()[i:j]), 0
 	} else {
-		e.list = nil
+		e.listData, e.listHead = nil, 0
 	}
 	c.tidy(a[1], e)
 	return ok
@@ -513,15 +507,15 @@ func cmdLInsert(c *cmdCtx, a []string) any {
 	if e == nil {
 		return int64(0)
 	}
-	i := slices.Index(e.list, a[3])
+	i := slices.Index(e.list(), a[3])
 	if i < 0 {
 		return int64(-1)
 	}
 	if where == "AFTER" {
 		i++
 	}
-	e.list = slices.Insert(e.list, i, a[4])
-	return int64(len(e.list))
+	e.listData = slices.Insert(e.listData, e.listHead+i, a[4])
+	return int64(len(e.list()))
 }
 
 func cmdLPos(c *cmdCtx, a []string) any {
@@ -563,14 +557,14 @@ func cmdLPos(c *cmdCtx, a []string) any {
 		skip := rank - 1
 		step, start := 1, 0
 		if rank < 0 {
-			skip, step, start = -rank-1, -1, len(e.list)-1
+			skip, step, start = -rank-1, -1, len(e.list())-1
 		}
-		for i, seen := start, int64(0); i >= 0 && i < len(e.list); i += step {
+		for i, seen := start, int64(0); i >= 0 && i < len(e.list()); i += step {
 			if maxlen > 0 && seen >= maxlen {
 				break
 			}
 			seen++
-			if e.list[i] != a[2] {
+			if e.list()[i] != a[2] {
 				continue
 			}
 			if skip > 0 {
@@ -613,18 +607,13 @@ func cmdLMove(c *cmdCtx, a []string) any {
 	if src == nil {
 		return nil
 	}
-	var v string
-	if from == "LEFT" {
-		v, src.list = src.list[0], src.list[1:]
-	} else {
-		v, src.list = src.list[len(src.list)-1], src.list[:len(src.list)-1]
-	}
+	v := src.pop(from == "LEFT")
 	c.tidy(a[1], src)
 	dst, _ := c.create(a[2], typeList)
 	if to == "LEFT" {
-		dst.list = append([]string{v}, dst.list...)
+		dst.pushLeft(v)
 	} else {
-		dst.list = append(dst.list, v)
+		dst.listData = append(dst.listData, v)
 	}
 	return v
 }

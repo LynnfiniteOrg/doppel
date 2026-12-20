@@ -78,7 +78,7 @@ func Run(ctx context.Context, cfg config.Runtime, args []string, codeDir, store 
 			argv = append(argv, "--env", key)
 		}
 	}
-	for _, key := range []string{"DOPPEL_MAX_CONCURRENT_RUNS", "DOPPEL_POOL_SIZE", "DOPPEL_CLONE"} {
+	for _, key := range []string{"DOPPEL_MAX_CONCURRENT_RUNS", "DOPPEL_POOL_SIZE", "DOPPEL_CLONE", "DOPPEL_SQLITE_WRITEBACK"} {
 		if _, ok := os.LookupEnv(key); ok && !forwardedEnv[key] {
 			forwardedEnv[key] = true
 			argv = append(argv, "--env", key)
@@ -112,8 +112,10 @@ func Run(ctx context.Context, cfg config.Runtime, args []string, codeDir, store 
 	cmd.Stdout = stdout
 	cmd.Stderr = io.MultiWriter(stderr, &diagnostic)
 
-	defer dockerQuiet(10*time.Second, docker, "rm", "--force", name)
 	err = cmd.Run()
+	if err != nil || ctx.Err() != nil {
+		dockerQuiet(10*time.Second, docker, "rm", "--force", name)
+	}
 
 	var exit *exec.ExitError
 	if err == nil {

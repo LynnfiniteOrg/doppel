@@ -1,16 +1,29 @@
 // Scenario: register, log in, read the feed, publish an article, favorite and comment on another,
 // follow its author, update the profile.
+import { request } from "node:http";
+import { text } from "node:stream/consumers";
+
 const base = (process.env.APP_URL ?? "http://127.0.0.1:3000") + "/api";
 
 async function call(method, path, body, token) {
-  const res = await fetch(base + path, {
-    method,
-    headers: { "content-type": "application/json", ...(token ? { authorization: `Token ${token}` } : {}) },
-    body: body === undefined ? undefined : JSON.stringify(body),
+  const data = body === undefined ? undefined : JSON.stringify(body);
+  const headers = {
+    "content-type": "application/json",
+    "user-agent": "node",
+    "accept-language": "*",
+    "sec-fetch-mode": "cors",
+    accept: "*/*",
+  };
+  if (token) headers.authorization = `Token ${token}`;
+  if (data !== undefined) headers["content-length"] = Buffer.byteLength(data);
+  const res = await new Promise((resolve, reject) => {
+    request(base + path, { method, headers }, resolve).on("error", reject).end(data);
   });
-  const text = await res.text();
-  const payload = text ? JSON.parse(text) : null;
-  if (!res.ok) throw new Error(`${method} ${path}: ${res.status} ${text}`);
+  const raw = await text(res);
+  const payload = raw ? JSON.parse(raw) : null;
+  if (res.statusCode < 200 || res.statusCode >= 300) {
+    throw new Error(`${method} ${path}: ${res.statusCode} ${raw}`);
+  }
   return payload;
 }
 

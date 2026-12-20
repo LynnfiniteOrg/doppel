@@ -54,21 +54,28 @@ let clockNow = () => clock;
 let clockRequest;
 const clockStep = Number(process.env.DOPPEL_CLOCK_STEP_MS);
 const clockBase = Date.parse(process.env.DOPPEL_CLOCK_BASE ?? "");
+const mappedClock = process.env.DOPPEL_INTERNAL_MAPPED_CLOCK;
+if (mappedClock !== undefined) delete process.env.DOPPEL_INTERNAL_MAPPED_CLOCK;
 if (!Number.isNaN(clock) && process.env.DOPPEL_CLOCK_FILE && clockStep > 0 && !Number.isNaN(clockBase)) {
   const threads = require("node:worker_threads");
   const fs = require("node:fs");
   const readSync = fs.readSync;
   // [the clock in ms, 1 once a numbered request has arrived], shared with every thread.
-  let shared;
+  let shared, mapping = mappedClock;
   if (!threads.isMainThread) {
     try { shared = threads.getEnvironmentData("doppel.clock"); } catch {}
+    try { mapping = threads.getEnvironmentData("doppel.mappedClock"); } catch {}
   }
   if (!(shared instanceof SharedArrayBuffer)) {
     shared = new SharedArrayBuffer(16);
     new BigInt64Array(shared)[0] = BigInt(clock);
   }
-  try { threads.setEnvironmentData("doppel.clock", shared); } catch {}
-  const cell = new BigInt64Array(shared);
+  try {
+    threads.setEnvironmentData("doppel.clock", shared);
+    if (mapping !== undefined) threads.setEnvironmentData("doppel.mappedClock", mapping);
+  } catch {}
+  const cell = new BigInt64Array(shared, 0, 1);
+  const requested = new Int32Array(shared, 8, 1);
   const raise = (ms) => {
     const v = BigInt(ms);
     for (;;) {
@@ -87,27 +94,47 @@ if (!Number.isNaN(clock) && process.env.DOPPEL_CLOCK_FILE && clockStep > 0 && !N
       for (let i = 0; i < 8; i++) {
         if (readSync(fd, buf, 0, 8, 0) !== 8 || readSync(fd, buf, 8, 8, 0) !== 8) return;
         const ns = buf.readBigInt64LE(0);
-        if (ns === buf.readBigInt64LE(8)) return raise(ns / 1000000n);
+        if (ns === buf.readBigInt64LE(8)) return Number(ns / 1000000n);
       }
     } catch {
       fd = undefined; // closed under us: the clock stays where it is
     }
   };
+  let follow = readFile, last = Number(Atomics.load(cell, 0));
   clockNow = () => {
-    if (Atomics.load(cell, 1) === 0n) readFile();
+    if (Atomics.load(requested, 0) === 0) {
+      const ms = follow();
+      if (ms > last && Atomics.load(requested, 0) === 0) {
+        raise(ms);
+        last = ms;
+      }
+    }
     return Number(Atomics.load(cell, 0));
   };
-  clockNow();
+  const first = clockNow();
   // Setup runs before the proxy starts. The first read already has the
   // correct base, including a previous run's final clock on a reused fork.
   if (process.env.DOPPEL_INTERNAL_SETUP_CLOCK_FILE === process.env.DOPPEL_CLOCK_FILE) {
     if (fd !== undefined) fs.closeSync(fd);
     clockNow = () => Number(Atomics.load(cell, 0));
+  } else if (mapping !== undefined && fd !== undefined) {
+    // The native shim reads the mapped clock with one atomic load. Use it
+    // only for the same open file, if Node's own clock agrees and an earlier
+    // preload hasn't replaced it. Keep the file reader as the fallback.
+    try {
+      const { dev, ino } = fs.fstatSync(fd, { bigint: true });
+      const now = Date.now;
+      if (mapping === `${process.pid}:${dev}:${ino}` &&
+          Function.prototype.toString.call(now) === "function now() { [native code] }" && now() === first) {
+        follow = now;
+        fs.closeSync(fd);
+      }
+    } catch {}
   }
   clockRequest = (number) => {
     const n = parseInt(number, 10); // "<n>.w<k>", a fake's delivery, keeps request n's time
     if (!(n >= 0)) return;
-    Atomics.store(cell, 1, 1n);
+    Atomics.store(requested, 0, 1);
     raise(clockBase + n * clockStep);
   };
 }
@@ -267,7 +294,7 @@ const currentRequest = () => requestStreams?.getStore();
 // timing decides which file makes a draw, one stream per request can happen to hide it and this
 // doesn't. One more draw in a file changes that file's later values and nothing else's. A draw with
 // no file to name (no JavaScript caller found) comes from the request's stream itself.
-const callerSite = (() => {
+const withCallerSite = (() => {
   const path = require("node:path"), fs = require("node:fs");
   const start = process.cwd();
   const names = new Map(); // file name -> site
@@ -321,29 +348,6 @@ const callerSite = (() => {
     return path.isAbsolute(relative) ? file : slashes(relative);
   };
   const frames = (_, callSites) => callSites;
-  // capture returns the call sites below callerSite, at most depth of them, or undefined if V8
-  // can't be asked (an app that froze Error). Capturing costs about as much per frame as everything
-  // else a draw does, so it first looks only past the shim's own two to four frames, and further
-  // only when no caller is in those.
-  const capture = (depth) => {
-    const limit = Error.stackTraceLimit, prepare = Error.prepareStackTrace;
-    try {
-      Error.stackTraceLimit = depth;
-      Error.prepareStackTrace = frames;
-      const holder = {};
-      Error.captureStackTrace(holder, callerSite);
-      return holder.stack;
-    } catch {
-      return undefined;
-    } finally {
-      try {
-        Error.prepareStackTrace = prepare;
-      } catch {}
-      try {
-        Error.stackTraceLimit = limit;
-      } catch {}
-    }
-  };
   const find = (callSites) => {
     if (!Array.isArray(callSites)) return "";
     for (const callSite of callSites) {
@@ -355,10 +359,43 @@ const callerSite = (() => {
     }
     return undefined;
   };
-  function callerSite() {
-    return find(capture(5)) ?? find(capture(24)) ?? "";
-  }
-  return callerSite;
+  // Math.random and randomUUID draw directly. Skipping their three shim
+  // frames lets V8 capture just the nearest caller in the common case.
+  // When code has no file, look back as far as before (24 minus those three).
+  const capture = Object.getOwnPropertyDescriptor(Error, "captureStackTrace")?.value;
+  const native = typeof capture === "function" &&
+    Function.prototype.toString.call(capture) === "function captureStackTrace() { [native code] }";
+  return (draw) => {
+    const depths = draw ? [1, 21] : [5, 24];
+    const callerSite = () => {
+      // A custom capture hook should see the usual five frames and callerSite.
+      if (draw && (!native || Object.getOwnPropertyDescriptor(Error, "captureStackTrace")?.value !== capture)) {
+        return draw();
+      }
+      let site;
+      for (const depth of depths) {
+        const limit = Error.stackTraceLimit, prepare = Error.prepareStackTrace;
+        let stack;
+        try {
+          Error.stackTraceLimit = depth;
+          Error.prepareStackTrace = frames;
+          const holder = {};
+          Error.captureStackTrace(holder, callerSite);
+          stack = holder.stack;
+        } catch {
+          // With Error frozen use the unsplit stream.
+        } finally {
+          try { Error.prepareStackTrace = prepare; } catch {}
+          try { Error.stackTraceLimit = limit; } catch {}
+        }
+        site = find(stack);
+        if (site !== undefined) break;
+      }
+      site ??= "";
+      return draw ? draw(site) : site;
+    };
+    return callerSite;
+  };
 })();
 
 if (seed !== undefined) {
@@ -367,10 +404,15 @@ if (seed !== undefined) {
   // and with "process" there is one stream per thread.
   const processNext = stream(seed);
   const processSites = new Map();
-  const bySite = streamsSetting !== "request";
-  const current = requestStreams === undefined ? () => processNext : () => {
+  const bySite = requestStreams !== undefined && streamsSetting !== "request";
+  const callerSite = withCallerSite();
+  const direct = (draw) => {
+    const fn = bySite ? withCallerSite(draw) : () => draw("");
+    return Object.defineProperty(fn, "name", { value: draw.name });
+  };
+  const current = requestStreams === undefined ? () => processNext : (site) => {
     const store = requestStreams.getStore();
-    const site = bySite ? callerSite() : "";
+    site ??= bySite ? callerSite() : "";
     if (site === "") return store?.next ?? processNext;
     const sites = store?.sites ?? processSites;
     let next = sites.get(site);
@@ -379,10 +421,13 @@ if (seed !== undefined) {
   };
   const next = () => current()();
 
+  const fillBytes = (bytes, next) => {
+    for (let i = 0; i < bytes.length; i++) bytes[i] = next() & 0xff;
+    return bytes;
+  };
   const fill = (view) => {
     const next = current();
-    const bytes = new Uint8Array(view.buffer, view.byteOffset, view.byteLength);
-    for (let i = 0; i < bytes.length; i++) bytes[i] = next() & 0xff;
+    fillBytes(new Uint8Array(view.buffer, view.byteOffset, view.byteLength), next);
     return view;
   };
   const randomBytes = (size, callback) => {
@@ -399,13 +444,13 @@ if (seed !== undefined) {
     fill(new Uint8Array(view.buffer, view.byteOffset + offset, end - offset));
     return buf;
   };
-  const randomUUID = () => {
-    const b = fill(Buffer.alloc(16));
+  const randomUUID = direct(function randomUUID(site) {
+    const b = fillBytes(Buffer.alloc(16), current(site));
     b[6] = (b[6] & 0x0f) | 0x40;
     b[8] = (b[8] & 0x3f) | 0x80;
     const h = b.toString("hex");
     return `${h.slice(0, 8)}-${h.slice(8, 12)}-${h.slice(12, 16)}-${h.slice(16, 20)}-${h.slice(20)}`;
-  };
+  });
   const randomInt = (min, max, callback) => {
     if (max === undefined || typeof max === "function") {
       callback = max;
@@ -420,7 +465,7 @@ if (seed !== undefined) {
     return n;
   };
 
-  Math.random = () => next() / 4294967296;
+  Math.random = direct((site) => current(site)() / 4294967296);
   crypto.randomBytes = randomBytes;
   crypto.pseudoRandomBytes = randomBytes;
   crypto.randomFillSync = randomFillSync;
@@ -1315,11 +1360,11 @@ if (controlAddress) {
     realSetImmediate(check);
   };
   wakeWait = () => {
-    if (waits.length === 0 || busy()) return;
-    if (pollTimer !== undefined) {
-      clearPoll();
-      scheduled = false;
-    }
+    // Let check scan the work once after this batch of callbacks. Scanning
+    // here as each item finishes can make draining a batch quadratic.
+    if (pollTimer === undefined) return;
+    clearPoll();
+    scheduled = false;
     schedule();
   };
   const handle = (msg) => {

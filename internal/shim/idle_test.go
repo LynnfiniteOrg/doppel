@@ -19,7 +19,7 @@ import (
 )
 
 type idleApp struct {
-	t     *testing.T
+	t     testing.TB
 	mon   *appidle.Monitor
 	cmd   *exec.Cmd
 	stdin io.WriteCloser
@@ -27,7 +27,7 @@ type idleApp struct {
 	dir   string
 }
 
-func startIdleApp(t *testing.T, script string, extra ...string) *idleApp {
+func startIdleApp(t testing.TB, script string, extra ...string) *idleApp {
 	t.Helper()
 	a := startIdleAppNow(t, script, extra...)
 	for deadline := time.Now().Add(10 * time.Second); a.mon.Connected() == 0; time.Sleep(time.Millisecond) {
@@ -38,7 +38,7 @@ func startIdleApp(t *testing.T, script string, extra ...string) *idleApp {
 	return a
 }
 
-func startIdleAppNow(t *testing.T, script string, extra ...string) *idleApp {
+func startIdleAppNow(t testing.TB, script string, extra ...string) *idleApp {
 	t.Helper()
 	return startIdleProcess(t, func(dir string, control []string) *exec.Cmd {
 		path := filepath.Join(dir, "app.cjs")
@@ -51,7 +51,7 @@ func startIdleAppNow(t *testing.T, script string, extra ...string) *idleApp {
 	})
 }
 
-func startIdleProcess(t *testing.T, command func(string, []string) *exec.Cmd) *idleApp {
+func startIdleProcess(t testing.TB, command func(string, []string) *exec.Cmd) *idleApp {
 	t.Helper()
 	mon, err := appidle.Listen()
 	if err != nil {
@@ -531,5 +531,51 @@ process.stdin.on("data", (d) => {
 		_ = a.cmd.Process.Kill()
 		<-done
 		t.Fatal("child process kept alive after unref while idle wait was active")
+	}
+}
+
+const idleBatch = `
+process.stdin.on("data", () => {
+  function cancelBatch() {
+    const probe = setTimeout(() => {}, 1000).unref();
+    const deadlines = Array.from({ length: Number(process.env.BATCH) }, () => setTimeout(() => {}, 1000).unref());
+    let inspections = 0;
+    probe.hasRef = () => { inspections++; return false; };
+    for (const deadline of deadlines) clearTimeout(deadline);
+    console.log(inspections);
+    clearTimeout(probe);
+  }
+  function waitForIdleCheck() {
+    let waiting = false;
+    const gate = setTimeout(() => waiting ? cancelBatch() : waitForIdleCheck(), 1);
+    gate.hasRef = () => { waiting = true; return true; };
+  }
+  waitForIdleCheck();
+  console.log("ready");
+});
+`
+
+func runIdleBatch(a *idleApp) string {
+	a.t.Helper()
+	a.say("go")
+	if got := a.line(); got != "ready" {
+		a.t.Fatal(got)
+	}
+	if r := a.mon.Wait(5 * time.Second); !r.Idle {
+		a.t.Fatalf("not idle: %v", r.Pending)
+	}
+	return a.line()
+}
+
+func TestIdleBatch(t *testing.T) {
+	if got := runIdleBatch(startIdleApp(t, idleBatch, "BATCH=128")); got != "0" {
+		t.Fatalf("inspected an unrelated timer %s times during synchronous cancellation", got)
+	}
+}
+
+func BenchmarkIdleBatch(b *testing.B) {
+	a := startIdleApp(b, idleBatch, "BATCH=5000")
+	for b.Loop() {
+		runIdleBatch(a)
 	}
 }

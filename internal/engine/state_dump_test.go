@@ -1,16 +1,19 @@
 package engine
 
 import (
+	"bytes"
 	"compress/gzip"
 	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"reflect"
 	"runtime"
+	"slices"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -242,6 +245,169 @@ func TestStateDumpNeverTrustedWhenStale(t *testing.T) {
 	})
 }
 
+func TestPostgresStateDumpBatches(t *testing.T) {
+	t.Setenv("PGSERVICE", "")
+	t.Setenv("PGSERVICEFILE", "")
+	t.Setenv("PGTZ", "UTC")
+	dir, _, tables := buildStateDumpFixture(t)
+	st := config.State{Type: "postgres", Database: "fixture"}
+	rows := make([]state.Row, 2*stateDumpBatchRows+1)
+	for i := range rows {
+		rows[i] = state.Row{"id": fmt.Sprintf("item-%05d", i), "amount": json.Number("9007199254740993.01"), "text": "line 1\nline 2"}
+	}
+	rows[stateDumpBatchRows] = nil
+	tables = append(tables, state.Table{Name: "sales", Columns: []string{"id", "amount", "text"}, Rows: rows}, state.Table{Name: "none"})
+	assertHit := func(t *testing.T) {
+		t.Helper()
+		got, ok := readStateDump(dir, st)
+		if !ok || !reflect.DeepEqual(got, tables) {
+			t.Fatalf("cache hit=%t, tables do not match", ok)
+		}
+	}
+	entries, err := scanStateMetadata(filepath.Join(dir, "state"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	legacy := stateDump{Version: 3, State: st, Files: entries, DumpEnv: currentStateDumpEnv(st), Tables: tables}
+	if err := writeDumpFile(dir, stateDumpName, legacy); err != nil {
+		t.Fatal(err)
+	}
+	assertHit(t)
+	if err := writeStateDump(dir, st, tables); err != nil {
+		t.Fatal(err)
+	}
+	assertHit(t)
+	path := filepath.Join(dir, stateDumpName)
+	original, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	gz, err := gzip.NewReader(bytes.NewReader(original))
+	if err != nil {
+		t.Fatal(err)
+	}
+	body, err := io.ReadAll(gz)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := gz.Close(); err != nil {
+		t.Fatal(err)
+	}
+	lines := bytes.Split(bytes.TrimSuffix(body, []byte("\n")), []byte("\n"))
+	if gz.Comment != batchedDumpFormat || len(lines) != 5 {
+		t.Fatalf("unexpected batch format %q with %d lines", gz.Comment, len(lines))
+	}
+	var header stateDumpData[cachedTable]
+	if err := json.Unmarshal(lines[0], &header); err != nil {
+		t.Fatal(err)
+	}
+	if header.Version != 4 || header.Tables[2].RowCount != len(rows) {
+		t.Fatal("missing row count or wrong version")
+	}
+	t.Run("oversized final batch preserves prior cache", func(t *testing.T) {
+		oversized := slices.Clone(tables)
+		oversized[2].Rows = slices.Clone(rows)
+		oversized[2].Rows[len(rows)-1] = state.Row{"text": strings.Repeat("<", maxStateDumpBytes/5)}
+		if err := checkTablesCacheable(oversized, maxStateDumpBytes); err != nil {
+			t.Fatal(err)
+		}
+		if err := writeStateDump(dir, st, oversized); !errors.Is(err, errStateDumpTooLarge) {
+			t.Fatalf("expected encoding to exceed the cache limit, got %v", err)
+		}
+		assertHit(t)
+	})
+	rewrite := func(t *testing.T, data []byte) {
+		t.Helper()
+		var buf bytes.Buffer
+		w := gzip.NewWriter(&buf)
+		w.Comment = batchedDumpFormat
+		if _, err := w.Write(data); err != nil {
+			t.Fatal(err)
+		}
+		if err := w.Close(); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(path, buf.Bytes(), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	miss := func(t *testing.T) {
+		t.Helper()
+		if got, ok := readStateDump(dir, st); ok || got != nil {
+			t.Fatal("accepted invalid batched state dump")
+		}
+	}
+	t.Run("changed postgres environment", func(t *testing.T) {
+		t.Setenv("PGTZ", "Asia/Tokyo")
+		miss(t)
+	})
+	t.Run("connection service", func(t *testing.T) {
+		t.Setenv("PGSERVICE", "other")
+		miss(t)
+	})
+	for name, replacement := range map[string]string{
+		"incomplete JSON": `{"batch":4`,
+		"missing rows":    `{"batch":4,"rows":[]}`,
+		"malformed row":   `{"batch":4,"rows":[42]}`,
+		"excess rows":     `{"batch":4,"rows":[{},{}]}`,
+		"duplicate batch": string(lines[3]),
+		"trailing JSON":   string(lines[4]) + " {}",
+		"extra line":      string(lines[4]) + "\n{}",
+	} {
+		t.Run(name, func(t *testing.T) {
+			copyLines := slices.Clone(lines)
+			copyLines[4] = []byte(replacement)
+			rewrite(t, bytes.Join(copyLines, []byte("\n")))
+			miss(t)
+		})
+	}
+	t.Run("missing final batch", func(t *testing.T) {
+		rewrite(t, bytes.Join(lines[:4], []byte("\n")))
+		miss(t)
+	})
+	t.Run("invalid header count", func(t *testing.T) {
+		header.Tables[2].RowCount = maxStateDumpBytes
+		first, err := json.Marshal(header)
+		if err != nil {
+			t.Fatal(err)
+		}
+		copyLines := slices.Clone(lines)
+		copyLines[0] = first
+		rewrite(t, bytes.Join(copyLines, []byte("\n")))
+		miss(t)
+	})
+	t.Run("truncated footer", func(t *testing.T) {
+		if err := os.WriteFile(path, original[:len(original)-1], 0o600); err != nil {
+			t.Fatal(err)
+		}
+		miss(t)
+	})
+	t.Run("stale metadata", func(t *testing.T) {
+		if err := os.WriteFile(path, original, 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(dir, "state", "new"), nil, 0o600); err != nil {
+			t.Fatal(err)
+		}
+		miss(t)
+	})
+}
+
+func TestStateDumpRejectsNonObjectRow(t *testing.T) {
+	dir, st, _ := buildStateDumpFixture(t)
+	var d stateDumpData[cachedTable]
+	if !readDumpFile(dir, stateDumpName, &d) {
+		t.Fatal("missing fixture dump")
+	}
+	d.Tables[0].Rows[0] = []any{"not a row"}
+	if err := writeDumpFile(dir, stateDumpName, d); err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := readStateDump(dir, st); ok {
+		t.Fatal("accepted a malformed cached row")
+	}
+}
+
 func TestStateDumpSkipsInvalidUTF8AndSymlinksAndOversized(t *testing.T) {
 	st := config.State{Type: "sqlite", Databases: []string{"app.db"}}
 	bad := "bad\xffutf8"
@@ -344,6 +510,13 @@ func TestStateDumpSkipsInvalidUTF8AndSymlinksAndOversized(t *testing.T) {
 }
 
 func TestCheckReusesLivePostgresDump(t *testing.T) {
+	t.Run("direct", func(t *testing.T) { checkLivePostgresDump(t, false, false) })
+	t.Run("branch setup", func(t *testing.T) { checkLivePostgresDump(t, true, false) })
+	t.Run("legacy snapshot", func(t *testing.T) { checkLivePostgresDump(t, true, true) })
+}
+
+func checkLivePostgresDump(t *testing.T, withSetup, legacy bool) {
+	t.Helper()
 	pgBin, err := postgres.BinDir()
 	if err != nil {
 		t.Skip(err)
@@ -375,12 +548,17 @@ fetch(process.env.APP_URL + "/health").then(r => {
   if (!r.ok) process.exit(1);
   execFileSync(process.env.PSQL_BIN, [process.env.DB_URL, "-v", "ON_ERROR_STOP=1", "-c", "INSERT INTO items VALUES (2, '%s')"]);
 });`, insertedValue)
+		setup := ""
+		if withSetup && insertedValue == "from-branch" {
+			setup = fmt.Sprintf(`"setup": [[%s, "${DOPPEL_DATABASE_URL}", "-v", "ON_ERROR_STOP=1", "-c", "UPDATE items SET v = 'setup' WHERE id = 1"]]`, psqlJSON)
+		}
 		cfg := fmt.Sprintf(`{
   "name": "live-dump-test",
   "state": { "type": "postgres", "database": "app" },
   "snapshot": {
     "setup": [[%s, "${DOPPEL_DATABASE_URL}", "-v", "ON_ERROR_STOP=1", "-c", "CREATE TABLE items (id int PRIMARY KEY, v text); INSERT INTO items VALUES (1, 'seed')"]]
   },
+  "run": {%s},
   "app": {
     "command": ["node", "server.cjs"],
     "env": { "PORT": "${DOPPEL_PORT}" },
@@ -390,9 +568,13 @@ fetch(process.env.APP_URL + "/health").then(r => {
     "default": {
       "command": ["node", "scenario.cjs"],
       "env": { "APP_URL": "${DOPPEL_APP_URL}", "DB_URL": "${DOPPEL_DATABASE_URL}", "PSQL_BIN": %s }
+    },
+    "repeat": {
+      "command": ["node", "scenario.cjs"],
+      "env": { "APP_URL": "${DOPPEL_APP_URL}", "DB_URL": "${DOPPEL_DATABASE_URL}", "PSQL_BIN": %[3]s }
     }
   }
-}`, string(psqlJSON), string(psqlJSON))
+}`, string(psqlJSON), setup, string(psqlJSON))
 		for name, body := range map[string]string{
 			"server.cjs":   serverJS,
 			"scenario.cjs": scenarioJS,
@@ -417,15 +599,68 @@ fetch(process.env.APP_URL + "/health").then(r => {
 	onPreparedForkHit = func(string) { hits.Add(1) }
 	t.Cleanup(func() { onPreparedForkHit = prev })
 
+	var original map[string]stateFileEntry
+	if legacy {
+		s, err := p.Snapshot(context.Background(), "base", SnapshotOptions{})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := removeStateDump(s.Path); err != nil {
+			t.Fatal(err)
+		}
+		original, err = scanStateMetadata(filepath.Join(s.Path, "state"))
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
 	res, err := p.Check(context.Background(), CheckOptions{Snapshot: "base", Code: branchDir, Keep: true})
 	if err != nil {
 		t.Fatalf("Check failed: %v", err)
 	}
-	if !res.Changed || res.Diff == nil || res.Diff.Equal || len(res.Diff.Database) != 1 {
-		t.Fatalf("expected 1 database diff from branch change, got %+v", res)
+	if legacy {
+		dir := p.snapshotDir("base")
+		if res.SnapshotBuilt || !stateFilesMatchMeta(filepath.Join(dir, "state"), original) {
+			t.Fatal("upgrading the cache must leave the original cluster untouched")
+		}
+		if _, err := os.Stat(filepath.Join(dir, stateDumpName)); err != nil {
+			t.Fatalf("missing verified snapshot dump: %v", err)
+		}
+	}
+	wantRows, wantSetup := 1, 0
+	if withSetup {
+		wantRows, wantSetup = 2, 1
+	}
+	if !res.Changed || res.Diff == nil || res.Diff.Equal || len(res.Diff.Database) != wantRows || len(res.Diff.Setup) != wantSetup {
+		t.Fatalf("expected %d row and %d setup differences, got %+v", wantRows, wantSetup, res.Diff)
 	}
 	if got := hits.Load(); got != 2 {
 		t.Fatalf("preparedFork hits = %d, want 2 (base and branch must reuse DumpAndStop live capture)", got)
+	}
+	if !withSetup {
+		t.Run("parallel scenarios", func(t *testing.T) {
+			for _, pooled := range []bool{false, true} {
+				if pooled {
+					if _, err := p.PoolWarm(t.Context(), PoolWarmOptions{Snapshot: "base", Size: intPtr(1)}); err != nil {
+						t.Fatal(err)
+					}
+				}
+				all, err := p.Check(t.Context(), CheckOptions{Snapshot: "base", Code: branchDir, Scenarios: []string{AllScenarios}, Parallel: 2, MaxConcurrentRuns: intPtr(4)})
+				if err != nil {
+					t.Fatal(err)
+				}
+				if len(all.Scenarios) != 2 || all.Cost.ForksCreated != 4 || all.Kept {
+					t.Fatalf("expected two completed scenarios on four discarded forks: %+v", all.Cost)
+				}
+				for i, scenario := range all.Scenarios {
+					if !scenario.Changed || !scenario.Base.OK || !scenario.Branch.OK || !reflect.DeepEqual(scenario.Diff.Database, res.Diff.Database) {
+						t.Fatalf("changed report for %s: %+v", scenario.Name, scenario.Diff)
+					}
+					if scenario.Base.Cost.Pooled != (pooled && i == 0) || scenario.Branch.Cost.Pooled {
+						t.Fatalf("unexpected pool order for %s", scenario.Name)
+					}
+				}
+			}
+		})
 	}
 	var cacheHits atomic.Int64
 	prevCacheHook := onStateDumpCacheHit
@@ -436,8 +671,8 @@ fetch(process.env.APP_URL + "/health").then(r => {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if got := cacheHits.Load(); got != 1 {
-		t.Fatalf("persistent Postgres snapshot state dump cache hits = %d, want 1", got)
+	if got := cacheHits.Swap(0); got != int64(wantSetup) || !reflect.DeepEqual(standalone.Setup, res.Diff.Setup) {
+		t.Fatalf("expected a baseline read only for setup, hits=%d, setup=%+v", got, standalone.Setup)
 	}
 	wantJSON, err := json.Marshal(standalone.Database)
 	if err != nil {
@@ -450,6 +685,23 @@ fetch(process.env.APP_URL + "/health").then(r => {
 	if string(gotJSON) != string(wantJSON) {
 		t.Fatalf("live-reused Check database diff != standalone Diff:\ngot:  %s\nwant: %s", gotJSON, wantJSON)
 	}
+	clearDeltas := func() {
+		t.Helper()
+		for _, name := range []string{res.Base.Fork, res.Branch.Fork} {
+			if err := os.Remove(filepath.Join(p.forkDir(name), forkDeltaName)); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+	clearDeltas()
+	reloaded, err := p.Diff(context.Background(), res.Base.Fork, res.Branch.Fork, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := cacheHits.Load(); got != 1 || !reflect.DeepEqual(reloaded.Database, standalone.Database) || !reflect.DeepEqual(reloaded.Setup, standalone.Setup) {
+		t.Fatalf("uncached forks must use the snapshot dump once and preserve the report, hits=%d, database=%+v", got, reloaded.Database)
+	}
+	clearDeltas()
 	if err := removeStateDump(p.snapshotDir("base")); err != nil {
 		t.Fatal(err)
 	}
@@ -466,5 +718,49 @@ fetch(process.env.APP_URL + "/health").then(r => {
 	}
 	if string(uncachedJSON) != string(wantJSON) {
 		t.Fatalf("uncached Postgres Diff != cached Diff:\nuncached: %s\ncached:   %s", uncachedJSON, wantJSON)
+	}
+	if !missingSnapshotDump(p.snapshotDir("base")) {
+		t.Fatal("standalone comparison wrote to the snapshot")
+	}
+	for _, name := range []string{res.Base.Fork, res.Branch.Fork} {
+		var d forkDelta
+		if !readDumpFile(p.forkDir(name), forkDeltaName, &d) || d.Changes == nil {
+			t.Fatalf("comparison did not save verified changes for %s", name)
+		}
+		if withSetup && name == res.Branch.Fork && (d.Setup == nil || d.Setup.Summary["items"].Updated != 1) {
+			t.Fatalf("missing setup summary for %s: %+v", name, d.Setup)
+		}
+	}
+	repeated, err := p.Diff(t.Context(), res.Base.Fork, res.Branch.Fork, "")
+	if err != nil || !reflect.DeepEqual(repeated, standalone) {
+		t.Fatalf("reading old forks twice changed the report: %+v (%v)", repeated, err)
+	}
+	if legacy {
+		if !stateFilesMatchMeta(filepath.Join(p.snapshotDir("base"), "state"), original) {
+			t.Fatal("standalone comparison changed the snapshot cluster")
+		}
+		t.Run("run from retired snapshot", func(t *testing.T) {
+			ctx := context.Background()
+			f, err := p.Fork(ctx, "base", "retained")
+			if err != nil {
+				t.Fatal(err)
+			}
+			if _, err := p.Snapshot(ctx, "base", SnapshotOptions{Replace: true}); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := p.Run(ctx, f.Name, "default", baseDir); err != nil {
+				t.Fatal(err)
+			}
+			retired, current, err := p.snapshotBuild(f.Snapshot, f.SnapshotCreatedAt)
+			if err != nil || current {
+				t.Fatalf("expected retired build, current=%v, err=%v", current, err)
+			}
+			if _, ok := readStateDump(retired.Path, retired.State); !ok {
+				t.Fatal("missing verified dump for the retired build")
+			}
+			if _, err := os.Stat(filepath.Join(f.Path, forkDeltaName)); err != nil {
+				t.Fatal(err)
+			}
+		})
 	}
 }

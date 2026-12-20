@@ -16,6 +16,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 )
 
@@ -334,10 +335,10 @@ func (a *Auth) certs(path string) Reply {
 		return jsonReply(200, map[string]any{"keys": []any{map[string]any{"kty": "RSA", "alg": "RS256", "use": "sig", "kid": SigningKeyID,
 			"n": b64.EncodeToString(pub.N.Bytes()), "e": b64.EncodeToString(big.NewInt(int64(pub.E)).Bytes())}}})
 	}
-	return jsonReply(200, map[string]string{SigningKeyID: certificatePEM})
+	return jsonReply(200, map[string]string{SigningKeyID: certificatePEM()})
 }
 
-var certificatePEM = func() string {
+var certificatePEM = sync.OnceValue(func() string {
 	tmpl := &x509.Certificate{
 		SerialNumber: big.NewInt(1),
 		Subject:      pkix.Name{CommonName: "doppel fake Google sign-in"},
@@ -350,7 +351,7 @@ var certificatePEM = func() string {
 		panic("googleauth: " + err.Error())
 	}
 	return string(pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: der}))
-}()
+})
 
 type zeros struct{}
 

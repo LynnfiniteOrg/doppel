@@ -1,0 +1,81 @@
+{
+  "version": 1,
+  "steps": [
+    {
+      "method": "POST",
+      "path": "/api/collections/users/records",
+      "headers": { "User-Agent": ["node"], "Accept": ["*/*"] },
+      "json_body": {
+        "email": "sam.rivera@example.com", "password": "scenario-password",
+        "passwordConfirm": "scenario-password", "name": "Sam Rivera"
+      },
+      "status": 200, "expect_json": true
+    },
+    {
+      "method": "POST",
+      "path": "/api/collections/users/auth-with-password",
+      "headers": { "User-Agent": ["node"], "Accept": ["*/*"] },
+      "json_body": { "identity": "sam.rivera@example.com", "password": "scenario-password" },
+      "status": 200, "expect_json": true
+    },
+    {
+      "method": "GET",
+      "path": "/api/collections/posts/records",
+      "headers": { "User-Agent": ["node"], "Accept": ["*/*"], "Content-Type": ["application/json"] },
+      "query": { "perPage": ["5"], "sort": ["title,body"] },
+      "status": 200, "expect_json": true
+    },
+    {
+      "method": "POST",
+      "path": "/api/collections/posts/records",
+      "headers": { "User-Agent": ["node"], "Accept": ["*/*"], "Authorization": [""] },
+      "json_body": { "title": "Notes from the orchard", "body": "First post.", "author": null },
+      "bindings": [
+        { "target": "header", "name": "Authorization", "ref": { "step": 1, "pointer": "/token" } },
+        { "target": "json", "pointer": "/author", "ref": { "step": 0, "pointer": "/id" } }
+      ],
+      "status": 200, "expect_json": true
+    },
+    {
+      "method": "POST",
+      "path": "/api/collections/comments/records",
+      "headers": { "User-Agent": ["node"], "Accept": ["*/*"], "Authorization": [""] },
+      "json_body": { "post": null, "author": null, "text": "Lovely read." },
+      "bindings": [
+        { "target": "header", "name": "Authorization", "ref": { "step": 1, "pointer": "/token" } },
+        { "target": "json", "pointer": "/post", "ref": { "step": 2, "pointer": "/items/0/id" } },
+        { "target": "json", "pointer": "/author", "ref": { "step": 0, "pointer": "/id" } }
+      ],
+      "status": 200, "expect_json": true
+    },
+    {
+      "method": "PATCH",
+      "path": "/api/collections/posts/records/id",
+      "headers": { "User-Agent": ["node"], "Accept": ["*/*"], "Authorization": [""] },
+      "json_body": { "body": "First post, edited." },
+      "bindings": [
+        { "target": "header", "name": "Authorization", "ref": { "step": 1, "pointer": "/token" } },
+        { "target": "path", "index": 5, "ref": { "step": 3, "pointer": "/id" } }
+      ],
+      "status": 200, "expect_json": true
+    },
+    {
+      "method": "GET",
+      "path": "/api/collections/posts/records/id",
+      "headers": { "User-Agent": ["node"], "Accept": ["*/*"], "Content-Type": ["application/json"] },
+      "query": { "expand": ["author"] },
+      "bindings": [{ "target": "path", "index": 5, "ref": { "step": 3, "pointer": "/id" } }],
+      "status": 200, "expect_json": true
+    },
+    {
+      "method": "DELETE",
+      "path": "/api/collections/comments/records/id",
+      "headers": { "User-Agent": ["node"], "Accept": ["*/*"], "Content-Type": ["application/json"], "Authorization": [""] },
+      "bindings": [
+        { "target": "header", "name": "Authorization", "ref": { "step": 1, "pointer": "/token" } },
+        { "target": "path", "index": 5, "ref": { "step": 4, "pointer": "/id" } }
+      ],
+      "status": 204
+    }
+  ]
+}

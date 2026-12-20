@@ -12,6 +12,7 @@ import (
 	"errors"
 	"math/big"
 	"strings"
+	"sync"
 )
 
 //go:embed signing-key.pem
@@ -19,10 +20,8 @@ var signingKeyPEM []byte
 
 const KeyID = "doppel-oidc-1"
 
-var signingKey = mustKey(signingKeyPEM)
-
-func mustKey(b []byte) *rsa.PrivateKey {
-	block, _ := pem.Decode(b)
+var signingKey = sync.OnceValue(func() *rsa.PrivateKey {
+	block, _ := pem.Decode(signingKeyPEM)
 	if block == nil {
 		panic("oidc: bad signing key")
 	}
@@ -31,12 +30,12 @@ func mustKey(b []byte) *rsa.PrivateKey {
 		panic("oidc: " + err.Error())
 	}
 	return k.(*rsa.PrivateKey)
-}
+})
 
 var b64 = base64.RawURLEncoding
 
 func jwks() map[string]any {
-	pub := signingKey.PublicKey
+	pub := signingKey().PublicKey
 	return map[string]any{"keys": []any{map[string]any{
 		"kty": "RSA", "use": "sig", "alg": "RS256", "kid": KeyID,
 		"n": b64.EncodeToString(pub.N.Bytes()), "e": b64.EncodeToString(big.NewInt(int64(pub.E)).Bytes()),
@@ -48,7 +47,7 @@ func sign(claims map[string]any) string {
 	payload, _ := json.Marshal(claims)
 	input := b64.EncodeToString(header) + "." + b64.EncodeToString(payload)
 	sum := sha256.Sum256([]byte(input))
-	sig, err := rsa.SignPKCS1v15(nil, signingKey, crypto.SHA256, sum[:])
+	sig, err := rsa.SignPKCS1v15(nil, signingKey(), crypto.SHA256, sum[:])
 	if err != nil {
 		panic("oidc: " + err.Error())
 	}
@@ -65,7 +64,7 @@ func verify(token string) (map[string]any, error) {
 		return nil, errors.New("bad signature encoding")
 	}
 	sum := sha256.Sum256([]byte(parts[0] + "." + parts[1]))
-	if err := rsa.VerifyPKCS1v15(&signingKey.PublicKey, crypto.SHA256, sum[:], sig); err != nil {
+	if err := rsa.VerifyPKCS1v15(&signingKey().PublicKey, crypto.SHA256, sum[:], sig); err != nil {
 		return nil, errors.New("not signed by this provider")
 	}
 	payload, err := b64.DecodeString(parts[1])

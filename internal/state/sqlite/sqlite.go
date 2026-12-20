@@ -818,14 +818,18 @@ func dumpDir(ctx context.Context, dir string, databases []string, immutable bool
 			return nil, fmt.Errorf("%s: %w", name, err)
 		}
 		if len(databases) > 1 {
-			prefix := strings.TrimSuffix(name, filepath.Ext(name)) + "."
-			for i := range tables {
-				tables[i].Name = prefix + tables[i].Name
-			}
+			qualifyTables(name, tables)
 		}
 		all = append(all, tables...)
 	}
 	return all, nil
+}
+
+func qualifyTables(database string, tables []state.Table) {
+	prefix := strings.TrimSuffix(database, filepath.Ext(database)) + "."
+	for i := range tables {
+		tables[i].Name = prefix + tables[i].Name
+	}
 }
 
 func quote(name string) string {
@@ -909,7 +913,11 @@ func primaryKey(ctx context.Context, db *sql.DB, table string) ([]string, error)
 }
 
 func dumpRows(ctx context.Context, db *sql.DB, table string) ([]string, []state.Row, error) {
-	rows, err := db.QueryContext(ctx, "SELECT * FROM "+quote(table))
+	return queryRows(ctx, db, "SELECT * FROM "+quote(table))
+}
+
+func queryRows(ctx context.Context, db *sql.DB, query string, args ...any) ([]string, []state.Row, error) {
+	rows, err := db.QueryContext(ctx, query, args...)
 	if err != nil {
 		return nil, nil, err
 	}

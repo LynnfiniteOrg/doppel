@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io/fs"
 	"maps"
 	"os"
 	"path/filepath"
@@ -15,6 +16,7 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/LynnfiniteOrg/doppel/internal/clone"
@@ -25,9 +27,10 @@ import (
 )
 
 type Project struct {
-	Config     *config.Config
-	ConfigFile string
-	Store      string
+	inputDigests *inputs.DigestCache
+	Config       *config.Config
+	ConfigFile   string
+	Store        string
 }
 
 func Open(path, store string) (*Project, error) {
@@ -209,7 +212,7 @@ func (p *Project) loadFork(name, canon string) (*ForkMeta, error) {
 	if err != nil {
 		return nil, err
 	}
-	done, failed, _ := p.completedRuns(canon)
+	done, failed, _, _ := p.completedRuns(canon)
 	m.Runs, m.FailedRuns = len(done), len(failed)
 	return m, nil
 }
@@ -248,10 +251,10 @@ func (p *Project) runDirs(fork string) ([]string, error) {
 	return dirs, nil
 }
 
-func (p *Project) completedRuns(fork string) (done, failed []string, err error) {
+func (p *Project) completedRuns(fork string) (done, failed []string, died int, err error) {
 	dirs, err := p.runDirs(fork)
 	if err != nil {
-		return nil, nil, err
+		return nil, nil, 0, err
 	}
 	for _, dir := range dirs {
 		var r RunResult
@@ -259,9 +262,12 @@ func (p *Project) completedRuns(fork string) (done, failed []string, err error) 
 			failed = append(failed, dir)
 		} else {
 			done = append(done, dir)
+			if r.AppExited {
+				died++
+			}
 		}
 	}
-	return done, failed, nil
+	return done, failed, died, nil
 }
 
 type Listing struct {
@@ -412,10 +418,47 @@ func (p *Project) removeForkIf(name string, keep func(ForkMeta) (bool, error)) (
 		return false, nil, err
 	}
 	p.letGo(l, name)
+	removeDatabaseDirs(trash)
 	if err := removeAll(trash); err != nil {
 		return true, &leftFiles{name: name, path: trash, cause: err}, nil
 	}
 	return true, nil, nil
+}
+
+func removeDatabaseDirs(trash string) {
+	info, err := os.Lstat(trash)
+	if err != nil || info.Mode().Type() != fs.ModeDir {
+		return
+	}
+	root, err := os.OpenRoot(trash)
+	if err != nil {
+		return
+	}
+	defer root.Close()
+	if here, err := root.Stat("."); err != nil || !os.SameFile(info, here) {
+		return
+	}
+	base, err := root.OpenRoot(filepath.Join("state", "base"))
+	if err != nil {
+		return
+	}
+	defer base.Close()
+	entries, err := fs.ReadDir(base.FS(), ".")
+	if err != nil || len(entries) < 2 {
+		return
+	}
+	workers := min(4, len(entries))
+	var wg sync.WaitGroup
+	for i := range workers {
+		wg.Go(func() {
+			for j := i; j < len(entries); j += workers {
+				if entry := entries[j]; entry.IsDir() {
+					_ = base.RemoveAll(entry.Name())
+				}
+			}
+		})
+	}
+	wg.Wait()
 }
 
 func (p *Project) moveToTrash(name string) (trash string, err error) {

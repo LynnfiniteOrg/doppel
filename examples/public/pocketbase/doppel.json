@@ -11,6 +11,7 @@
     "seed": [["node", "seed.mjs"]]
   },
   "app": {
+    "env": { "GOMAXPROCS": "1" },
     "command": [
       "./pocketbase", "serve", "--http", "127.0.0.1:${DOPPEL_PORT}", "--dir", "${DOPPEL_STATE_DIR}",
       "--hooksDir", "pb_hooks", "--hooksWatch=false", "--migrationsDir", "pb_migrations"
@@ -18,6 +19,6 @@
     "ready": { "log": "Server started at", "timeout": "30s" }
   },
   "scenarios": {
-    "default": { "command": ["node", "scenario.mjs"], "env": { "APP_URL": "${DOPPEL_APP_URL}" } }
+    "default": { "replay": "scenario.json" }
   }
 }

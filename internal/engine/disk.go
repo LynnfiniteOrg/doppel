@@ -12,15 +12,23 @@ import (
 )
 
 func dirBytes(root string) int64 {
+	info, err := os.Lstat(root)
+	if err != nil {
+		return 0
+	}
+	if info.Mode().IsRegular() {
+		return info.Size()
+	}
+	if !info.IsDir() {
+		return 0
+	}
+	return dirContentsBytes(root)
+}
+
+func walkDirBytes(root string) int64 {
 	var total int64
 	_ = filepath.WalkDir(root, func(_ string, d fs.DirEntry, err error) error {
-		if err != nil {
-			if os.IsNotExist(err) {
-				return nil
-			}
-			return nil
-		}
-		if d.Type().IsRegular() {
+		if err == nil && d.Type().IsRegular() {
 			if info, ierr := d.Info(); ierr == nil {
 				total += info.Size()
 			}
@@ -30,10 +38,30 @@ func dirBytes(root string) int64 {
 	return total
 }
 
+func newDiskSample() func(string) int64 {
+	sizes := make(map[string]int64)
+	return func(path string) int64 {
+		if size, ok := sizes[path]; ok {
+			return size
+		}
+		size := dirBytes(path)
+		sizes[path] = size
+		return size
+	}
+}
+
 func forkCloneOptions(stateType string) clone.Options {
+	var parallelDir string
+	if stateType == "sqlite" && os.Getenv("DOPPEL_SQLITE_WRITEBACK") == "1" {
+		parallelDir = "state"
+	}
 	return clone.Options{
+		ParallelCopyDir: parallelDir,
 		Skip: func(rel string, d fs.DirEntry) bool {
 			slash := filepath.ToSlash(rel)
+			if slash == "logs" && d.IsDir() {
+				return true
+			}
 			if !d.IsDir() && (slash == files.ManifestName || slash == stateDumpName) {
 				return true
 			}

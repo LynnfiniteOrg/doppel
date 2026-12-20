@@ -4,11 +4,11 @@ import (
 	"bytes"
 	"context"
 	"crypto/sha256"
+	"encoding/binary"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
-	"net"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -186,25 +186,58 @@ func (s State) initDBDirect(ctx context.Context, bin, dir string, log io.Writer)
 	return nil
 }
 
+type copyReadMode uint8
+
+const (
+	ordinaryRead copyReadMode = iota
+	verifiedOnly
+	verifyOrRead
+)
+
 func (s State) DumpReadOnly(ctx context.Context, dir string, log io.Writer) ([]state.Table, error) {
+	tables, _, err := s.dumpCopy(ctx, dir, log, ordinaryRead)
+	return tables, err
+}
+
+func (s State) CaptureSnapshotCopy(ctx context.Context, dir string) ([]state.Table, bool) {
+	tables, verified, err := s.dumpCopy(ctx, dir, io.Discard, verifiedOnly)
+	return tables, verified && err == nil
+}
+
+func (s State) DumpComparisonCopy(ctx context.Context, dir string) ([]state.Table, bool, error) {
+	return s.dumpCopy(ctx, dir, io.Discard, verifyOrRead)
+}
+
+func (s State) dumpCopy(ctx context.Context, dir string, log io.Writer, mode copyReadMode) ([]state.Table, bool, error) {
 	tmp, err := os.MkdirTemp("", "doppel-dump-")
 	if err != nil {
-		return nil, err
+		return nil, false, err
 	}
 	defer os.RemoveAll(tmp)
 	work := filepath.Join(tmp, "state")
 	if _, err := clone.DirWithOptions(dir, work, clone.Options{Skip: state.SkipPostgresTransient}); err != nil {
-		return nil, err
+		return nil, false, err
 	}
 	running, err := s.Start(ctx, work, log)
 	if err != nil {
-		return nil, err
+		return nil, false, err
+	}
+	srv := running.(*server)
+	if mode != ordinaryRead {
+		tables, xmax, ok := srv.captureLiveDump(ctx)
+		if ok || mode == verifiedOnly {
+			tables, verified, err := srv.stopAfterCapture(tables, xmax, ok)
+			if mode == verifyOrRead && !verified && err == nil {
+				return s.dumpCopy(ctx, dir, log, ordinaryRead)
+			}
+			return tables, verified, err
+		}
 	}
 	tables, err := running.Dump(ctx)
-	if serr := running.(*server).stopImmediate(); err == nil && serr != nil {
+	if serr := srv.stopImmediate(); err == nil && serr != nil {
 		err = fmt.Errorf("stop: %w", serr)
 	}
-	return tables, err
+	return tables, false, err
 }
 
 const maxConfHashBytes = 1 << 20
@@ -344,13 +377,27 @@ func sameRegularPath(a, b string) bool {
 }
 
 func (s State) Start(ctx context.Context, dir string, log io.Writer) (state.Running, error) {
-	bin, err := BinDir()
+	running, wait, err := s.StartPending(ctx, dir, log)
 	if err != nil {
 		return nil, err
 	}
+	if err := wait(); err != nil {
+		return nil, err
+	}
+	return running, nil
+}
+
+func (s State) StartPending(ctx context.Context, dir string, log io.Writer) (state.Running, func() error, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, nil, err
+	}
+	bin, err := BinDir()
+	if err != nil {
+		return nil, nil, err
+	}
 	port, release, err := proc.ReservePort()
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	env := s.Env
 	if env == nil {
@@ -360,7 +407,7 @@ func (s State) Start(ctx context.Context, dir string, log io.Writer) (state.Runn
 	logFile, err := os.OpenFile(filepath.Join(filepath.Dir(dir), "postgres.log"), os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0o644)
 	if err != nil {
 		release()
-		return nil, err
+		return nil, nil, err
 	}
 	initialConf := readConfSnapshot(dir)
 	argv := append([]string{
@@ -372,29 +419,33 @@ func (s State) Start(ctx context.Context, dir string, log io.Writer) (state.Runn
 	if err != nil {
 		logFile.Close()
 		release()
-		return nil, err
+		return nil, nil, err
 	}
 	srv := &server{dir: dir, port: port, database: s.Database, process: p, logFile: logFile, release: release, startConf: initialConf}
-	addr := "127.0.0.1:" + strconv.Itoa(port)
-	deadline := time.Now().Add(30 * time.Second)
-	poll := 5 * time.Millisecond
-	listening := false
+	start := time.Now()
+	wait := sync.OnceValue(func() error { return srv.waitReady(ctx, start) })
+	return srv, wait, nil
+}
+
+func (srv *server) waitReady(ctx context.Context, start time.Time) error {
+	p, dir := srv.process, srv.dir
+	deadline := start.Add(30 * time.Second)
+	poll := time.Millisecond
+	probe := false
 	for {
 		var err error
-		if !listening {
-			c, derr := net.DialTimeout("tcp", addr, 50*time.Millisecond)
-			if derr == nil {
-				c.Close()
-				listening = true
-			} else {
-				err = derr
-			}
+		if !probe {
+			probe = time.Since(start) >= 150*time.Millisecond || postmasterReady(dir, p.Pid())
 		}
-		if listening {
+		if probe {
 			conn, cerr := srv.connect(ctx, "postgres")
 			if cerr == nil {
 				stamp, qerr := readServerSettingsStamp(ctx, conn)
 				conn.Close(ctx)
+				if ctx.Err() != nil {
+					_ = srv.Stop()
+					return ctx.Err()
+				}
 				if qerr == nil {
 					srv.startConfLoadTime = stamp.loadTime
 					srv.startSettingsHash = stamp.settingsHash
@@ -405,34 +456,48 @@ func (s State) Start(ctx context.Context, dir string, log io.Writer) (state.Runn
 						srv.startConf.valid = false
 					}
 				}
-				return srv, nil
+				return nil
 			}
 			err = cerr
 		}
 		select {
 		case <-p.Done():
-			logFile.Close()
-			release()
-			tail, _ := os.ReadFile(logFile.Name())
-			return nil, fmt.Errorf("postgres exited while starting: %s", lastLines(tail, 10))
+			_ = srv.Stop()
+			tail, _ := os.ReadFile(srv.logFile.Name())
+			return fmt.Errorf("postgres exited while starting: %s", lastLines(tail, 10))
 		case <-ctx.Done():
-			srv.Stop()
-			return nil, ctx.Err()
+			_ = srv.Stop()
+			return ctx.Err()
 		default:
 		}
 		if time.Now().After(deadline) {
-			srv.Stop()
-			return nil, fmt.Errorf("postgres did not accept connections within 30s: %w", err)
+			_ = srv.Stop()
+			return fmt.Errorf("postgres did not accept connections within 30s: %w", err)
 		}
 		select {
 		case <-p.Done():
 		case <-ctx.Done():
-			srv.Stop()
-			return nil, ctx.Err()
+			_ = srv.Stop()
+			return ctx.Err()
 		case <-time.After(poll):
 		}
-		poll = min(poll+2*time.Millisecond, 15*time.Millisecond)
+		if probe {
+			poll = min(poll+2*time.Millisecond, 15*time.Millisecond)
+		}
 	}
+}
+
+func postmasterReady(dir string, pid int) bool {
+	f, err := openRegularReadOnly(filepath.Join(dir, "postmaster.pid"))
+	if err != nil {
+		return false
+	}
+	defer f.Close()
+	var buf [4096]byte
+	n, _ := f.Read(buf[:])
+	lines := bytes.SplitN(buf[:n], []byte{'\n'}, 9)
+	return len(lines) >= 8 && string(bytes.TrimSpace(lines[0])) == strconv.Itoa(pid) &&
+		string(bytes.TrimSpace(lines[7])) == "ready"
 }
 
 func ensureMacOSLocale(goos string, env []string) []string {
@@ -741,6 +806,7 @@ type serverSettingsStamp struct {
 	loadTime            string
 	settingsHash        string
 	hasEventTriggersGUC bool
+	restartMismatch     bool
 	configFile          string
 	hbaFile             string
 	identFile           string
@@ -756,15 +822,20 @@ func readServerSettingsStamp(ctx context.Context, conn *pgx.Conn) (serverSetting
 		           COALESCE(sourcefile, '') || '|' ||
 		           COALESCE(sourceline::pg_catalog.text, ''),
 		           E'\n' ORDER BY name
+		       ) FILTER (
+		           WHERE name NOT IN ('event_triggers', 'search_path', 'default_transaction_read_only', 'transaction_read_only')
+		             AND source NOT IN ('session', 'client', 'database', 'user', 'database user')
 		       )), ''),
-		       EXISTS (SELECT 1 FROM pg_catalog.pg_settings WHERE name = 'event_triggers'),
+		       COALESCE(pg_catalog.bool_or(name = 'event_triggers'), false),
+		       COALESCE(pg_catalog.bool_or(
+		           (pending_restart AND source <> 'command line')
+		           OR (sourcefile IS NOT NULL AND sourcefile IS DISTINCT FROM pg_catalog.current_setting('config_file'))
+		       ), false),
 		       pg_catalog.current_setting('config_file'),
 		       pg_catalog.current_setting('hba_file'),
 		       pg_catalog.current_setting('ident_file')
-		FROM pg_catalog.pg_settings
-		WHERE name NOT IN ('event_triggers', 'search_path', 'default_transaction_read_only', 'transaction_read_only')
-		  AND source NOT IN ('session', 'client', 'database', 'user', 'database user')`).Scan(
-		&st.loadTime, &st.settingsHash, &st.hasEventTriggersGUC, &st.configFile, &st.hbaFile, &st.identFile)
+		FROM pg_catalog.pg_settings`).Scan(
+		&st.loadTime, &st.settingsHash, &st.hasEventTriggersGUC, &st.restartMismatch, &st.configFile, &st.hbaFile, &st.identFile)
 	return st, err
 }
 
@@ -780,21 +851,7 @@ func (s *server) configMatchesRestart(ctx context.Context, conn *pgx.Conn) (bool
 	if err != nil {
 		return false, err
 	}
-	if stamp.loadTime != s.startConfLoadTime || stamp.settingsHash != s.startSettingsHash {
-		return false, nil
-	}
-	var changed bool
-	err = conn.QueryRow(ctx, `
-		SELECT EXISTS (
-			SELECT 1
-			FROM pg_catalog.pg_settings
-			WHERE (pending_restart AND source <> 'command line')
-			   OR (sourcefile IS NOT NULL AND sourcefile IS DISTINCT FROM pg_catalog.current_setting('config_file'))
-		)`).Scan(&changed)
-	if err != nil {
-		return false, err
-	}
-	return !changed, nil
+	return stamp.loadTime == s.startConfLoadTime && stamp.settingsHash == s.startSettingsHash && !stamp.restartMismatch, nil
 }
 
 type activitySnapshot struct {
@@ -951,11 +1008,13 @@ func (s *server) captureLiveDump(ctx context.Context) ([]state.Table, string, bo
 			  AND a.attnum > '0'
 			  AND NOT a.attisdropped
 			  AND (
-				a.atttypid >= '16384'
-				OR t.typname LIKE 'reg%'
-				OR elem.typname LIKE 'reg%'
-				OR t.typtype NOT IN ('b', 'r', 'm')
+				elem.typname LIKE 'reg%'
 				OR (elem.oid IS NOT NULL AND elem.typtype NOT IN ('b', 'r', 'm'))
+				OR NOT (
+					(a.atttypid < '16384' AND t.typtype IN ('b', 'r', 'm') AND t.typname NOT LIKE 'reg%')
+					OR (t.typtype = 'e' AND t.typelem = '0'
+					    AND t.typoutput = 'pg_catalog.enum_out'::pg_catalog.regproc)
+				)
 			  )
 		)`).Scan(&hasCustomSerialization); err != nil || hasCustomSerialization {
 		return nil, "", false
@@ -980,8 +1039,10 @@ func dumpConnReadOnly(ctx context.Context, conn *pgx.Conn) ([]state.Table, error
 }
 
 func (s *server) DumpAndStop(ctx context.Context) ([]state.Table, bool, error) {
-	s.closePredConn()
-	tables, beforeXmax, ok := s.captureLiveDump(ctx)
+	return s.stopAfterCapture(s.captureLiveDump(ctx))
+}
+
+func (s *server) stopAfterCapture(tables []state.Table, beforeXmax string, ok bool) ([]state.Table, bool, error) {
 	if beforeStopHook != nil {
 		beforeStopHook(ok)
 	}
@@ -1231,13 +1292,14 @@ func dumpConnMode(ctx context.Context, conn *pgx.Conn, readOnly bool) ([]state.T
 		    WHERE i.indrelid = c.oid AND i.indisprimary
 		    ORDER BY pg_catalog.array_position(i.indkey::pg_catalog.int2[], a.attnum)
 		  ), ARRAY[]::pg_catalog.text[]),
-		  COALESCE(ARRAY(
-		    SELECT a.attname::pg_catalog.text
+		  cols.names, cols.types
+		FROM pg_catalog.pg_class c JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace
+		CROSS JOIN LATERAL (
+		    SELECT pg_catalog.array_agg(a.attname::pg_catalog.text ORDER BY a.attnum) AS names,
+		           pg_catalog.array_agg(a.atttypid ORDER BY a.attnum) AS types
 		    FROM pg_catalog.pg_attribute a
 		    WHERE a.attrelid = c.oid AND a.attnum > 0 AND NOT a.attisdropped
-		    ORDER BY a.attnum
-		  ), ARRAY[]::pg_catalog.text[])
-		FROM pg_catalog.pg_class c JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace
+		) cols
 		WHERE c.relkind IN ('r', 'p')
 		  AND n.nspname NOT IN ('pg_catalog', 'information_schema')
 		  AND n.nspname NOT LIKE 'pg_toast%'
@@ -1248,11 +1310,14 @@ func dumpConnMode(ctx context.Context, conn *pgx.Conn, readOnly bool) ([]state.T
 	type rel struct {
 		schema, name string
 		key, cols    []string
+		types        []uint32
+		projection   string
 	}
 	var rels []rel
+	utf8 := conn.PgConn().ParameterStatus("client_encoding") == "UTF8" && conn.PgConn().ParameterStatus("server_encoding") == "UTF8"
 	for rows.Next() {
 		var r rel
-		if err := rows.Scan(&r.schema, &r.name, &r.key, &r.cols); err != nil {
+		if err := rows.Scan(&r.schema, &r.name, &r.key, &r.cols, &r.types); err != nil {
 			rows.Close()
 			return nil, err
 		}
@@ -1261,6 +1326,9 @@ func dumpConnMode(ctx context.Context, conn *pgx.Conn, readOnly bool) ([]state.T
 		}
 		if r.cols == nil {
 			r.cols = []string{}
+		}
+		if utf8 {
+			r.projection = directDumpProjection(r.cols, r.types)
 		}
 		rels = append(rels, r)
 	}
@@ -1280,7 +1348,11 @@ func dumpConnMode(ctx context.Context, conn *pgx.Conn, readOnly bool) ([]state.T
 			batch.Queue("BEGIN TRANSACTION READ ONLY")
 		}
 		for _, r := range chunk {
-			batch.Queue("SELECT pg_catalog.row_to_json(t)::pg_catalog.text FROM " + pgx.Identifier{r.schema, r.name}.Sanitize() + " t")
+			projection := "pg_catalog.row_to_json(t)::pg_catalog.text"
+			if r.projection != "" {
+				projection = r.projection
+			}
+			batch.Queue("SELECT " + projection + " FROM " + pgx.Identifier{r.schema, r.name}.Sanitize() + " t")
 		}
 		if readOnly {
 			batch.Queue("ROLLBACK")
@@ -1306,7 +1378,12 @@ func dumpConnMode(ctx context.Context, conn *pgx.Conn, readOnly bool) ([]state.T
 				}
 				return nil, fmt.Errorf("table %s: %w", name, err)
 			}
-			data, err := readDumpRows(qrows)
+			var data []state.Row
+			if r.projection != "" {
+				data, err = readDirectRows(qrows, r.cols, r.types)
+			} else {
+				data, err = readDumpRows(qrows)
+			}
 			if err != nil {
 				br.Close()
 				if readOnly {
@@ -1356,11 +1433,7 @@ func readDumpRows(rows pgx.Rows) ([]state.Row, error) {
 		return nil
 	}
 	for rows.Next() {
-		var raw []byte
-		if err := rows.Scan(&raw); err != nil {
-			return nil, err
-		}
-		buf.Write(raw)
+		buf.Write(rows.RawValues()[0])
 		buf.WriteByte('\n')
 		pending++
 		if buf.Len() >= dumpDecodeChunkBytes {
@@ -1376,4 +1449,92 @@ func readDumpRows(rows pgx.Rows) ([]state.Row, error) {
 		return nil, err
 	}
 	return out, nil
+}
+
+func dumpWireType(oid uint32) uint32 {
+	switch oid {
+	case pgtype.TextOID, pgtype.VarcharOID, pgtype.BoolOID, pgtype.Int2OID, pgtype.Int4OID, pgtype.Int8OID:
+		return oid
+	case pgtype.TimestampOID, pgtype.TimestamptzOID, pgtype.DateOID, pgtype.NumericOID, pgtype.Float4OID, pgtype.Float8OID, pgtype.UUIDOID:
+		return pgtype.JSONOID
+	default:
+		return 0
+	}
+}
+
+func directDumpProjection(cols []string, types []uint32) string {
+	if len(cols) == 0 || len(cols) != len(types) {
+		return ""
+	}
+	projection := make([]string, len(cols))
+	for i, oid := range types {
+		id := pgx.Identifier{"t", cols[i]}.Sanitize()
+		switch dumpWireType(oid) {
+		case 0:
+			return ""
+		case pgtype.JSONOID:
+			id = "pg_catalog.to_json(" + id + ")"
+		}
+		projection[i] = id
+	}
+	return strings.Join(projection, ",")
+}
+
+func readDirectRows(rows pgx.Rows, cols []string, types []uint32) ([]state.Row, error) {
+	defer rows.Close()
+	out := []state.Row{}
+	fields := rows.FieldDescriptions()
+	if len(fields) != len(cols) {
+		return nil, errors.New("column count changed during dump")
+	}
+	for i, field := range fields {
+		if field.DataTypeOID != dumpWireType(types[i]) {
+			return nil, fmt.Errorf("column %s changed type during dump", cols[i])
+		}
+	}
+	prev := make([]any, len(cols))
+	for rows.Next() {
+		row := make(state.Row, len(cols))
+		for i, b := range rows.RawValues() {
+			if b == nil {
+				row[cols[i]] = nil
+				continue
+			}
+			switch fields[i].DataTypeOID {
+			case pgtype.BoolOID:
+				row[cols[i]] = b[0] == 1 || b[0] == 't'
+				continue
+			case pgtype.Int2OID, pgtype.Int4OID, pgtype.Int8OID:
+				if fields[i].Format == pgx.TextFormatCode {
+					row[cols[i]] = json.Number(b)
+				} else {
+					var n int64
+					switch len(b) {
+					case 2:
+						n = int64(int16(binary.BigEndian.Uint16(b)))
+					case 4:
+						n = int64(int32(binary.BigEndian.Uint32(b)))
+					case 8:
+						n = int64(binary.BigEndian.Uint64(b))
+					default:
+						return nil, fmt.Errorf("invalid integer for column %s", cols[i])
+					}
+					row[cols[i]] = json.Number(strconv.FormatInt(n, 10))
+				}
+				continue
+			case pgtype.JSONOID:
+				if len(b) < 2 || b[0] != '"' {
+					row[cols[i]] = json.Number(b)
+					continue
+				}
+				b = b[1 : len(b)-1]
+			}
+			if s, ok := prev[i].(string); !ok || s != string(b) {
+				prev[i] = string(b)
+			}
+			row[cols[i]] = prev[i]
+		}
+		out = append(out, row)
+	}
+	return out, rows.Err()
 }

@@ -15,6 +15,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/LynnfiniteOrg/doppel/internal/fakes/googleauth"
 	"github.com/LynnfiniteOrg/doppel/internal/fakes/webpush"
 	"github.com/LynnfiniteOrg/doppel/internal/record"
 )
@@ -108,7 +109,7 @@ func assertion(t *testing.T, edit func(map[string]any), key *rsa.PrivateKey) str
 		edit(claims)
 	}
 	if key == nil {
-		key = serviceAccountKey
+		key = googleauth.PrivateKey
 	}
 	h, _ := json.Marshal(map[string]string{"alg": "RS256"})
 	c, _ := json.Marshal(claims)
@@ -397,8 +398,8 @@ func TestServiceAccountAndStrays(t *testing.T) {
 	if code != 200 || sa["token_uri"] != StableURL+TokenPath || sa["client_email"] != ClientEmail(project) || sa["project_id"] != project || sa["type"] != "service_account" {
 		t.Fatalf("%d %v", code, sa)
 	}
-	if _, err := mustKeyErr(sa["private_key"].(string)); err != nil {
-		t.Fatal(err)
+	if sa["private_key"] != googleauth.KeyPEM {
+		t.Fatal("service account key differs from the configured Google key")
 	}
 	for _, p := range []string{"/", "/json/version"} {
 		if code, _, _ := g.do("GET", p, "", "", nil); code != 404 {
@@ -434,11 +435,6 @@ func TestSharedSectionDeclaration(t *testing.T) {
 func mustString(v any) string {
 	b, _ := json.Marshal(v)
 	return string(b)
-}
-
-func mustKeyErr(s string) (any, error) {
-	defer func() { recover() }()
-	return mustKey(s), nil
 }
 
 func errMessage(out map[string]any) string {

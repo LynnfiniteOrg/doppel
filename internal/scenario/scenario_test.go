@@ -261,3 +261,79 @@ func TestIndependentStringIDsAreAmbiguous(t *testing.T) {
 		t.Fatalf("independent IDs silently merged: %+v %+v", f.Steps[2], result)
 	}
 }
+
+func TestReplayJSONBodyAndResponse(t *testing.T) {
+	f, err := Parse(strings.NewReader(`{"version":1,"steps":[
+  {"method":"POST","path":"/account","status":201,"json_body":{"name":"Ada"},"expect_json":true},
+  {"method":"POST","path":"/comment","status":200,"headers":{"content-type":["application/vnd.example+json"]},
+   "json_body":{"author":null,"text":"Hello"},"expect_json":true,
+   "bindings":[{"target":"json","pointer":"/author","ref":{"step":0,"pointer":"/id"}}]}
+ ]}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		raw, err := io.ReadAll(r.Body)
+		if err != nil {
+			t.Error(err)
+		}
+		switch r.URL.Path {
+		case "/account":
+			if r.Header.Get("Content-Type") != "application/json" || string(raw) != `{"name":"Ada"}` {
+				t.Errorf("request: %v %s", r.Header, raw)
+			}
+			w.WriteHeader(201)
+			io.WriteString(w, `{"id":12345678901234567890}`)
+		case "/comment":
+			if !slices.Equal(r.Header.Values("Content-Type"), []string{"application/vnd.example+json"}) || string(raw) != `{"author":12345678901234567890,"text":"Hello"}` {
+				t.Errorf("bound request: %v %s", r.Header, raw)
+			}
+			io.WriteString(w, "null")
+		default:
+			t.Errorf("unexpected request %s", r.URL.Path)
+		}
+	}))
+	defer srv.Close()
+	before, _ := json.Marshal(f)
+	for range 2 {
+		if err := f.Replay(t.Context(), srv.URL, io.Discard); err != nil {
+			t.Fatal(err)
+		}
+	}
+	after, _ := json.Marshal(f)
+	if string(before) != string(after) {
+		t.Fatal("replay mutated the input")
+	}
+}
+
+func TestReplayJSONValidation(t *testing.T) {
+	for _, doc := range []string{
+		`{"version":1,"steps":[{"method":"POST","path":"/","status":200,"body":"e30=","json_body":{}}]}`,
+		`{"version":1,"steps":[{"method":"GET","path":"/","status":200},{"method":"POST","path":"/","status":200,"json_body":{},"bindings":[{"target":"form","ref":{"step":0,"pointer":"/id"}}]}]}`,
+	} {
+		if _, err := Parse(strings.NewReader(doc)); err == nil {
+			t.Fatalf("accepted %s", doc)
+		}
+	}
+	step := Step{Method: "GET", Path: "/", Status: 200, JSONBody: json.RawMessage("{")}
+	if err := (&File{Version: 1, Steps: []Step{step}}).Validate(); err == nil {
+		t.Fatal("accepted malformed request JSON")
+	}
+	for _, body := range []string{"", "plain text", `{} []`} {
+		t.Run(body, func(t *testing.T) {
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { io.WriteString(w, body) }))
+			defer srv.Close()
+			f, err := Parse(strings.NewReader(`{"version":1,"steps":[{"method":"GET","path":"/","status":200}]}`))
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := f.Replay(t.Context(), srv.URL, io.Discard); err != nil {
+				t.Fatalf("legacy replay rejected response: %v", err)
+			}
+			f.Steps[0].ExpectJSON = true
+			if err := f.Replay(t.Context(), srv.URL, io.Discard); err == nil || !strings.Contains(err.Error(), "step 0 expected a JSON response") {
+				t.Fatalf("invalid JSON response: %v", err)
+			}
+		})
+	}
+}

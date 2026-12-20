@@ -21,21 +21,23 @@
     "AWS_SECRET_ACCESS_KEY": "doppel-secret"
   },
   "snapshot": {
-    "setup": [["node", "--experimental-strip-types", "--experimental-sqlite", "--no-warnings", "src/seed.ts"]],
+    "setup": [["node", "--require", "./src/prepared.cjs", "--experimental-strip-types", "--experimental-sqlite", "--no-warnings", "src/seed.ts"]],
     "inputs": ["src/db.ts", "src/files.ts"]
   },
   "app": {
-    "command": ["node", "--experimental-strip-types", "--experimental-sqlite", "--no-warnings", "src/server.ts"],
+    "command": ["node", "--require", "./src/prepared.cjs", "--experimental-strip-types", "--experimental-sqlite", "--no-warnings", "src/server.ts"],
     "env": { "PORT": "${DOPPEL_PORT}", "PUBLIC_URL": "${DOPPEL_APP_URL}" },
     "ready": { "path": "/health", "timeout": "30s" }
   },
   "scenarios": {
     "default": {
-      "command": ["node", "--experimental-strip-types", "--experimental-sqlite", "--no-warnings", "scenario.ts"],
+      "start_early": true,
+      "command": ["node", "--require", "./src/prepared.cjs", "--experimental-strip-types", "--experimental-sqlite", "--no-warnings", "scenario.ts"],
       "env": { "APP_URL": "${DOPPEL_APP_URL}" }
     },
     "double-booking": {
-      "command": ["node", "--experimental-strip-types", "--experimental-sqlite", "--no-warnings", "scenario-double-booking.ts"],
+      "start_early": true,
+      "command": ["node", "--require", "./src/prepared.cjs", "--experimental-strip-types", "--experimental-sqlite", "--no-warnings", "scenario-double-booking.ts"],
       "env": { "APP_URL": "${DOPPEL_APP_URL}" }
     }
   },

@@ -1,10 +1,12 @@
 package e2e
 
 import (
+	"bytes"
 	"encoding/json"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strings"
 	"testing"
 )
 
@@ -120,7 +122,52 @@ func TestBuildProvidersWarmHitAndSelfRepair(t *testing.T) {
 			t.Fatalf("build-providers.mjs: %v\n%s", err, out)
 		}
 	}
+	source := filepath.Join(copyDir, "src", "cache-test.ts")
+	if err := os.WriteFile(source, []byte("const n: number = 7; console.log(n);"), 0o644); err != nil {
+		t.Fatal(err)
+	}
 	runBuild()
+	t.Run("prepared-source", func(t *testing.T) {
+		prepared := filepath.Join(copyDir, ".providers", "typescript.json")
+		original, err := os.ReadFile(prepared)
+		if os.IsNotExist(err) {
+			t.Skip("Node does not support TypeScript loader hooks")
+		}
+		if err != nil {
+			t.Fatal(err)
+		}
+		run := func(want, flag string) {
+			t.Helper()
+			cmd := exec.Command("node", "--no-warnings", flag, "--require", "./src/prepared.cjs", "src/cache-test.ts")
+			cmd.Dir = copyDir
+			if out, err := cmd.CombinedOutput(); err != nil || strings.TrimSpace(string(out)) != want {
+				t.Fatalf("loader result = %s, %v, want %s", out, err, want)
+			}
+		}
+		run("7", "--no-experimental-strip-types")
+		for _, changed := range [][]byte{
+			[]byte("{"),
+			bytes.Replace(original, []byte("console.log(n)"), []byte("console.log(0)"), 1),
+			bytes.Replace(original, []byte(`"node":"`), []byte(`"node":"invalid-`), 1),
+		} {
+			if bytes.Equal(changed, original) {
+				t.Fatal("test failed to modify the prepared data")
+			}
+			if err := os.WriteFile(prepared, changed, 0o644); err != nil {
+				t.Fatal(err)
+			}
+			run("7", "--experimental-strip-types")
+		}
+		if err := os.WriteFile(prepared, original, 0o644); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(source, []byte("const n: number = 8; console.log(n);"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		run("8", "--experimental-strip-types")
+		runBuild()
+		run("8", "--no-experimental-strip-types")
+	})
 	manifestPath := filepath.Join(copyDir, ".providers", "manifest.json")
 	var manifest struct {
 		Bundle       string `json:"bundle"`

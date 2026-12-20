@@ -223,6 +223,20 @@ func TestSecurityGuards(t *testing.T) {
 	}
 }
 
+func TestScenarioStartEarlyRoundTrip(t *testing.T) {
+	h := setupTestUI(t)
+	defer h.close(t)
+	for _, enabled := range []bool{true, false} {
+		sc := h.expect(t, http.StatusOK, http.MethodGet, "/api/scenario?name=default", nil).data
+		sc["start_early"] = enabled
+		h.expect(t, http.StatusOK, http.MethodPut, "/api/scenario", sc)
+		got := h.expect(t, http.StatusOK, http.MethodGet, "/api/scenario?name=default", nil).data
+		if (got["start_early"] == true) != enabled {
+			t.Fatalf("start_early = %v, want %v", got["start_early"], enabled)
+		}
+	}
+}
+
 func TestConfigScenarioAndExpectAPI(t *testing.T) {
 	h := setupTestUI(t)
 	defer h.close(t)
@@ -401,5 +415,24 @@ func TestSecurityHeadersCookiesAndTargetGuards(t *testing.T) {
 	}
 	if err := safeWriteAtomic(dir, "link.json", []byte(`{"expect":[]}`), 0o600); err == nil {
 		t.Error("expected symlink write to be rejected")
+	}
+}
+
+func TestReplayJSONEditorRoundTrip(t *testing.T) {
+	steps := []uiStep{{Method: "POST", Path: "/", Status: 201, BodyText: `{"ok":true}`, IsJSON: true, ExpectJSON: true}}
+	saved, err := uiToSteps(steps)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !saved[0].ExpectJSON || string(saved[0].JSONBody) != steps[0].BodyText || saved[0].Body != nil {
+		t.Fatalf("saved step: %+v", saved[0])
+	}
+	got := stepsToUI(saved)[0]
+	if !got.ExpectJSON || !got.IsJSON || got.BodyText != steps[0].BodyText {
+		t.Fatalf("opened step: %+v", got)
+	}
+	steps[0].IsBinary = true
+	if _, err := uiToSteps(steps); err == nil {
+		t.Fatal("accepted ambiguous body type")
 	}
 }

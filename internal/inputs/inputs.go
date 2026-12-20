@@ -156,6 +156,14 @@ func Compute(c *config.Config, skip ...string) (f *Fingerprint, warnings []strin
 }
 
 func ComputeBounded(c *config.Config, b *Budget, skip ...string) (f *Fingerprint, warnings []string, err error) {
+	return (*DigestCache)(nil).compute(c, b, skip...)
+}
+
+func (cache *DigestCache) Compute(c *config.Config, skip ...string) (*Fingerprint, []string, error) {
+	return cache.compute(c, nil, skip...)
+}
+
+func (cache *DigestCache) compute(c *config.Config, b *Budget, skip ...string) (f *Fingerprint, warnings []string, err error) {
 	f = &Fingerprint{Version: Version, Config: map[string]string{}, Files: map[string]string{}}
 	resolved := sections(c)
 	for name, v := range resolved {
@@ -254,7 +262,7 @@ func ComputeBounded(c *config.Config, b *Budget, skip ...string) (f *Fingerprint
 		if err != nil {
 			return nil, nil, err
 		}
-		sum, err := hashFileBounded(p, b)
+		sum, err := cache.hashFileBounded(p, b)
 		if errors.Is(err, fs.ErrPermission) {
 			info, serr := os.Stat(p)
 			if serr != nil {
@@ -304,12 +312,17 @@ func isFile(p string) bool {
 	return err == nil && info.Mode().IsRegular()
 }
 
-func hashFileBounded(p string, b *Budget) (string, error) {
+func (cache *DigestCache) hashFileBounded(p string, b *Budget) (string, error) {
 	f, err := os.Open(p)
 	if err != nil {
 		return "", err
 	}
 	defer f.Close()
+	if cache != nil && b == nil {
+		if sum := cache.sum(f); sum != "" {
+			return sum, nil
+		}
+	}
 	var r io.Reader = f
 	var limit int64 = -1
 	if b != nil {

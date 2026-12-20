@@ -1,30 +1,13 @@
 package fcm
 
 import (
-	"crypto/rsa"
-	"crypto/x509"
 	"encoding/base64"
-	"encoding/pem"
 	"strings"
 
 	"github.com/LynnfiniteOrg/doppel/internal/fakes/googleauth"
 )
 
 const KeyID = "doppel0fcm0service0account0key0000001"
-
-var serviceAccountKey = mustKey(googleauth.KeyPEM)
-
-func mustKey(s string) *rsa.PrivateKey {
-	block, _ := pem.Decode([]byte(s))
-	if block == nil {
-		panic("fcm: bad service account key")
-	}
-	k, err := x509.ParsePKCS8PrivateKey(block.Bytes)
-	if err != nil {
-		panic("fcm: " + err.Error())
-	}
-	return k.(*rsa.PrivateKey)
-}
 
 func ClientEmail(project string) string { return googleauth.ClientEmail(project) }
 

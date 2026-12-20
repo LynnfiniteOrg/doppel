@@ -1,6 +1,8 @@
 package engine
 
 import (
+	"bufio"
+	"bytes"
 	"compress/gzip"
 	"encoding/json"
 	"errors"
@@ -10,6 +12,9 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"runtime"
+	"sync"
+	"sync/atomic"
 	"unicode/utf8"
 
 	"github.com/LynnfiniteOrg/doppel/internal/config"
@@ -18,7 +23,12 @@ import (
 
 const stateDumpName = "state.dump.json.gz"
 
-const stateDumpVersion = 3
+const (
+	stateDumpVersion   = 3
+	batchedDumpVersion = 4
+	batchedDumpFormat  = "doppel-state-batches"
+	stateDumpBatchRows = 768
+)
 
 const maxStateDumpBytes = 4 << 20
 
@@ -29,12 +39,47 @@ var (
 	onStateDumpCacheHit func(dir string)
 )
 
-type stateDump struct {
+type stateDump = stateDumpData[state.Table]
+
+type stateDumpData[T any] struct {
 	Version int                       `json:"version"`
 	State   config.State              `json:"state"`
 	DumpEnv map[string]string         `json:"dump_env,omitempty"`
 	Files   map[string]stateFileEntry `json:"files"`
-	Tables  []state.Table             `json:"tables"`
+	Tables  []T                       `json:"tables"`
+}
+
+type cachedTable struct {
+	state.Table
+	Rows     []any `json:"rows"`
+	RowCount int   `json:"row_count,omitempty"`
+}
+
+type stateDumpBatch[T any] struct {
+	Batch int `json:"batch"`
+	Rows  []T `json:"rows"`
+}
+
+func unpackCachedTables(cached []cachedTable) ([]state.Table, bool) {
+	if cached == nil {
+		return nil, true
+	}
+	tables := make([]state.Table, len(cached))
+	for i, t := range cached {
+		tables[i] = t.Table
+		if t.Rows == nil {
+			continue
+		}
+		tables[i].Rows = make([]state.Row, len(t.Rows))
+		for j, value := range t.Rows {
+			row, ok := value.(map[string]any)
+			if !ok && value != nil {
+				return nil, false
+			}
+			tables[i].Rows[j] = row
+		}
+	}
+	return tables, true
 }
 
 func stateDumpEnvBypassed(st config.State) bool {
@@ -195,6 +240,66 @@ func writeStateDump(dir string, st config.State, tables []state.Table) error {
 	if err != nil {
 		return err
 	}
+	d := stateDump{
+		Version: stateDumpVersion,
+		State:   st,
+		DumpEnv: currentStateDumpEnv(st),
+		Files:   entries,
+		Tables:  tables,
+	}
+	if st.Type == "postgres" {
+		n := 0
+		for _, t := range tables {
+			n += len(t.Rows)
+		}
+		if n > 2*stateDumpBatchRows {
+			return publishDumpStream(dir, stateDumpName, batchedDumpFormat, false, func(enc *json.Encoder) error {
+				return encodeStateBatches(enc, d)
+			})
+		}
+	}
+	return writeDumpFile(dir, stateDumpName, d)
+}
+
+func encodeStateBatches(enc *json.Encoder, d stateDump) error {
+	header := stateDumpData[cachedTable]{
+		Version: batchedDumpVersion,
+		State:   d.State,
+		DumpEnv: d.DumpEnv,
+		Files:   d.Files,
+		Tables:  make([]cachedTable, len(d.Tables)),
+	}
+	for i, t := range d.Tables {
+		header.Tables[i] = cachedTable{Table: t, RowCount: len(t.Rows)}
+		if t.Rows != nil {
+			header.Tables[i].Rows = []any{}
+		}
+	}
+	if err := enc.Encode(header); err != nil {
+		return err
+	}
+	batch := 0
+	for _, t := range d.Tables {
+		for lo := 0; lo < len(t.Rows); lo += stateDumpBatchRows {
+			batch++
+			rows := t.Rows[lo:min(lo+stateDumpBatchRows, len(t.Rows))]
+			if err := enc.Encode(stateDumpBatch[state.Row]{Batch: batch, Rows: rows}); err != nil {
+				return err
+			}
+		}
+	}
+	return nil
+}
+
+func writeDumpFile(dir, name string, value any) error {
+	return publishDumpFile(dir, name, value, false)
+}
+
+func publishDumpFile(dir, name string, value any, onlyIfMissing bool) error {
+	return publishDumpStream(dir, name, "", onlyIfMissing, func(enc *json.Encoder) error { return enc.Encode(value) })
+}
+
+func publishDumpStream(dir, name, format string, onlyIfMissing bool, write func(*json.Encoder) error) error {
 	tmp, err := os.CreateTemp(dir, ".state.dump-*")
 	if err != nil {
 		return err
@@ -211,20 +316,18 @@ func writeStateDump(dir string, st config.State, tables []state.Table) error {
 		tmp.Close()
 		return err
 	}
+	gz.Comment = format
 	lw := &limitWriter{w: gz, max: maxStateDumpBytes}
-	encErr := json.NewEncoder(lw).Encode(stateDump{
-		Version: stateDumpVersion,
-		State:   st,
-		DumpEnv: currentStateDumpEnv(st),
-		Files:   entries,
-		Tables:  tables,
-	})
+	encErr := write(json.NewEncoder(lw))
 	gzErr := gz.Close()
 	closeErr := tmp.Close()
 	if err := firstError(encErr, gzErr, closeErr); err != nil {
 		return err
 	}
-	if err := os.Rename(tmpName, filepath.Join(dir, stateDumpName)); err != nil {
+	if onlyIfMissing {
+		return os.Link(tmpName, filepath.Join(dir, name))
+	}
+	if err := os.Rename(tmpName, filepath.Join(dir, name)); err != nil {
 		return err
 	}
 	cleanup = false
@@ -235,56 +338,135 @@ func readStateDump(dir string, st config.State) ([]state.Table, bool) {
 	if stateDumpEnvBypassed(st) {
 		return nil, false
 	}
-	r, err := os.OpenRoot(dir)
-	if err != nil {
+	var d stateDumpData[cachedTable]
+	ok := readDumpStream(dir, stateDumpName, func(r io.Reader, format string) bool {
+		if format == batchedDumpFormat {
+			return st.Type == "postgres" && readStateBatches(r, dir, st, &d)
+		}
+		return decodeDump(r, &d) && d.Version == stateDumpVersion &&
+			validDumpHeader(d, st) && stateFilesMatchMeta(filepath.Join(dir, "state"), d.Files)
+	})
+	if !ok {
 		return nil, false
 	}
-	defer r.Close()
-	linfo, err := r.Lstat(stateDumpName)
-	if err != nil || !linfo.Mode().IsRegular() {
-		return nil, false
-	}
-	f, err := r.Open(stateDumpName)
-	if err != nil {
-		return nil, false
-	}
-	defer f.Close()
-	finfo, err := f.Stat()
-	if err != nil || !finfo.Mode().IsRegular() || !os.SameFile(linfo, finfo) {
-		return nil, false
-	}
-	gz, err := gzip.NewReader(f)
-	if err != nil {
-		return nil, false
-	}
-	defer gz.Close()
-	lr := &io.LimitedReader{R: gz, N: maxStateDumpBytes + 1}
-	dec := json.NewDecoder(lr)
-	dec.UseNumber()
-	var d stateDump
-	if err := dec.Decode(&d); err != nil || d.Version != stateDumpVersion || d.Files == nil {
-		return nil, false
-	}
-	var extra any
-	if !errors.Is(dec.Decode(&extra), io.EOF) {
-		return nil, false
-	}
-	if _, err := io.Copy(io.Discard, lr); err != nil || lr.N == 0 {
-		return nil, false
-	}
-	if err := gz.Close(); err != nil {
-		return nil, false
-	}
-	if !reflect.DeepEqual(d.State, st) || !reflect.DeepEqual(d.DumpEnv, currentStateDumpEnv(st)) {
-		return nil, false
-	}
-	if !stateFilesMatchMeta(filepath.Join(dir, "state"), d.Files) {
+	tables, ok := unpackCachedTables(d.Tables)
+	if !ok {
 		return nil, false
 	}
 	if onStateDumpCacheHit != nil {
 		onStateDumpCacheHit(dir)
 	}
-	return d.Tables, true
+	return tables, true
+}
+
+func validDumpHeader(d stateDumpData[cachedTable], st config.State) bool {
+	return d.Files != nil && reflect.DeepEqual(d.State, st) && reflect.DeepEqual(d.DumpEnv, currentStateDumpEnv(st))
+}
+
+func readStateBatches(r io.Reader, dir string, st config.State, d *stateDumpData[cachedTable]) bool {
+	scanner := bufio.NewScanner(r)
+	scanner.Buffer(make([]byte, 128<<10), maxStateDumpBytes+1)
+	if !scanner.Scan() || !decodeDump(bytes.NewReader(scanner.Bytes()), d) || d.Version != batchedDumpVersion || !validDumpHeader(*d, st) {
+		return false
+	}
+	var wg sync.WaitGroup
+	defer wg.Wait()
+	var bad atomic.Bool
+	wg.Go(func() {
+		if !stateFilesMatchMeta(filepath.Join(dir, "state"), d.Files) {
+			bad.Store(true)
+		}
+	})
+	workers := min(4, (runtime.GOMAXPROCS(0)+2)/3)
+	slots := make(chan struct{}, workers)
+	remaining := maxStateDumpBytes / 3
+	batch := 0
+	for i := range d.Tables {
+		t := &d.Tables[i]
+		n := t.RowCount
+		if len(t.Rows) != 0 || n < 0 || n > remaining || t.Rows == nil && n > 0 {
+			return false
+		}
+		if n == 0 {
+			continue
+		}
+		remaining -= n
+		t.Rows = make([]any, n)
+		for lo := 0; lo < n; lo += stateDumpBatchRows {
+			if bad.Load() || !scanner.Scan() {
+				return false
+			}
+			batch++
+			hi := min(n, lo+stateDumpBatchRows)
+			rows := t.Rows[lo:hi:hi]
+			num, data := batch, bytes.Clone(scanner.Bytes())
+			slots <- struct{}{}
+			wg.Go(func() {
+				defer func() { <-slots }()
+				chunk := stateDumpBatch[any]{Rows: rows[:0]}
+				if !decodeDump(bytes.NewReader(data), &chunk) || chunk.Batch != num || len(chunk.Rows) != len(rows) {
+					bad.Store(true)
+					return
+				}
+				copy(rows, chunk.Rows)
+			})
+		}
+	}
+	if batch == 0 || scanner.Scan() || scanner.Err() != nil {
+		return false
+	}
+	wg.Wait()
+	return !bad.Load()
+}
+
+func decodeDump(r io.Reader, value any) bool {
+	dec := json.NewDecoder(r)
+	dec.UseNumber()
+	if err := dec.Decode(value); err != nil {
+		return false
+	}
+	return errors.Is(dec.Decode(new(any)), io.EOF)
+}
+
+func readDumpFile(dir, name string, value any) bool {
+	return readDumpStream(dir, name, func(r io.Reader, format string) bool { return decodeDump(r, value) })
+}
+
+func readDumpStream(dir, name string, read func(io.Reader, string) bool) bool {
+	r, err := os.OpenRoot(dir)
+	if err != nil {
+		return false
+	}
+	defer r.Close()
+	linfo, err := r.Lstat(name)
+	if err != nil || !linfo.Mode().IsRegular() {
+		return false
+	}
+	f, err := r.Open(name)
+	if err != nil {
+		return false
+	}
+	defer f.Close()
+	finfo, err := f.Stat()
+	if err != nil || !finfo.Mode().IsRegular() || !os.SameFile(linfo, finfo) {
+		return false
+	}
+	gz, err := gzip.NewReader(f)
+	if err != nil {
+		return false
+	}
+	defer gz.Close()
+	lr := &io.LimitedReader{R: gz, N: maxStateDumpBytes + 1}
+	if !read(lr, gz.Comment) {
+		return false
+	}
+	if _, err := io.Copy(io.Discard, lr); err != nil || lr.N == 0 {
+		return false
+	}
+	if err := gz.Close(); err != nil {
+		return false
+	}
+	return true
 }
 
 func openStateRoot(root string) (*os.Root, error) {

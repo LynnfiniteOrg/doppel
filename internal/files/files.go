@@ -129,6 +129,10 @@ func hashFile(fsys fs.FS, name string, buf *bytes.Buffer) (File, error) {
 	if _, err := buf.ReadFrom(io.LimitReader(f, NoiseLimit+1)); err != nil {
 		return File{}, err
 	}
+	if buf.Len() <= NoiseLimit {
+		sum := sha256.Sum256(buf.Bytes())
+		return File{Size: int64(buf.Len()), SHA256: hex.EncodeToString(sum[:]), Text: IsText(buf.Bytes())}, nil
+	}
 	h := sha256.New()
 	h.Write(buf.Bytes())
 	n, err := io.Copy(h, f)
@@ -136,7 +140,7 @@ func hashFile(fsys fs.FS, name string, buf *bytes.Buffer) (File, error) {
 		return File{}, err
 	}
 	size := int64(buf.Len()) + n
-	return File{Size: size, SHA256: hex.EncodeToString(h.Sum(nil)), Text: size <= NoiseLimit && IsText(buf.Bytes())}, nil
+	return File{Size: size, SHA256: hex.EncodeToString(h.Sum(nil))}, nil
 }
 
 func (t *Tree) ReadText(name string, limit int64) (string, error) {

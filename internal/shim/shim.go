@@ -6,12 +6,17 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 )
 
 //go:embed node.cjs
 var node []byte
 
+var nodeMu sync.Mutex
+
 func NodeOptions(dir string) (string, error) {
+	nodeMu.Lock()
+	defer nodeMu.Unlock()
 	if err := os.MkdirAll(dir, 0o755); err != nil {
 		return "", err
 	}
@@ -39,5 +44,12 @@ func replaceFile(path, pattern string, fill func(tmp string) error) error {
 	if err := fill(tmp.Name()); err != nil {
 		return err
 	}
-	return os.Rename(tmp.Name(), path)
+	if err := os.Rename(tmp.Name(), path); err != nil {
+		want, readErr := os.ReadFile(tmp.Name())
+		got, installedErr := os.ReadFile(path)
+		if readErr != nil || installedErr != nil || !bytes.Equal(got, want) {
+			return err
+		}
+	}
+	return nil
 }

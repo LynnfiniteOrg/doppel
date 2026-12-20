@@ -88,11 +88,13 @@ func New(file string, clock func() time.Time, rec *record.Recorder, act *record.
 func (f *Fake) Close() error {
 	f.mu.Lock()
 	defer f.mu.Unlock()
-	b, err := json.MarshalIndent(f.data, "", "  ")
-	if err != nil {
+	var buf bytes.Buffer
+	enc := json.NewEncoder(&buf)
+	enc.SetEscapeHTML(false)
+	if err := enc.Encode(f.data); err != nil {
 		return err
 	}
-	return os.WriteFile(f.file, b, 0o644)
+	return os.WriteFile(f.file, buf.Bytes(), 0o644)
 }
 
 type apiError struct {

@@ -23,6 +23,7 @@
   },
   "scenarios": {
     "default": {
+      "start_early": true,
       "command": ["python3", "scenario.py"],
       "env": { "APP_URL": "${DOPPEL_APP_URL}" }
     }

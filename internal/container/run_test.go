@@ -94,6 +94,7 @@ func TestRunIsolatesNetworkAndHidesEnvValues(t *testing.T) {
 	t.Setenv("DOPPEL_MAX_CONCURRENT_RUNS", "3")
 	t.Setenv("DOPPEL_POOL_SIZE", "2")
 	t.Setenv("DOPPEL_CLONE", "copy")
+	t.Setenv("DOPPEL_SQLITE_WRITEBACK", "1")
 	expect := filepath.Join(dir, "expected.json")
 	code, err := Run(context.Background(), config.Runtime{Image: "test", Env: []string{"APP_SECRET"}}, []string{"run", "fork", "--expect", expect}, dir, filepath.Join(dir, "store"), nil, []string{expect}, false, os.Stdout, os.Stderr)
 	if err != nil || code != 0 {
@@ -104,6 +105,12 @@ func TestRunIsolatesNetworkAndHidesEnvValues(t *testing.T) {
 		t.Fatal(err)
 	}
 	args := strings.Split(string(data), "\n")
+	if !slices.Contains(args, "--rm") {
+		t.Fatal("the runtime must remove its container on exit")
+	}
+	if _, err := os.Stat(os.Getenv("DOPPEL_TEST_CLEANUP")); !errors.Is(err, os.ErrNotExist) {
+		t.Fatal("a successful run issued a redundant docker rm")
+	}
 	if !slices.Contains(args, "--network=none") || slices.ContainsFunc(args, func(a string) bool {
 		return strings.HasPrefix(a, "-p") || strings.HasPrefix(a, "--publish") || strings.HasPrefix(a, "--network=") && a != "--network=none"
 	}) {
@@ -112,7 +119,7 @@ func TestRunIsolatesNetworkAndHidesEnvValues(t *testing.T) {
 	if !slices.Contains(args, "APP_SECRET") || strings.Contains(string(data), "s3cret-value") {
 		t.Fatalf("runtime.env must pass names only, never values: %q", args)
 	}
-	for _, key := range []string{"DOPPEL_MAX_CONCURRENT_RUNS", "DOPPEL_POOL_SIZE", "DOPPEL_CLONE"} {
+	for _, key := range []string{"DOPPEL_MAX_CONCURRENT_RUNS", "DOPPEL_POOL_SIZE", "DOPPEL_CLONE", "DOPPEL_SQLITE_WRITEBACK"} {
 		if !slices.Contains(args, key) {
 			t.Fatalf("missing forwarded env key %s in %q", key, args)
 		}

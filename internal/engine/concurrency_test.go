@@ -21,6 +21,7 @@ import (
 	"github.com/LynnfiniteOrg/doppel/internal/config"
 	"github.com/LynnfiniteOrg/doppel/internal/envvars"
 	"github.com/LynnfiniteOrg/doppel/internal/lock"
+	"github.com/LynnfiniteOrg/doppel/internal/proc"
 )
 
 func intPtr(v int) *int { return &v }
@@ -213,15 +214,56 @@ func isDoppelHelperInvocation() bool {
 	return os.Getenv(envvars.Fork) != "" || os.Getenv(envvars.Snapshot) != ""
 }
 
+func awaitSignals(t *testing.T, dir string, count int) {
+	t.Helper()
+	deadline := time.Now().Add(10 * time.Second)
+	for {
+		files, err := os.ReadDir(dir)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(files) >= count {
+			return
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("only %d/%d signals in %s", len(files), count, dir)
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+}
+
 func TestConcurrencyHelperSetup(t *testing.T) {
-	if !isDoppelHelperInvocation() {
+	dir, fork := os.Getenv("TEST_SETUP_BARRIER"), os.Getenv(envvars.Fork)
+	if dir == "" || fork == "" {
 		return
+	}
+	if err := os.Mkdir(filepath.Join(dir, fork), 0700); err != nil {
+		t.Fatal(err)
+	}
+	awaitSignals(t, dir, 2)
+	if err := os.WriteFile(filepath.Join(os.TempDir(), "setup-done"), nil, 0600); err != nil {
+		t.Fatal(err)
 	}
 }
 
 func TestConcurrencyHelperApp(t *testing.T) {
 	if !isDoppelHelperInvocation() {
 		return
+	}
+	if os.Getenv("TEST_SETUP_BARRIER") != "" && os.Getenv(envvars.Fork) != "" {
+		if _, err := os.Stat(filepath.Join(os.TempDir(), "setup-done")); err != nil {
+			t.Fatal("app started before its setup", err)
+		}
+	}
+	if dir, fork := os.Getenv("TEST_EARLY_BARRIER"), os.Getenv(envvars.Fork); dir != "" && fork != "" {
+		awaitSignals(t, filepath.Join(dir, fork), 1)
+		if os.Getenv("TEST_EXIT_BEFORE_READY") != "" {
+			os.Exit(2)
+		}
+		if os.Getenv("TEST_STALL_BEFORE_READY") != "" {
+			time.Sleep(20 * time.Second)
+			return
+		}
 	}
 	mux := http.NewServeMux()
 	mux.HandleFunc("/health", func(w http.ResponseWriter, r *http.Request) {
@@ -259,6 +301,11 @@ func TestConcurrencyHelperScenario(t *testing.T) {
 	if !isDoppelHelperInvocation() {
 		return
 	}
+	if dir, fork := os.Getenv("TEST_EARLY_BARRIER"), os.Getenv(envvars.Fork); dir != "" && fork != "" {
+		if err := os.WriteFile(filepath.Join(dir, fork, "started"), []byte(strconv.Itoa(os.Getpid())), 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
 	resp, err := http.Get(os.Getenv(envvars.AppURL) + "/ping")
 	if err != nil {
 		t.Fatal(err)
@@ -270,6 +317,78 @@ func TestConcurrencyHelperScenario(t *testing.T) {
 }
 
 func TestCheckWithSetupAndConcurrencyLimitOneDoesNotDeadlock(t *testing.T) {
+	checkConcurrentSetup(t, false, 1)
+}
+
+func TestCheckIsolatedSetupAndEarlyScenario(t *testing.T) {
+	checkConcurrentSetup(t, true, 2)
+}
+
+func TestEarlyScenarioReadinessFailure(t *testing.T) {
+	testEarlyScenarioFailure(t, "TEST_EXIT_BEFORE_READY", "10s", ErrAppExited)
+}
+
+func TestEarlyScenarioTimeoutDuringStartup(t *testing.T) {
+	testEarlyScenarioFailure(t, "TEST_STALL_BEFORE_READY", "1s", ErrScenarioTimeout)
+}
+
+func testEarlyScenarioFailure(t *testing.T, failMode, timeout string, want ErrorCode) {
+	t.Helper()
+	dir := t.TempDir()
+	cfg := filepath.Join(dir, "doppel.json")
+	t.Setenv("TEST_EARLY_BARRIER", dir)
+	t.Setenv(failMode, "1")
+	if err := os.Mkdir(filepath.Join(dir, "trial"), 0700); err != nil {
+		t.Fatal(err)
+	}
+	raw, err := json.Marshal(map[string]any{
+		"name": "early-failure", "state": map[string]any{"type": "sqlite"},
+		"app": map[string]any{"command": []string{os.Args[0], "-test.run=^TestConcurrencyHelperApp$"},
+			"ready": map[string]any{"path": "/health", "timeout": "10s"}},
+		"scenarios": map[string]any{"a": map[string]any{
+			"command": []string{os.Args[0], "-test.run=^TestConcurrencyHelperScenario$"}, "start_early": true, "timeout": timeout,
+		}},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(cfg, raw, 0600); err != nil {
+		t.Fatal(err)
+	}
+	p, err := Open(cfg, filepath.Join(dir, "store"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithTimeout(t.Context(), 20*time.Second)
+	defer cancel()
+	if _, err := p.Snapshot(ctx, "base", SnapshotOptions{}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := p.Fork(ctx, "base", "trial"); err != nil {
+		t.Fatal(err)
+	}
+	runCtx, stop := context.WithTimeout(ctx, 8*time.Second)
+	defer stop()
+	result, err := p.Run(runCtx, "trial", "a", "")
+	if !hasCode(err, want) || runCtx.Err() != nil || result == nil || result.OK || result.Calls["app"] != 0 {
+		t.Fatalf("readiness failure returned %+v, %v", result, err)
+	}
+	b, err := os.ReadFile(filepath.Join(dir, "trial", "started"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if pid, err := strconv.Atoi(string(b)); err != nil || pid < 1 || proc.Alive(pid) {
+		t.Fatalf("scenario child %q still active or invalid", b)
+	}
+}
+
+func checkConcurrentSetup(t *testing.T, overlap bool, limit int) {
+	t.Helper()
+	if overlap {
+		barrier := t.TempDir()
+		t.Setenv("TEST_SETUP_BARRIER", barrier)
+		t.Setenv("TEST_EARLY_BARRIER", barrier)
+	}
 	dir := t.TempDir()
 	rawCfg, err := json.Marshal(map[string]any{
 		"name":  "concurrency-check",
@@ -279,11 +398,12 @@ func TestCheckWithSetupAndConcurrencyLimitOneDoesNotDeadlock(t *testing.T) {
 			"ready":   map[string]any{"path": "/health", "timeout": "10s"},
 		},
 		"run": map[string]any{
-			"setup": [][]string{{os.Args[0], "-test.run=^TestConcurrencyHelperSetup$"}},
+			"setup_isolated": overlap,
+			"setup":          [][]string{{os.Args[0], "-test.run=^TestConcurrencyHelperSetup$"}},
 		},
 		"scenarios": map[string]any{
-			"a": map[string]any{"command": []string{os.Args[0], "-test.run=^TestConcurrencyHelperScenario$"}},
-			"b": map[string]any{"command": []string{os.Args[0], "-test.run=^TestConcurrencyHelperScenario$"}},
+			"a": map[string]any{"start_early": overlap, "command": []string{os.Args[0], "-test.run=^TestConcurrencyHelperScenario$"}},
+			"b": map[string]any{"start_early": overlap, "command": []string{os.Args[0], "-test.run=^TestConcurrencyHelperScenario$"}},
 		},
 	})
 	if err != nil {
@@ -306,10 +426,15 @@ func TestCheckWithSetupAndConcurrencyLimitOneDoesNotDeadlock(t *testing.T) {
 		Code:              dir,
 		Scenarios:         []string{"all"},
 		Parallel:          2,
-		MaxConcurrentRuns: intPtr(1),
+		MaxConcurrentRuns: intPtr(limit),
 	})
 	if err != nil {
-		t.Fatalf("Check with setup + Parallel=2 + MaxConcurrentRuns=1: %v", err)
+		t.Fatalf("check with setup and limit %d: %v", limit, err)
+	}
+	for _, s := range res.Scenarios {
+		if s.Base == nil || !s.Base.OK || s.Branch == nil || !s.Branch.OK {
+			t.Fatalf("scenario did not complete successfully: %+v", s)
+		}
 	}
 	if res.Changed || len(res.Scenarios) != 2 {
 		t.Fatalf("unexpected CheckResult: changed=%v scenarios=%d", res.Changed, len(res.Scenarios))

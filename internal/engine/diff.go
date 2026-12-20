@@ -3,13 +3,13 @@ package engine
 import (
 	"bytes"
 	"context"
+	"crypto/sha256"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"maps"
 	"os"
 	"path/filepath"
-	"strings"
 	"sync"
 	"time"
 
@@ -34,7 +34,7 @@ func (p *Project) DiffWithExpect(ctx context.Context, a, b, control string, expe
 
 func (p *Project) diff(ctx context.Context, a, b, control string, expect *diff.Expectations, scenario *diff.Finding) (*diff.Report, error) {
 	start := time.Now()
-	r, _, err := p.compare(ctx, a, b, control)
+	r, _, err := p.comparePrepared(ctx, a, b, control, nil, nil, false)
 	if err != nil {
 		return nil, err
 	}
@@ -45,23 +45,21 @@ func (p *Project) diff(ctx context.Context, a, b, control string, expect *diff.E
 	return r, nil
 }
 
-func (p *Project) compare(ctx context.Context, a, b, control string) (r, plain *diff.Report, err error) {
-	return p.comparePrepared(ctx, a, b, control, nil, nil)
-}
-
-func (p *Project) comparePrepared(ctx context.Context, a, b, control string, prepared *preparedSnapshot, preparedForks map[string]preparedFork) (r, plain *diff.Report, err error) {
+func (p *Project) comparePrepared(ctx context.Context, a, b, control string, prepared *preparedSnapshot, preparedForks map[string]preparedFork, wantPlain bool) (r, plain *diff.Report, err error) {
 	names := []string{a, b}
 	if control != "" {
 		names = append(names, control)
 	}
-	err = p.withForkReadPrepared(ctx, names, prepared, preparedForks, func(read *forkRead) error {
+	err = p.withForkReadPrepared(ctx, names, prepared, preparedForks, preparedForks == nil, func(read *forkRead) error {
 		var c *diff.Side
 		if control != "" {
 			c = read.sides[2]
+		}
+		r = diff.Compare(read.sides[0], read.sides[1], c)
+		if wantPlain && r.Equal {
 			plain = diff.Compare(read.sides[0], read.sides[1], nil)
 			plain.Stale, plain.StaleInputs = read.stale, read.changes
 		}
-		r = diff.Compare(read.sides[0], read.sides[1], c)
 		r.Stale, r.StaleInputs = read.stale, read.changes
 		r.Warnings = append(append([]string{}, read.warnings...), r.Warnings...)
 		r.Cost = buildReportCost(read.forks)
@@ -158,10 +156,10 @@ type forkRead struct {
 }
 
 func (p *Project) withForkRead(ctx context.Context, names []string, prepared *preparedSnapshot, fn func(*forkRead) error) (err error) {
-	return p.withForkReadPrepared(ctx, names, prepared, nil, fn)
+	return p.withForkReadPrepared(ctx, names, prepared, nil, false, fn)
 }
 
-func (p *Project) withForkReadPrepared(ctx context.Context, names []string, prepared *preparedSnapshot, preparedForks map[string]preparedFork, fn func(*forkRead) error) (err error) {
+func (p *Project) withForkReadPrepared(ctx context.Context, names []string, prepared *preparedSnapshot, preparedForks map[string]preparedFork, standalone bool, fn func(*forkRead) error) (err error) {
 	var unlocks []func()
 	defer func() {
 		for i := len(unlocks) - 1; i >= 0; i-- {
@@ -173,9 +171,6 @@ func (p *Project) withForkReadPrepared(ctx context.Context, names []string, prep
 		if locked[name] {
 			continue
 		}
-		if _, err := p.LoadFork(name); err != nil {
-			return err
-		}
 		l, err := p.lockFork(name, false)
 		if err != nil {
 			return err
@@ -185,6 +180,7 @@ func (p *Project) withForkReadPrepared(ctx context.Context, names []string, prep
 		p.touchFork(name)
 	}
 	forks := make([]*ForkMeta, len(names))
+	runDirs := make([][]string, len(names))
 	snaps := map[string]*SnapshotMeta{}
 	var warnings []string
 	snapshotLocks := map[string]bool{}
@@ -198,18 +194,20 @@ func (p *Project) withForkReadPrepared(ctx context.Context, names []string, prep
 	}
 	warnedBuilds := map[string]bool{}
 	for i, name := range names {
-		f, err := p.LoadFork(name)
+		f, err := p.readForkMeta(name, p.canonicalForkName(name))
 		if err != nil {
 			return err
 		}
-		forks[i] = f
+		done, failed, died, _ := p.completedRuns(f.Name)
+		f.Runs, f.FailedRuns = len(done), len(failed)
+		forks[i], runDirs[i] = f, done
 		if f.Runs == 0 {
 			return errorf(ErrForkNotRun, "fork %s has no completed run; run it first", name)
 		}
 		if f.FailedRuns > 0 {
 			warnings = append(warnings, fmt.Sprintf("fork %s has %d failed runs: their calls are left out, but any database and file changes they made are included", name, f.FailedRuns))
 		}
-		if died, err := p.appDiedRuns(name); err == nil && died > 0 {
+		if died > 0 {
 			warnings = append(warnings, fmt.Sprintf("fork %s: the app died during %d of its runs, so they may be incomplete", name, died))
 		}
 		if !snapshotLocks[f.Snapshot] {
@@ -220,7 +218,10 @@ func (p *Project) withForkReadPrepared(ctx context.Context, names []string, prep
 			unlocks = append(unlocks, unlock)
 			snapshotLocks[f.Snapshot] = true
 		}
-		_, made, _ := p.forkBuild(name)
+		made := f.SnapshotCreatedAt
+		if made.IsZero() {
+			_, made, _ = p.forkBuild(name)
+		}
 		s, current, err := p.snapshotBuild(f.Snapshot, made)
 		if hasCode(err, ErrSnapshotNotFound) {
 			return errorf(ErrSnapshotNotFound, "fork %s was made from snapshot %q, which no longer exists, so its changes can't be computed", name, f.Snapshot)
@@ -251,106 +252,188 @@ func (p *Project) withForkReadPrepared(ctx context.Context, names []string, prep
 		warnings = append(warnings, "the forks come from different snapshot builds; each is compared with its own")
 	}
 
-	type job struct {
-		key      string
-		snapshot *SnapshotMeta
-		fork     *ForkMeta
-		dir      string
+	builds := make(map[string]*comparisonBuild, len(snaps))
+	for path, s := range snaps {
+		b := &comparisonBuild{snapshot: s}
+		b.tables = sync.OnceValues(func() ([]state.Table, error) {
+			if prepared.matches(s) {
+				return prepared.full()
+			}
+			if b.verifyPG {
+				return b.readPostgresBaseline(ctx)
+			}
+			return loadState(ctx, s)
+		})
+		builds[path] = b
 	}
-	var jobs []job
-	for name, s := range snaps {
-		jobs = append(jobs, job{"snapshot:" + name, s, nil, s.Path})
-	}
-	for _, f := range forks {
-		jobs = append(jobs, job{"fork:" + f.Name, forkSnapshots[f.Name], f, f.Path})
-	}
-	tables := map[string][]state.Table{}
-	readyChanges := map[string]diff.Changes{}
-	trees := map[string]*files.Tree{}
-	var mu sync.Mutex
+
 	var wg sync.WaitGroup
 	var firstErr error
-	for _, j := range jobs {
-		wg.Add(1)
-		go func() {
-			defer wg.Done()
-			st, err := adapters.New(j.snapshot.State, nil)
-			var t []state.Table
-			var delta diff.Changes
-			isSnapshot := strings.HasPrefix(j.key, "snapshot:")
-			if err == nil {
-				if isSnapshot && prepared.matches(j.snapshot) {
-					t = prepared.tables
-				} else if isSnapshot {
-					if cached, ok := readStateDump(j.dir, j.snapshot.State); ok {
-						t = cached
-					} else {
-						t, err = dumpState(ctx, st, filepath.Join(j.dir, "state"))
-					}
-				} else if pf := preparedForks[j.fork.Name]; pf.matches(j.fork, j.snapshot, prepared) {
-					t = pf.tables
-					delta = pf.changes
-					if onPreparedForkHit != nil {
-						onPreparedForkHit(j.fork.Name)
-					}
-				} else {
-					t, err = dumpState(ctx, st, filepath.Join(j.dir, "state"))
-				}
+	var once sync.Once
+	read := func(fn func() error) {
+		wg.Go(func() {
+			if err := fn(); err != nil {
+				once.Do(func() { firstErr = err })
 			}
-			var tree *files.Tree
-			if err == nil {
-				tree, err = readFiles(j.dir, isSnapshot)
+		})
+	}
+	sides := make([]*diff.Side, len(forks))
+	missing := make([]bool, len(forks))
+	for i, f := range forks {
+		s := forkSnapshots[f.Name]
+		build := builds[s.Path]
+		pf := preparedForks[f.Name]
+		hit := pf.matches(f, s, prepared)
+		if !hit && f.Runs == 1 && f.FailedRuns == 0 && !stateDumpEnvBypassed(s.State) {
+			info, err := os.Lstat(filepath.Join(f.Path, forkDeltaName))
+			if standalone && f.DiskBytes > 0 && errors.Is(err, os.ErrNotExist) {
+				missing[i] = tryDelta(s) || s.State.Type == "postgres"
+				build.verifyPG = s.State.Type == "postgres"
 			}
-			mu.Lock()
-			defer mu.Unlock()
-			if err != nil && firstErr == nil {
-				firstErr = fmt.Errorf("read %s: %w", j.key, err)
+			if build.signature == nil && (missing[i] || err == nil && info.Mode().IsRegular()) {
+				build.signature = sync.OnceValues(func() (string, error) { return deltaSignature(s.Path, s.State) })
 			}
-			tables[j.key] = t
-			if delta != nil {
-				readyChanges[j.fork.Name] = delta
+		}
+		side := &diff.Side{Name: f.Name}
+		sides[i] = side
+		if hit && pf.callsOK && f.Runs == 1 {
+			side.Calls = pf.calls
+		} else {
+			read(func() error {
+				var err error
+				side.Calls, err = readCalls(runDirs[i])
+				return err
+			})
+		}
+		read(func() error {
+			var err error
+			side.Files, err = readFiles(f.Path, false)
+			if err != nil {
+				return fmt.Errorf("read fork:%s: %w", f.Name, err)
 			}
-			trees[j.key] = tree
-		}()
+			return nil
+		})
+	}
+	for _, b := range builds {
+		read(func() error {
+			var err error
+			b.tree, err = readFiles(b.snapshot.Path, true)
+			if err != nil {
+				return fmt.Errorf("read snapshot:%s: %w", b.snapshot.Path, err)
+			}
+			return nil
+		})
+		if b.signature != nil {
+			wg.Go(func() { _, _ = b.signature() })
+		}
+		if b.verifyPG || b.signature == nil && !tryDelta(b.snapshot) {
+			wg.Go(func() { _, _ = b.tables() })
+		}
+	}
+	for i, f := range forks {
+		read(func() error {
+			b := builds[forkSnapshots[f.Name].Path]
+			return b.readChanges(ctx, f, prepared, preparedForks[f.Name], sides[i], missing[i])
+		})
 	}
 	wg.Wait()
 	if firstErr != nil {
 		return firstErr
 	}
-
-	sides := make([]*diff.Side, len(forks))
-	errs := make([]error, len(forks))
 	for i, f := range forks {
-		wg.Go(func() {
-			calls, err := p.calls(f.Name)
-			if err != nil {
-				errs[i] = err
-				return
-			}
-			build := "snapshot:" + forkSnapshots[f.Name].Path
-			base := tables[build]
-			side := &diff.Side{Name: f.Name, Calls: calls, Files: trees["fork:"+f.Name], BaseFiles: trees[build]}
-			baseline, err := readTables(filepath.Join(f.Path, baselineFile))
-			if err == nil {
-				side.Setup = diff.SummarizeSetup(base, baseline)
-			} else if !errors.Is(err, os.ErrNotExist) {
-				errs[i] = fmt.Errorf("read fork %s's baseline: %w", f.Name, err)
-				return
-			}
-			side.Changes = readyChanges[f.Name]
-			if side.Changes == nil {
-				side.Changes = diff.Compute(base, tables["fork:"+f.Name])
-			}
-			sides[i] = side
-		})
-	}
-	wg.Wait()
-	for _, err := range errs {
-		if err != nil {
-			return err
-		}
+		sides[i].BaseFiles = builds[forkSnapshots[f.Name].Path].tree
 	}
 	return fn(&forkRead{sides: sides, forks: forks, warnings: warnings, stale: stale, changes: changes})
+}
+
+type comparisonBuild struct {
+	snapshot   *SnapshotMeta
+	tables     func() ([]state.Table, error)
+	signature  func() (string, error)
+	tree       *files.Tree
+	verifyPG   bool
+	verifiedPG bool
+}
+
+func (b *comparisonBuild) readChanges(ctx context.Context, f *ForkMeta, prepared *preparedSnapshot, pf preparedFork, side *diff.Side, missing bool) error {
+	var tables []state.Table
+	var savedSetup *forkSetup
+	var proof *deltaProof
+	if pf.matches(f, b.snapshot, prepared) {
+		tables, side.Changes = pf.tables, pf.changes
+		if onPreparedForkHit != nil {
+			onPreparedForkHit(f.Name)
+		}
+	} else {
+		if missing {
+			proof = b.beginDelta(f)
+		} else if b.signature != nil {
+			if d := readForkDelta(b.snapshot, f, b.signature); d != nil {
+				side.Changes, savedSetup = d.Changes, d.Setup
+			}
+		}
+		if proof != nil && b.verifyPG {
+			var verified bool
+			side.Changes, verified = b.readPostgresChanges(ctx, f)
+			if !verified {
+				proof = nil
+			}
+		}
+		if side.Changes == nil {
+			var err error
+			tables, side.Changes, err = readForkState(ctx, b.snapshot, f)
+			if err != nil {
+				return fmt.Errorf("read fork:%s: %w", f.Name, err)
+			}
+			if side.Changes == nil {
+				proof = nil
+			}
+		}
+	}
+	baseline, raw, err := readTables(filepath.Join(f.Path, baselineFile))
+	hasSetup := err == nil
+	if err != nil && !errors.Is(err, os.ErrNotExist) {
+		return fmt.Errorf("read fork %s's baseline: %w", f.Name, err)
+	}
+	if hasSetup && savedSetup != nil && savedSetup.Summary != nil && savedSetup.Baseline == sha256.Sum256(raw) {
+		side.Setup = savedSetup.Summary
+		return nil
+	}
+	if hasSetup || side.Changes == nil {
+		base, err := b.tables()
+		if err != nil {
+			return fmt.Errorf("read snapshot:%s: %w", b.snapshot.Path, err)
+		}
+		if hasSetup {
+			side.Setup = diff.SummarizeSetup(base, baseline)
+		}
+		if side.Changes == nil {
+			side.Changes = diff.Compute(base, tables)
+		}
+	}
+	if proof != nil && (!hasSetup || b.verifyPG) && ctx.Err() == nil {
+		var setup *forkSetup
+		if hasSetup {
+			setup = &forkSetup{Baseline: sha256.Sum256(raw), Summary: side.Setup}
+		}
+		saveForkDelta(b.snapshot, f, side.Changes, setup, proof)
+	}
+	return nil
+}
+
+func readForkState(ctx context.Context, snap *SnapshotMeta, fork *ForkMeta) ([]state.Table, diff.Changes, error) {
+	st, err := adapters.New(snap.State, nil)
+	if err != nil {
+		return nil, nil, err
+	}
+	dir := filepath.Join(fork.Path, "state")
+	if d, ok := st.(state.DeltaDumper); ok && tryDelta(snap) {
+		if before, after, ok := d.DumpDelta(ctx, filepath.Join(snap.Path, "state"), dir); ok {
+			return nil, diff.Compute(before, after), nil
+		}
+	}
+	tables, err := dumpState(ctx, st, dir)
+	return tables, nil, err
 }
 
 func readFiles(dir string, build bool) (*files.Tree, error) {
@@ -373,26 +456,7 @@ func readFiles(dir string, build bool) (*files.Tree, error) {
 	return t, nil
 }
 
-func (p *Project) appDiedRuns(fork string) (int, error) {
-	dirs, _, err := p.completedRuns(fork)
-	if err != nil {
-		return 0, err
-	}
-	n := 0
-	for _, dir := range dirs {
-		var r RunResult
-		if readJSON(filepath.Join(dir, "run.json"), &r) == nil && r.AppExited {
-			n++
-		}
-	}
-	return n, nil
-}
-
-func (p *Project) calls(fork string) ([]record.Call, error) {
-	dirs, _, err := p.completedRuns(fork)
-	if err != nil {
-		return nil, err
-	}
+func readCalls(dirs []string) ([]record.Call, error) {
 	var all []record.Call
 	for _, dir := range dirs {
 		calls, err := record.Load(filepath.Join(dir, "calls.jsonl"))
@@ -407,13 +471,14 @@ func (p *Project) calls(fork string) ([]record.Call, error) {
 	return all, nil
 }
 
-func readTables(path string) ([]state.Table, error) {
+func readTables(path string) ([]state.Table, []byte, error) {
 	b, err := os.ReadFile(path)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	dec := json.NewDecoder(bytes.NewReader(b))
 	dec.UseNumber()
 	var t []state.Table
-	return t, dec.Decode(&t)
+	err = dec.Decode(&t)
+	return t, b, err
 }

@@ -42,6 +42,26 @@ doppel diff main agent
 doppel check --code ../agent-worktree/examples/booking --scenario all   # every scenario, in parallel
 ```
 
+### Preparing a checkout
+
+`npm ci` prepares a smaller bundle of the official provider SDKs in `.providers/`.
+It also uses Node's TypeScript stripper when available. The doppel commands load
+the prepared source only when the Node version, the source file and the prepared
+code all match. Editing a TypeScript file immediately runs that version through
+Node's normal loader. Run `node build-providers.mjs` to refresh the prepared files
+after edits or a Node upgrade. On Windows the installer also primes Node's
+compile cache for the verified bundle because stopping an app can interrupt
+the usual cache write on exit.
+
+Both scenarios can start alongside the app. Their first HTTP request waits at
+the proxy until the app is ready. The scenarios use Node's HTTP client with
+keep-alive for the local JSON API and use fetch for other endpoints.
+On Linux and macOS the demo uses SQLite WAL
+for its private doppel databases and checkpoints on shutdown. Windows uses
+the default rollback journal so abrupt process termination does not leave a
+WAL file to recover during comparison. Rebuild older demo snapshots with
+`doppel snapshot base --replace` after updating the database setup.
+
 ## API
 
 Startup opens the database; provider SDKs load once on the first business request. `/health`,

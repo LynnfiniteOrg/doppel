@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"os"
 	"path/filepath"
+	"reflect"
 	"testing"
 	"time"
 
@@ -83,5 +84,80 @@ func TestPreparedSnapshotLeavesPostgresSchedulingAlone(t *testing.T) {
 	prepared, err := p.prepareSnapshot(context.Background(), &SnapshotMeta{State: config.State{Type: "postgres"}})
 	if prepared != nil || err != nil {
 		t.Fatalf("Postgres prefetch: %v %v", prepared, err)
+	}
+}
+
+func TestPostgresSnapshotWaitsForValidationAndCloning(t *testing.T) {
+	t.Setenv("PGSERVICE", "")
+	t.Setenv("PGSERVICEFILE", "")
+	dir, _, want := buildStateDumpFixture(t)
+	s := &SnapshotMeta{Name: "base", Path: dir, CreatedAt: time.Now().UTC(), State: config.State{Type: "postgres", Database: "app"}}
+	if err := writeStateDump(dir, s.State, want); err != nil {
+		t.Fatal(err)
+	}
+	entered, resume, unlocked := make(chan struct{}), make(chan struct{}), make(chan struct{})
+	prev := onStateDumpCacheHit
+	onStateDumpCacheHit = func(string) {
+		close(entered)
+		<-resume
+	}
+	defer func() { onStateDumpCacheHit = prev }()
+	cache, cloned := preparePostgresSnapshot(s, func() { close(unlocked) })
+	cloned()
+	select {
+	case <-entered:
+	case <-unlocked:
+		t.Fatal("snapshot unlocked without reading the valid baseline")
+	}
+	select {
+	case <-unlocked:
+		t.Error("snapshot unlocked during cache validation")
+	default:
+	}
+	close(resume)
+	if !cache.matches(s) || !reflect.DeepEqual(cache.tables, want) {
+		t.Fatal("valid baseline was unavailable after validation")
+	}
+	select {
+	case <-unlocked:
+	default:
+		t.Fatal("snapshot lock held after cache became available")
+	}
+	onStateDumpCacheHit = prev
+	unlocked = make(chan struct{})
+	cache, cloned = preparePostgresSnapshot(s, func() { close(unlocked) })
+	select {
+	case <-cache.cacheReady:
+	case <-time.After(5 * time.Second):
+		cloned()
+		t.Fatal("validation blocked on an unrelated clone")
+	}
+	if !cache.matches(s) {
+		t.Error("valid baseline unavailable to a finished fork")
+	}
+	select {
+	case <-unlocked:
+		t.Error("released the snapshot while still cloning")
+	default:
+	}
+	cloned()
+	select {
+	case <-unlocked:
+	default:
+		t.Fatal("last clone did not release the snapshot")
+	}
+	if err := os.Remove(filepath.Join(dir, "state", "app.db")); err != nil {
+		t.Fatal(err)
+	}
+	unlocked = make(chan struct{})
+	cache, cloned = preparePostgresSnapshot(s, func() { close(unlocked) })
+	cloned()
+	if cache.matches(s) {
+		t.Fatal("stale cache accepted as a run baseline")
+	}
+	select {
+	case <-unlocked:
+	default:
+		t.Fatal("stale cache left the snapshot locked")
 	}
 }

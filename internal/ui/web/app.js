@@ -365,7 +365,7 @@
 
   function scSnapshot() {
     const v = (id) => $(id)?.value ?? "";
-    return JSON.stringify([state.draft, v("sc-name"), v("sc-timeout"), v("sc-replay-path"), v("sc-cmd-argv"), v("sc-cmd-env")]);
+    return JSON.stringify([state.draft, v("sc-name"), v("sc-timeout"), v("sc-replay-path"), v("sc-cmd-argv"), v("sc-cmd-env"), $("sc-start-early").checked]);
   }
 
   function updateScDirty() {
@@ -438,6 +438,7 @@
       $("sc-command-wrap").hidden = false;
       $("sc-cmd-argv").value = formatArgvTextarea(d.command || []);
       $("sc-cmd-env").value = fmtEnvLines(d.env);
+      $("sc-start-early").checked = !!d.start_early;
     }
   }
 
@@ -946,6 +947,7 @@
     } else {
       d.command = parseArgvTextarea($("sc-cmd-argv").value);
       d.env = parseEnvLines($("sc-cmd-env").value);
+      d.start_early = $("sc-start-early").checked;
     }
     try {
       const res = await api("PUT", "/api/scenario", d);

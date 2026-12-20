@@ -107,7 +107,12 @@ user load nor external network latency.
 Both SQLite sizes use the same seed (`doppel`), clock
 (`2026-01-05T09:00:00Z`), 75-day window and ten slots per room per day.
 The larger fixture opts into `--benchmark-128x` during snapshot setup.
-The example keeps its original size by default.
+The history benchmark passes the same flag with its chosen scale, for
+example `--benchmark-20x`. The example keeps its original size by default.
+Both comparison runners disable early scenario startup on the disposable
+Booking copies so the reference and candidate use the same schedule.
+To measure the current example with early startup enabled, use the
+[full app check runner](../docs/performance.md#full-app-checks).
 
 | SQLite seed | Rooms | Slots | Users | Bookings | SMS | Total |
 |---|---:|---:|---:|---:|---:|---:|
@@ -139,10 +144,11 @@ done
 
 With Go 1.26.12, Linux amd64, Node 22.24.0 and Node SQLite 3.54.1 the
 ordinary and scaled SQLite files had the following SHA-256 digests in order.
+These include the WAL journal mode stored in the database header.
 
 ```text
-0b9fa0effe095984323c82a58fc5f77c0d343b7086fe58e95e97d94dc7b73673
-0d5819205ad8172cec08c93b93db70c681a10f9757f13c916ca593389e9aae12
+b5b566a2b3e09d2125974ac4013aaf078645a4eb5f2106a34f15591f6e01aa61
+cb1ac7243584aefbf377d7d2c0fcc45735fb129ddb32d7ba650c6734feac8710
 ```
 
 Repeat from a second checkout of the candidate to verify the same rows and
