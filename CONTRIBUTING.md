@@ -44,7 +44,8 @@ Check that both runs succeeded and reached the expected endpoints. See
    needed for that change. Link the issue or feature approval when applicable.
 2. For a bug fix, add a regression test where practical. Show how it fails
    before the fix and passes afterwards. For a performance change, include
-   the workload, environment and before-and-after measurements.
+   the workload, environment and before-and-after measurements. Use the
+   [comparison benchmarks](benchmarks/README.md) for a reproducible workload.
 3. Run the relevant tests. For example, use `go test ./internal/engine` for
    engine changes. For cross-platform changes, also run
    `python scripts/check-local.py`. State what you ran, what you observed and
@@ -53,6 +54,9 @@ Check that both runs succeeded and reached the expected endpoints. See
 Coding agents are welcome. The person opening the PR is responsible for
 reviewing the changes, verifying the results and answering questions about
 the patch. See the [agent guide](docs/agents.md) for working with doppel.
+
+Maintainers can use the [roadmap issue workflow](docs/issue-workflow.md) to
+reserve a task, check dependencies and hand off evidence for review.
 
 ## Contribution terms
 
