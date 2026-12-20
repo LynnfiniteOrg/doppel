@@ -6,7 +6,10 @@ import { filesDir } from "./files.ts";
 import { randomUUID } from "node:crypto";
 import { open, type DB } from "./db.ts";
 
-const counts = { rooms: 12, days: 75, hoursPerDay: 10, users: 2000, bookings: 5000 };
+// The benchmark grows the number of rooms, customers and bookings together.
+// Keep the same time window and occupancy distribution at both scales.
+const scale = process.argv.includes("--benchmark-128x") ? 128 : 1;
+const counts = { rooms: 12 * scale, days: 75, hoursPerDay: 10, users: 2000 * scale, bookings: 5000 * scale };
 
 const firstNames = ["Ava", "Ben", "Chloe", "Daniel", "Elena", "Felix", "Grace", "Hugo", "Isla", "Jonas", "Kira", "Liam", "Maya", "Noah", "Olivia", "Priya", "Quinn", "Ravi", "Sofia", "Tom", "Uma", "Victor", "Wen", "Yusuf", "Zoe"];
 const lastNames = ["Abe", "Brown", "Chen", "Diaz", "Evans", "Fischer", "Garcia", "Hughes", "Ito", "Jensen", "Kowalski", "Lopez", "Moreau", "Nakamura", "Okafor", "Patel", "Rossi", "Silva", "Tanaka", "Weber"];
