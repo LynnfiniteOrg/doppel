@@ -1,0 +1,74 @@
+name: performance
+
+on:
+  schedule:
+    - cron: '27 2 * * *'
+  workflow_dispatch:
+  pull_request:
+    paths:
+      - 'benchmarks/**'
+      - 'scripts/agent_task.py'
+      - 'scripts/test_agent_task.py'
+      - '.github/workflows/performance.yml'
+
+permissions:
+  contents: read
+  actions: read
+
+concurrency:
+  group: performance-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  comparisons:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: go.mod
+          cache: false
+      - name: Check task selection and benchmark contracts
+        run: |
+          python3 -m unittest discover -s scripts -p 'test_agent_task.py'
+          python3 -m unittest discover -s benchmarks
+      - name: Build CLI
+        run: go build -o bin/doppel ./cmd/doppel
+      - name: Find the last successful scheduled run on main
+        if: github.event_name != 'pull_request' && github.ref == 'refs/heads/main'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          previous=$(gh run list --workflow performance.yml --branch main --event schedule \
+            --status success --limit 1 --json databaseId --jq '.[0].databaseId // empty')
+          if [ -n "$previous" ]; then
+            if ! gh run download "$previous" --name performance --dir "$RUNNER_TEMP/previous"; then
+              echo "::warning::Previous artifact unavailable. Recording a new baseline."
+              rm -f "$RUNNER_TEMP/previous/results.json"
+            fi
+          fi
+      - name: Exercise the full comparison matrix
+        shell: bash
+        env:
+          ITERATIONS: ${{ github.event_name == 'pull_request' && '1' || '5' }}
+        run: |
+          args=()
+          if [ -f "$RUNNER_TEMP/previous/results.json" ]; then
+            args+=(--baseline "$RUNNER_TEMP/previous/results.json")
+          fi
+          python3 benchmarks/bench.py --storage runner-disk --iterations "$ITERATIONS" "${args[@]}" --output "$RUNNER_TEMP/performance/results.json" > "$RUNNER_TEMP/summary.md"
+          cp "$RUNNER_TEMP/summary.md" "$RUNNER_TEMP/performance/"
+          cat "$RUNNER_TEMP/summary.md" >> "$GITHUB_STEP_SUMMARY"
+          if grep -q 'regression\|over target' "$RUNNER_TEMP/summary.md"; then
+            echo "::warning::Check the affected scenarios in the performance summary."
+          fi
+      - name: Retain timings and summary
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: performance
+          path: ${{ runner.temp }}/performance/
+          if-no-files-found: error
+          retention-days: 90
