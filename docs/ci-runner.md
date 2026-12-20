@@ -20,18 +20,27 @@ also support manual runs. Keep the check name in sync with the
 
 ## Linux PR jobs
 
-The `test-linux` matrix runs six jobs in parallel. Job zero runs the Python
-script tests and every Go package except `./e2e`. Each other job discovers
-the runnable e2e tests with Go and takes every fifth name, starting at its
-own offset. This keeps subtests together and picks up new tests automatically.
-The [test runner](../scripts/ci_go_test.py) checks each shard's top-level
-results against its assignment. The single `pr-check` waits for the entire
-matrix. The nightly suite still runs all packages together.
+The `test-linux` matrix has 17 jobs. This trades extra runner minutes for a
+shorter wait when enough runners are available. The single `pr-check` still
+waits for every selected job. Nightly runs all packages together.
+
+- Jobs 0–2 split the output of `go list ./...` except the exact `./e2e`
+  package. Job 0 also runs the Python tests.
+- Jobs 3–16 use `go test -list` to discover the top-level e2e tests. Listing
+  skips the CLI build. Each job builds the CLI for execution and checks the
+  completed tests against its assignment. Subtests stay with their parent.
+
+The [test runner](../scripts/ci_go_test.py) assigns expensive packages and
+tests first, each to the shard with the least estimated work in its group.
+New names get weight one. If a shard consistently finishes late, compare
+several runs before updating the weights. Use package times or top-level
+test times and account for tests that run serially.
 
 On a Linux checkout with the CI prerequisites installed, use
-`python3 scripts/ci_go_test.py 2 6 > results.jsonl` to reproduce the second
-e2e shard. CI also disables outbound networking before discovery and execution.
-Keep the packages job first if you resize the matrix.
+`DOPPEL_REQUIRE_POSTGRES=1 python3 scripts/ci_go_test.py 4 17 > results.jsonl`
+to reproduce the second e2e shard. CI also disables outbound networking before
+discovery and execution. Keep the package jobs first and their count in sync
+with `PACKAGE_JOBS` if you resize the matrix.
 
 ## Local-only checks
 
