@@ -1,10 +1,63 @@
-"""Split the offline Linux suite across runners without a maintained test list."""
+"""Split the offline Linux suite across runners using Go's test discovery."""
 
 from collections import Counter
 import json
 import re
 import subprocess
 import sys
+
+
+# The packages jobs come first in the test-linux matrix.
+PACKAGE_JOBS = 3
+
+# Approximate costs from Linux PRs #18–20 and a local two-CPU run, in units
+# of six seconds. Serial tests occupy both CPUs.
+# These are scheduling hints only. New and renamed tests get weight one.
+E2E_WEIGHTS = {
+    "TestAgentWorkflowSummaryCoverageAndExpect": 8,
+    "TestBenchHarnessTimesEachBackend": 6,
+    "TestCheckSerializesSameCheckout": 6,
+    "TestConcurrentForksAreIsolated": 6,
+    "TestCheckControl": 5,
+    "TestCheckMultiControlAndExpect": 5,
+    "TestCheckMultiParallelWallTime": 5,
+    "TestCheck": 4,
+    "TestCheckAllScenarios": 4,
+    "TestCheckControlExpect": 4,
+    "TestRebuiltSnapshotPreservesForks": 4,
+    "TestRunSetupMigratesTheFork": 4,
+    "TestStreamPerRequestContainsAPlantedDraw": 4,
+    "TestAppIdleAfterResponse": 3,
+    "TestCheckAllCommandAndReplayScenarios": 3,
+    "TestCheckMultiErrorKeepsOtherResults": 3,
+    "TestCheckMultiSetupCheckoutSafety": 3,
+    "TestExpectedChanges": 3,
+    "TestFileNoiseWithControl": 3,
+    "TestPlantedInvoiceBugs": 3,
+    "TestSnapshotRebuildDuringRun": 3,
+    "TestStaleSnapshotLoop": 3,
+    "TestStateDumpCacheMatchesFullDump": 3,
+    "TestCheckControlExpectPartlyNoisyText": 2,
+    "TestCheckScenarioFlagsAndBaseSelection": 2,
+    "TestClockFixedStallsElapsedTime": 2,
+    "TestConcurrentChecksBuildSnapshot": 2,
+    "TestDirectRequestWaitsForTheApp": 2,
+    "TestRunSetupRetainsMigrationValues": 2,
+    "TestS3MultipartUploads": 2,
+    "TestWaitSQLPredicateAcrossBackends": 2,
+}
+
+
+# Rough seconds from Linux PR #20 and a local two-CPU run. Allow one unit
+# even for short or new packages to distribute build and link work.
+PACKAGE_WEIGHTS = {
+    "shim": 30,
+    "diff": 25,
+    "engine": 20,
+    "state/postgres": 10,
+    "appidle": 3,
+    "projectinit": 3,
+}
 
 
 def go_lines(*args):
@@ -15,31 +68,50 @@ def go_lines(*args):
     return result.stdout.splitlines()
 
 
+def select_shard(items, index, count, weight):
+    if not 0 <= index < count:
+        raise ValueError(f"Invalid job index {index} for {count} jobs")
+    if len(items) < count or "" in items or len(set(items)) != len(items):
+        raise ValueError("Expected distinct names and at least one item per job")
+
+    # Start the longest jobs first. Stable sorting and the first minimum
+    # let all runners independently compute the same assignments.
+    loads = [0] * count
+    selected = []
+    for item in sorted(items, key=weight, reverse=True):
+        job = loads.index(min(loads))
+        loads[job] += weight(item)
+        if job == index:
+            selected.append(item)
+    return selected
+
+
+def select_packages(packages, index, count):
+    def weight(path):
+        return PACKAGE_WEIGHTS.get(path.partition("/internal/")[2], 1)
+
+    return select_shard(sorted(packages), index, count, weight)
+
+
 def select_tests(listing, shard, count):
-    if not 1 <= shard <= count:
-        raise ValueError(f"Invalid e2e shard {shard} of {count}")
-    # Let Go resolve build constraints. Keep subtests with their parent and
-    # interleave tests from each file so similar workloads land on different hosts.
+    # Let Go resolve build constraints and keep subtests with their parent.
     names = [line for line in listing if line.startswith(("Test", "Fuzz", "Example"))]
-    selected = names[shard - 1::count]
-    if not selected or len(set(names)) != len(names):
-        raise ValueError("Empty shard or duplicate test names in go test -list")
+    assigned = set(select_shard(names, shard - 1, count, lambda name: E2E_WEIGHTS.get(name, 1)))
+    selected = [name for name in names if name in assigned]
     print(f"e2e shard {shard}/{count}: {len(selected)} of {len(names)} top-level tests", file=sys.stderr)
     return selected
 
 
 def test_plan(index, job_count):
-    if not 0 <= index < job_count or job_count < 2:
-        raise ValueError("Expected a packages job and at least one e2e shard")
-    if index == 0:
+    if not 0 <= index < job_count or job_count <= PACKAGE_JOBS:
+        raise ValueError("Expected packages jobs and at least one e2e shard")
+    if index < PACKAGE_JOBS:
         e2e, = go_lines("list", "./e2e")
         packages = go_lines("list", "./...")
         packages.remove(e2e)
-        if not packages:
-            raise ValueError("No Go packages outside ./e2e")
-        return packages, []
+        return select_packages(packages, index, PACKAGE_JOBS), []
     listing = go_lines("test", "-list", "^(Test|Fuzz|Example)", "./e2e")
-    selected = select_tests(listing, index, job_count - 1)
+    selected = select_tests(listing, index - PACKAGE_JOBS + 1, job_count - PACKAGE_JOBS)
     pattern = "^(" + "|".join(re.escape(name) for name in selected) + ")$"
     return ["-run", pattern, "./e2e"], selected
 
@@ -63,8 +135,9 @@ def report(lines):
 
 
 if __name__ == "__main__":
-    args, selected = test_plan(int(sys.argv[1]), int(sys.argv[2]))
-    if not selected:
+    index, job_count = map(int, sys.argv[1:])
+    args, selected = test_plan(index, job_count)
+    if index == 0:
         subprocess.run([sys.executable, "-m", "unittest", "discover", "-s", "scripts"], check=True)
     with subprocess.Popen(
         ["go", "test", "-json", "-count=1", "-timeout=30m", *args],
