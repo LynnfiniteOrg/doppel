@@ -15,6 +15,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -672,8 +673,11 @@ func sharedSnapshot(t *testing.T, b backend) *env {
 	return &env{t: t, b: b, app: s.app, store: s.store}
 }
 
+var forkSequence atomic.Uint64
+
 func forkName(t *testing.T, suffix string) string {
-	name := strings.NewReplacer("/", "-", "_", "-").Replace(t.Name()) + "-" + suffix
+	test := strings.NewReplacer("/", "-", "_", "-").Replace(t.Name())
+	name := fmt.Sprintf("%s-%s-%d", test, suffix, forkSequence.Add(1))
 	if len(name) > 64 {
 		name = name[len(name)-64:]
 	}

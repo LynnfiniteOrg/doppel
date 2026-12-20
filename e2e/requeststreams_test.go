@@ -123,6 +123,7 @@ func (e *env) userIDs(email, fork string) []string {
 }
 
 func TestStreamPerRequestBackgroundWork(t *testing.T) {
+	t.Parallel()
 	for _, streams := range []string{"", "request", "process"} {
 		name := streams
 		if name == "" {
@@ -137,9 +138,9 @@ func TestStreamPerRequestBackgroundWork(t *testing.T) {
 			e.snapshot("base")
 			e.fork("base", "early")
 			e.fork("base", "late")
-			finished := func(fork, delay string) string {
+			finished := func(fork string) string {
 				t.Helper()
-				e.extras = []string{"BACKGROUND_DELAY_MS=" + delay}
+				e.extras = []string{"BACKGROUND_ORDER=" + fork}
 				r := e.run(fork, "")
 				log, err := os.ReadFile(filepath.Join(r.Dir, "app.log"))
 				if err != nil {
@@ -147,10 +148,10 @@ func TestStreamPerRequestBackgroundWork(t *testing.T) {
 				}
 				return strings.TrimSpace(string(log))
 			}
-			if got := finished("early", "-1"); !strings.Contains(got, "after 0 items") {
+			if got := finished("early"); !strings.Contains(got, "after 0 items") {
 				t.Fatalf("the early fork's background work should finish before the items: %q", got)
 			}
-			if got := finished("late", "500"); !strings.Contains(got, "after 2 items") {
+			if got := finished("late"); !strings.Contains(got, "after 2 items") {
 				t.Fatalf("the late fork's background work should finish after the items: %q", got)
 			}
 			d := e.diff("early", "late")
