@@ -68,7 +68,24 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        suite: [packages, e2e-1, e2e-2, e2e-3, e2e-4, e2e-5]
+        suite:
+          - packages-1
+          - packages-2
+          - packages-3
+          - e2e-1
+          - e2e-2
+          - e2e-3
+          - e2e-4
+          - e2e-5
+          - e2e-6
+          - e2e-7
+          - e2e-8
+          - e2e-9
+          - e2e-10
+          - e2e-11
+          - e2e-12
+          - e2e-13
+          - e2e-14
     runs-on: ubuntu-24.04
     timeout-minutes: 40
     env:
@@ -103,27 +120,33 @@ jobs:
             sudo apt-get update -qq
             sudo apt-get install -y --no-install-recommends postgresql
           fi
-      - name: Ensure Ruby and WEBrick
-        run: |
-          if ! ruby -rwebrick -e 'exit' 2>/dev/null; then
-            sudo apt-get update -qq
-            sudo apt-get install -y --no-install-recommends ruby ruby-webrick
-          fi
-          ruby -rwebrick -e 'puts WEBrick::VERSION'
-      - name: Use /dev/shm for TMPDIR when spacious
+      - name: Use memory-backed storage when Go can run tests there
         run: |
           avail_kb=$(df -Pk /dev/shm | awk 'NR==2 {print $4}')
-          if [ "${avail_kb:-0}" -ge 4194304 ]; then
-            mkdir -p /dev/shm/doppel-ci
-            echo "TMPDIR=/dev/shm/doppel-ci" >> "$GITHUB_ENV"
-          else
-            echo "TMPDIR=$RUNNER_TEMP" >> "$GITHUB_ENV"
+          tmp="$RUNNER_TEMP"
+          if [ "${avail_kb:-0}" -ge 3145728 ] &&
+             dir=$(mktemp -d /dev/shm/doppel-ci.XXXXXX) &&
+             cp /bin/true "$dir/probe" && "$dir/probe"; then
+            tmp="$dir"
           fi
-      - name: Install the demo app
-        working-directory: examples/booking
-        run: npm ci --no-audit --no-fund
-      - name: Download Go modules before disabling the network
-        run: go mod download
+          echo "TMPDIR=$tmp" >> "$GITHUB_ENV"
+      - name: Prepare Ruby, Go modules and the demo app before disabling the network
+        run: |
+          ruby -rwebrick -e 'puts WEBrick::VERSION' 2>/dev/null &
+          ruby_pid=$!
+          go mod download &
+          go_pid=$!
+
+          # Join both jobs even if npm fails. Keep apt separate from npm scripts.
+          status=0
+          (cd examples/booking && npm ci --no-audit --no-fund) || status=$?
+          wait "$go_pid" || status=$?
+          if ! wait "$ruby_pid"; then
+            sudo apt-get update -qq
+            sudo apt-get install -y --no-install-recommends ruby ruby-webrick
+            ruby -rwebrick -e 'puts WEBrick::VERSION'
+          fi
+          exit "$status"
       - name: Test offline in a loopback-only network namespace
         env:
           JOB_INDEX: ${{ strategy.job-index }}

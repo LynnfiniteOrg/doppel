@@ -20,18 +20,46 @@ also support manual runs. Keep the check name in sync with the
 
 ## Linux PR jobs
 
-The `test-linux` matrix runs six jobs in parallel. Job zero runs the Python
-script tests and every Go package except `./e2e`. Each other job discovers
-the runnable e2e tests with Go and takes every fifth name, starting at its
-own offset. This keeps subtests together and picks up new tests automatically.
-The [test runner](../scripts/ci_go_test.py) checks each shard's top-level
-results against its assignment. The single `pr-check` waits for the entire
-matrix. The nightly suite still runs all packages together.
+The `test-linux` matrix has 17 jobs. This trades extra runner minutes for a
+shorter wait when enough runners are available. The single `pr-check` still
+waits for every selected job.
+
+- Jobs 0–2 split the output of `go list ./...` except the exact `./e2e`
+  package. Job 0 also runs the Python tests.
+- Jobs 3–16 use `go test -list` to discover the top-level e2e tests. Listing
+  skips the CLI build. Each job builds the CLI for execution and checks the
+  completed tests against its assignment. Subtests stay with their parent.
+
+The [test runner](../scripts/ci_go_test.py) assigns expensive packages and
+tests first, each to the shard with the least estimated work in its group.
+New names get weight one. If a shard consistently finishes late, compare
+several runs before updating the weights. Use package times or top-level
+test times and account for tests that run serially.
 
 On a Linux checkout with the CI prerequisites installed, use
-`python3 scripts/ci_go_test.py 2 6 > results.jsonl` to reproduce the second
-e2e shard. CI also disables outbound networking before discovery and execution.
-Keep the packages job first if you resize the matrix.
+`DOPPEL_REQUIRE_POSTGRES=1 python3 scripts/ci_go_test.py 4 17 > results.jsonl`
+to reproduce the second e2e shard. CI also disables outbound networking before
+discovery and execution. Keep the package jobs first and their count in sync
+with `PACKAGE_JOBS` if you resize the matrix.
+
+## Nightly jobs
+
+The scheduled and manual runs use the same matrices. Each full suite starts
+with one job for the Python tests and non-e2e Go packages. The other jobs
+use the same test discovery and completion checks as PRs.
+
+- Linux runs seven e2e shards with both backends in a loopback-only network
+  namespace. To reproduce the first shard locally after installing dependencies,
+  run `DOPPEL_REQUIRE_POSTGRES=1 DOPPEL_ALL_BACKENDS=1 python3 scripts/ci_go_test.py 1 8 --package-jobs 1 --timeout 40m > results.jsonl`.
+  The local command does not isolate the network.
+- macOS runs three e2e shards with the default backend selection.
+- Windows and Darwin cross-compilation run on separate Ubuntu hosts.
+  Public apps, Docker, Node 22.6 and XFS each run independently. The public
+  and Docker jobs have separate caches because only Docker runs PocketBase.
+
+Matrix jobs keep running when a sibling fails. To compare nightly performance,
+measure the elapsed time of the whole workflow and sum job times separately
+to account for repeated setup and runner availability.
 
 ## Local-only checks
 

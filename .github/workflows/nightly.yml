@@ -19,24 +19,67 @@ env:
   DOPPEL_REQUIRE_POSTGRES: "1"
 
 jobs:
-  linux-sweep:
+  cross-compile:
     runs-on: ubuntu-24.04
-    timeout-minutes: 60
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: windows
+            arch: amd64
+          - os: darwin
+            arch: arm64
     steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - &checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
       - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
           go-version-file: go.mod
+          cache: false
+      - name: Cache Go builds by target separately from native Linux
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ~/go/pkg/mod
+            ~/.cache/go-build
+          key: nightly-cross-${{ matrix.os }}-${{ matrix.arch }}-${{ hashFiles('go.mod', 'go.sum') }}
+      - name: Vet and compile tests
+        env:
+          CGO_ENABLED: "0"
+          GOOS: ${{ matrix.os }}
+          GOARCH: ${{ matrix.arch }}
+        run: |
+          out=$(mktemp -d)
+          trap 'rm -rf "$out"' EXIT
+          go vet ./...
+          go test -c -o "$out/" ./...
+
+  linux-sweep:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        suite: [packages, e2e-1, e2e-2, e2e-3, e2e-4, e2e-5, e2e-6, e2e-7]
+    steps:
+      - *checkout
+      - &setup-go
+        uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: go.mod
           cache: true
-      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+      - &latest-node
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: 22
           check-latest: true
           cache: npm
           cache-dependency-path: examples/booking/package-lock.json
-      - name: Ensure Postgres binaries
+      - &postgres
+        name: Ensure Postgres binaries
         run: |
           have_pg=0
           if command -v initdb >/dev/null 2>&1; then
@@ -53,42 +96,38 @@ jobs:
             sudo apt-get update -qq
             sudo apt-get install -y --no-install-recommends postgresql
           fi
-      - name: Ensure Ruby and WEBrick
-        run: |
-          if ! ruby -rwebrick -e 'exit' 2>/dev/null; then
-            sudo apt-get update -qq
-            sudo apt-get install -y --no-install-recommends ruby ruby-webrick
-          fi
-          ruby -rwebrick -e 'puts WEBrick::VERSION'
-      - name: Use /dev/shm for TMPDIR when spacious
+      - name: Use memory-backed storage when Go can run tests there
         run: |
           avail_kb=$(df -Pk /dev/shm | awk 'NR==2 {print $4}')
-          if [ "${avail_kb:-0}" -ge 4194304 ]; then
-            mkdir -p /dev/shm/doppel-ci
-            echo "TMPDIR=/dev/shm/doppel-ci" >> "$GITHUB_ENV"
-          else
-            echo "TMPDIR=$RUNNER_TEMP" >> "$GITHUB_ENV"
+          tmp="$RUNNER_TEMP"
+          if [ "${avail_kb:-0}" -ge 3145728 ] &&
+             dir=$(mktemp -d /dev/shm/doppel-ci.XXXXXX) &&
+             cp /bin/true "$dir/probe" && "$dir/probe"; then
+            tmp="$dir"
           fi
-      - name: Install the demo app
-        working-directory: examples/booking
-        run: npm ci --no-audit --no-fund
-      - name: Python script tests and cross-OS compilation
+          echo "TMPDIR=$tmp" >> "$GITHUB_ENV"
+      - name: Prepare Ruby, Go modules and the demo app before disabling the network
         run: |
-          python3 -m unittest discover -s scripts -p 'test_*.py'
-          out=$(mktemp -d)
-          trap 'rm -rf "$out"' EXIT
-          for target in windows/amd64 darwin/arm64; do
-            os="${target%/*}"
-            arch="${target#*/}"
-            rm -rf "${out:?}"/*
-            CGO_ENABLED=0 GOOS="$os" GOARCH="$arch" go vet ./...
-            CGO_ENABLED=0 GOOS="$os" GOARCH="$arch" go test -c -o "$out/" ./...
-          done
-      - name: Download Go modules before disabling the network
-        run: go mod download
-      - name: Test full suite on both SQLite and Postgres offline
+          ruby -rwebrick -e 'puts WEBrick::VERSION' 2>/dev/null &
+          ruby_pid=$!
+          go mod download &
+          go_pid=$!
+
+          # Join both jobs even if npm fails. Keep apt separate from npm scripts.
+          status=0
+          (cd examples/booking && npm ci --no-audit --no-fund) || status=$?
+          wait "$go_pid" || status=$?
+          if ! wait "$ruby_pid"; then
+            sudo apt-get update -qq
+            sudo apt-get install -y --no-install-recommends ruby ruby-webrick
+            ruby -rwebrick -e 'puts WEBrick::VERSION'
+          fi
+          exit "$status"
+      - name: Test both backends offline
         env:
           DOPPEL_ALL_BACKENDS: "1"
+          JOB_INDEX: ${{ strategy.job-index }}
+          JOB_COUNT: ${{ strategy.job-total }}
         run: |
           set -o pipefail
           sudo --preserve-env unshare --net -- sh -ec '
@@ -97,38 +136,48 @@ jobs:
               echo "network is reachable" >&2
               exit 1
             fi
-            exec sudo --preserve-env -u "$1" env "PATH=$2" "HOME=$3" "TMPDIR=$4" GOPROXY=off go test -json ./... -count=1 -timeout 40m
-          ' _ "$(id -un)" "$PATH" "$HOME" "${TMPDIR:-/tmp}" | tee "${RUNNER_TEMP:-/tmp}/test-results.jsonl" | python3 -c '
-          import json, sys
-          for line in sys.stdin:
-              try:
-                  ev = json.loads(line)
-              except Exception:
-                  sys.stdout.write(line)
-                  continue
-              out = ev.get("Output") or ""
-              if ev.get("Action") == "output" and out and (not ev.get("Test") or out.startswith("panic:")):
-                  sys.stdout.write(out)
-          '
-      - name: Report slowest tests
+            exec sudo --preserve-env -u "$1" env "PATH=$2" "HOME=$3" "TMPDIR=$4" GOPROXY=off python3 scripts/ci_go_test.py "$5" "$6" --package-jobs 1 --timeout 40m
+          ' _ "$(id -un)" "$PATH" "$HOME" "${TMPDIR:-/tmp}" "$JOB_INDEX" "$JOB_COUNT" > "${RUNNER_TEMP:-/tmp}/test-results.jsonl"
+      - &report
+        name: Report slowest tests
         if: always()
         run: |
           if [ -f "${RUNNER_TEMP:-/tmp}/test-results.jsonl" ]; then
             python3 scripts/report-slow-tests.py "${RUNNER_TEMP:-/tmp}/test-results.jsonl" --warn-e2e-seconds 20
           fi
+
+  integration:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        suite: [public, container, node-22.6]
+    steps:
+      - *checkout
+      - *setup-go
+      - *latest-node
+      - *postgres
+      - &booking
+        name: Install the demo app
+        working-directory: examples/booking
+        run: npm ci --no-audit --no-fund
       - name: Cache public apps
+        if: matrix.suite != 'node-22.6'
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ${{ runner.temp }}/doppel-public-cache
-          key: doppel-public-apps-linux-${{ runner.arch }}-${{ hashFiles('e2e/public_test.go', 'e2e/public_ghost_test.go', 'examples/public/**') }}
+          key: doppel-public-apps-linux-${{ matrix.suite }}-node22-${{ runner.arch }}-${{ hashFiles('e2e/public_test.go', 'e2e/public_ghost_test.go', 'examples/public/**') }}
           restore-keys: |
-            doppel-public-apps-linux-${{ runner.arch }}-
+            doppel-public-apps-linux-${{ matrix.suite }}-node22-${{ runner.arch }}-
       - name: Test public apps (Ghost and RealWorld)
+        if: matrix.suite == 'public'
         env:
           DOPPEL_PUBLIC_APPS: "1"
           DOPPEL_PUBLIC_CACHE: ${{ runner.temp }}/doppel-public-cache
         run: go test ./e2e/ -count=1 -run Public -v
       - name: Build isolated runtime and run container tests
+        if: matrix.suite == 'container'
         env:
           TMPDIR: ${{ runner.temp }}
           DOPPEL_CONTAINER_IMAGE: doppel-runtime:ci
@@ -139,9 +188,11 @@ jobs:
           docker build -t doppel-runtime:ci -f runtime/Dockerfile .
           go test ./e2e -count=1 -run 'NativeTCPIsolation|SideEffectingReadiness|ContainerPostgres|ContainerHTTPCapture|ContainerExpectedChanges|PublicPocketBase' -v
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        if: matrix.suite == 'node-22.6'
         with:
           node-version: 22.6.0
       - name: Test the booking app on Node 22.6
+        if: matrix.suite == 'node-22.6'
         run: |
           node --version
           go test ./e2e/ -count=1 -run 'DemoApp|Planted|CallsAreRecorded|Snapshot'
@@ -150,38 +201,16 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 30
     steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
-        with:
-          go-version-file: go.mod
-          cache: true
-      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+      - *checkout
+      - *setup-go
+      - &node
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: 22
           cache: npm
           cache-dependency-path: examples/booking/package-lock.json
-      - name: Ensure Postgres binaries
-        run: |
-          have_pg=0
-          if command -v initdb >/dev/null 2>&1; then
-            have_pg=1
-          else
-            for d in /usr/lib/postgresql/*/bin; do
-              if [ -x "$d/initdb" ]; then
-                have_pg=1
-                break
-              fi
-            done
-          fi
-          if [ "$have_pg" -eq 0 ]; then
-            sudo apt-get update -qq
-            sudo apt-get install -y --no-install-recommends postgresql
-          fi
-      - name: Install the demo app
-        working-directory: examples/booking
-        run: npm ci --no-audit --no-fund
+      - *postgres
+      - *booking
       - name: Test forks on XFS with reflinks
         run: |
           if ! command -v mkfs.xfs >/dev/null 2>&1; then
@@ -206,21 +235,16 @@ jobs:
   macos-full:
     runs-on: macos-latest
     timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        suite: [packages, e2e-1, e2e-2, e2e-3]
     env:
       DOPPEL_PG_SLOTS: "0"
     steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
-        with:
-          go-version-file: go.mod
-          cache: true
-      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
-        with:
-          node-version: 22
-          cache: npm
-          cache-dependency-path: examples/booking/package-lock.json
+      - *checkout
+      - *setup-go
+      - *node
       - name: Ensure Postgres (macOS)
         run: |
           have_pg=0
@@ -237,27 +261,11 @@ jobs:
           if [ "$have_pg" -eq 0 ]; then
             HOMEBREW_NO_AUTO_UPDATE=1 HOMEBREW_NO_INSTALL_CLEANUP=1 brew install postgresql@17
           fi
-      - name: Install the demo app
-        working-directory: examples/booking
-        run: npm ci --no-audit --no-fund
-      - name: Test full macOS suite
+      - *booking
+      - name: Test macOS suite
+        env:
+          JOB_INDEX: ${{ strategy.job-index }}
+          JOB_COUNT: ${{ strategy.job-total }}
         run: |
-          set -o pipefail
-          go test -json ./... -count=1 | tee "${RUNNER_TEMP:-/tmp}/test-results.jsonl" | python3 -c '
-          import json, sys
-          for line in sys.stdin:
-              try:
-                  ev = json.loads(line)
-              except Exception:
-                  sys.stdout.write(line)
-                  continue
-              out = ev.get("Output") or ""
-              if ev.get("Action") == "output" and out and (not ev.get("Test") or out.startswith("panic:")):
-                  sys.stdout.write(out)
-          '
-      - name: Report slowest tests
-        if: always()
-        run: |
-          if [ -f "${RUNNER_TEMP:-/tmp}/test-results.jsonl" ]; then
-            python3 scripts/report-slow-tests.py "${RUNNER_TEMP:-/tmp}/test-results.jsonl" --warn-e2e-seconds 20
-          fi
+          python3 scripts/ci_go_test.py "$JOB_INDEX" "$JOB_COUNT" --package-jobs 1 --timeout 10m > "$RUNNER_TEMP/test-results.jsonl"
+      - *report
