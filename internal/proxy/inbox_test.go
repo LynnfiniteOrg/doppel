@@ -518,28 +518,9 @@ func TestWaitForInboxAndSQLWhileRequestInFlight(t *testing.T) {
 		})
 		s.proxy.SetPredicate(&stubPredicate{fn: func(int, string, string) (bool, error) { return true, nil }})
 
-		holdDone := make(chan struct{})
-		var releaseOnce sync.Once
-		closeRelease := func() {
-			releaseOnce.Do(func() {
-				close(s.release)
-			})
-		}
-		releaseHold := func() {
-			closeRelease()
-			<-holdDone
-		}
-		defer releaseHold()
-
-		go func() {
-			s.do(t, "GET", "/hold")
-			close(holdDone)
-		}()
-		for s.proxy.inflight.Load() == 0 {
-			time.Sleep(time.Millisecond)
-		}
+		releaseHold := s.hold(t)
 		if releaseAfter > 0 {
-			time.AfterFunc(releaseAfter, closeRelease)
+			time.AfterFunc(releaseAfter, releaseHold)
 		}
 
 		w := s.do(t, "GET", WaitPath+query)
@@ -567,7 +548,6 @@ func TestWaitForInboxAndSQLWhileRequestInFlight(t *testing.T) {
 		} else if warns := s.rec.Warnings(); len(warns) != 0 {
 			t.Fatalf("unexpected warnings: %v", warns)
 		}
-		releaseHold()
 	}
 
 	for _, tc := range []struct {

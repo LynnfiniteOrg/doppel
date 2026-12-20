@@ -17,16 +17,15 @@ import (
 )
 
 var serialTests = map[string]string{
-	"TestForkIsFastAndSmall":             "holds a fork to a time limit",
-	"TestCheckMultiParallelWallTime":     "compares two wall times",
-	"TestStreamPerRequestBackgroundWork": "needs two requests to arrive within 500 ms",
-	"TestAppIdleAfterResponse":           "the app has two seconds to be idle, and a request 250 ms to beat background work",
-	"TestDirectRequestWaitsForTheApp":    "the same two limits as TestAppIdleAfterResponse",
-	"TestNativeTCPIsolation":             "gives a host prober 400 ms to make its attempts",
-	"TestGcalFake":                       "the app must store a watch before the fake's first notification for it arrives",
-	"TestPublicGhost":                    "downloads and builds a public app",
-	"TestPublicPocketBase":               "downloads and builds a public app",
-	"TestPublicRealWorld":                "downloads and builds a public app",
+	"TestForkIsFastAndSmall":          "holds a fork to a time limit",
+	"TestCheckMultiParallelWallTime":  "compares two wall times",
+	"TestAppIdleAfterResponse":        "the app has two seconds to be idle, and a request 250 ms to beat background work",
+	"TestDirectRequestWaitsForTheApp": "the same two limits as TestAppIdleAfterResponse",
+	"TestNativeTCPIsolation":          "gives a host prober 400 ms to make its attempts",
+	"TestGcalFake":                    "the app must store a watch before the fake's first notification for it arrives",
+	"TestPublicGhost":                 "downloads and builds a public app",
+	"TestPublicPocketBase":            "downloads and builds a public app",
+	"TestPublicRealWorld":             "downloads and builds a public app",
 }
 
 func checkParallel() error {

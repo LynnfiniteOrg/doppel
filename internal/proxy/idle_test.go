@@ -36,6 +36,7 @@ type idleSetup struct {
 	act     *record.Activity
 	mu      *sync.Mutex
 	log     *[]string
+	held    chan struct{}
 	release chan struct{}
 }
 
@@ -43,12 +44,14 @@ func newIdleSetup(t *testing.T, auto bool, answer func(int) appidle.Result) *idl
 	t.Helper()
 	var mu sync.Mutex
 	log := &[]string{}
+	held := make(chan struct{})
 	release := make(chan struct{})
 	app := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		mu.Lock()
 		*log = append(*log, r.Method+" "+r.URL.Path)
 		mu.Unlock()
 		if r.URL.Path == "/hold" {
+			close(held)
 			<-release
 		}
 		io.WriteString(w, "ok")
@@ -64,7 +67,7 @@ func newIdleSetup(t *testing.T, auto bool, answer func(int) appidle.Result) *idl
 	idle := &fakeIdle{log: log, answer: answer}
 	p := New("/p", app.URL, nil, rec, act, record.NewGate())
 	p.SetIdle(lockedIdle{idle, &mu}, 2*time.Second, auto)
-	return &idleSetup{proxy: p, rec: rec, file: file, idle: idle, act: act, mu: &mu, log: log, release: release}
+	return &idleSetup{proxy: p, rec: rec, file: file, idle: idle, act: act, mu: &mu, log: log, held: held, release: release}
 }
 
 type lockedIdle struct {
@@ -126,19 +129,33 @@ func TestWaitsForTheAppBeforeEachRequest(t *testing.T) {
 	}
 }
 
-func TestConcurrentRequestsDontWaitForEachOther(t *testing.T) {
-	s := newIdleSetup(t, true, nil)
+func (s *idleSetup) hold(t *testing.T) func() {
+	t.Helper()
 	done := make(chan struct{})
 	go func() {
+		defer close(done)
 		s.do(t, "GET", "/hold")
-		close(done)
 	}()
-	for s.proxy.inflight.Load() == 0 {
-		time.Sleep(time.Millisecond)
+	release := sync.OnceFunc(func() {
+		close(s.release)
+		<-done
+	})
+	t.Cleanup(release)
+	select {
+	case <-s.held:
+	case <-done:
+		t.Fatal("/hold returned before reaching the app")
+	case <-time.After(5 * time.Second):
+		t.Fatal("timed out waiting for /hold to reach the app")
 	}
+	return release
+}
+
+func TestConcurrentRequestsDontWaitForEachOther(t *testing.T) {
+	s := newIdleSetup(t, true, nil)
+	release := s.hold(t)
 	s.do(t, "GET", "/other")
-	close(s.release)
-	<-done
+	release()
 	if got := s.trace(); got != "wait, GET /hold, GET /other" {
 		t.Fatalf("got %s", got)
 	}
@@ -255,19 +272,10 @@ func TestDirectRequestsWaitForTheApp(t *testing.T) {
 func TestDirectRequestDuringAScenarioRequestWaitsForTheFakesOnly(t *testing.T) {
 	s := newIdleSetup(t, true, nil)
 	s.act.SetSettle(s.proxy.SettleDirect)
-	done := make(chan struct{})
-	go func() {
-		s.do(t, "GET", "/hold")
-		close(done)
-	}()
-	for s.proxy.inflight.Load() == 0 {
-		time.Sleep(time.Millisecond)
-	}
+	s.hold(t)
 	before := s.idle.calls()
 	s.act.Settle("before a request sent straight to a fake", time.Minute)
 	if s.idle.calls() != before {
 		t.Fatalf("the app was asked while a scenario request was in flight")
 	}
-	close(s.release)
-	<-done
 }
