@@ -1,5 +1,6 @@
-"""Split the offline Linux suite across runners using Go's test discovery."""
+"""Split the Go suite across runners using Go's test discovery."""
 
+import argparse
 from collections import Counter
 import json
 import re
@@ -7,7 +8,7 @@ import subprocess
 import sys
 
 
-# The packages jobs come first in the test-linux matrix.
+# Package jobs come first. The PR matrix uses three.
 PACKAGE_JOBS = 3
 
 # Approximate costs from Linux PRs #18–20 and a local two-CPU run, in units
@@ -102,16 +103,16 @@ def select_tests(listing, shard, count):
     return selected
 
 
-def test_plan(index, job_count):
-    if not 0 <= index < job_count or job_count <= PACKAGE_JOBS:
-        raise ValueError("Expected packages jobs and at least one e2e shard")
-    if index < PACKAGE_JOBS:
+def test_plan(index, job_count, package_jobs=PACKAGE_JOBS):
+    if not 0 <= index < job_count or not 1 <= package_jobs < job_count:
+        raise ValueError("Expected a valid job index, at least one package job and at least one e2e shard")
+    if index < package_jobs:
         e2e, = go_lines("list", "./e2e")
         packages = go_lines("list", "./...")
         packages.remove(e2e)
-        return select_packages(packages, index, PACKAGE_JOBS), []
+        return select_packages(packages, index, package_jobs), []
     listing = go_lines("test", "-list", "^(Test|Fuzz|Example)", "./e2e")
-    selected = select_tests(listing, index - PACKAGE_JOBS + 1, job_count - PACKAGE_JOBS)
+    selected = select_tests(listing, index - package_jobs + 1, job_count - package_jobs)
     pattern = "^(" + "|".join(re.escape(name) for name in selected) + ")$"
     return ["-run", pattern, "./e2e"], selected
 
@@ -134,13 +135,19 @@ def report(lines):
     return completed
 
 
-if __name__ == "__main__":
-    index, job_count = map(int, sys.argv[1:])
-    args, selected = test_plan(index, job_count)
-    if index == 0:
+def main(argv=None):
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("index", type=int, help="zero-based job index")
+    parser.add_argument("job_count", type=int, help="total package and e2e jobs")
+    parser.add_argument("--package-jobs", type=int, default=PACKAGE_JOBS, metavar="N",
+                        help="number of leading jobs for non-e2e packages (default: %(default)s)")
+    parser.add_argument("--timeout", default="30m", help="go test timeout (default: %(default)s)")
+    options = parser.parse_args(argv)
+    args, selected = test_plan(options.index, options.job_count, options.package_jobs)
+    if options.index == 0:
         subprocess.run([sys.executable, "-m", "unittest", "discover", "-s", "scripts"], check=True)
     with subprocess.Popen(
-        ["go", "test", "-json", "-count=1", "-timeout=30m", *args],
+        ["go", "test", "-json", "-count=1", f"-timeout={options.timeout}", *args],
         stdout=subprocess.PIPE, text=True, encoding="utf-8",
     ) as process:
         completed = report(process.stdout)
@@ -148,3 +155,7 @@ if __name__ == "__main__":
         raise SystemExit(process.returncode)
     if selected and completed != Counter(selected):
         raise SystemExit(f"Unexpected top-level test completions: expected {selected}, got {completed}")
+
+
+if __name__ == "__main__":
+    main()

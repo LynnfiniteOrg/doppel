@@ -10,7 +10,7 @@ from unittest.mock import patch
 import ci_go_test as ci
 
 
-class LinuxJobsTest(unittest.TestCase):
+class GoJobsTest(unittest.TestCase):
     def test_balance_slow_tests_and_fill_with_new_tests(self):
         names = ["TestNew", "TestSlow", "TestOther", "TestLong", "FuzzNew", "Example"]
         # Round-robin would put both expensive tests on the same runner.
@@ -39,24 +39,53 @@ class LinuxJobsTest(unittest.TestCase):
     def test_matrix_covers_all_packages_and_tests(self):
         workflow = Path(__file__).resolve().parents[1] / ".github/workflows/ci.yml"
         suites = re.findall(r"^ +- ((?:packages|e2e)-\d+)$", workflow.read_text(), re.MULTILINE)
-        total = len(suites)
-        self.assertGreater(total, ci.PACKAGE_JOBS)
+        self.assertEqual(suites, [
+            *(f"packages-{i + 1}" for i in range(ci.PACKAGE_JOBS)),
+            *(f"e2e-{i + 1}" for i in range(len(suites) - ci.PACKAGE_JOBS)),
+        ])
+        self.check_coverage(len(suites), ci.PACKAGE_JOBS)
+
+    def test_nightly_coverage(self):
+        for total in (8, 4):
+            with self.subTest(total=total):
+                self.check_coverage(total, 1)
+
+    def check_coverage(self, total, package_jobs):
         packages = ["p", "p/e2e/sub", "p/internal/e2e", "p/tools", "p/internal/shim"]
         tests = [f"TestCase{i}" for i in range(2 * total)]
         seen = []
-        for index, suite in enumerate(suites):
-            if index < ci.PACKAGE_JOBS:
-                self.assertEqual(suite, f"packages-{index + 1}")
+        for index in range(total):
+            if index < package_jobs:
                 with patch.object(ci, "go_lines", side_effect=[["p/e2e"], [*packages, "p/e2e"]]):
-                    args, selected = ci.test_plan(index, total)
+                    args, selected = ci.test_plan(index, total, package_jobs)
                 self.assertFalse(selected)
                 seen.extend(args)
             else:
-                self.assertEqual(suite, f"e2e-{index - ci.PACKAGE_JOBS + 1}")
                 with patch.object(ci, "go_lines", return_value=tests), contextlib.redirect_stderr(io.StringIO()):
-                    _, selected = ci.test_plan(index, total)
+                    _, selected = ci.test_plan(index, total, package_jobs)
                 seen.extend(selected)
         self.assertCountEqual(seen, packages + tests)
+
+    @patch.object(ci.subprocess, "Popen")
+    @patch.object(ci.subprocess, "run")
+    def test_cli_defaults_and_nightly_options(self, run, popen):
+        process = popen.return_value.__enter__.return_value
+        process.returncode = 0
+        process.stdout = []
+        with patch.object(ci, "go_lines", side_effect=[["p/e2e"], ["p", "q", "r", "p/e2e"]]):
+            ci.main(["0", "4"])
+        run.assert_called_once_with([ci.sys.executable, "-m", "unittest", "discover", "-s", "scripts"], check=True)
+        self.assertEqual(popen.call_args.args[0], ["go", "test", "-json", "-count=1", "-timeout=30m", "p"])
+
+        run.reset_mock()
+        tests = [f"TestCase{i}" for i in range(7)]
+        with patch.object(ci, "go_lines", return_value=tests), contextlib.redirect_stderr(io.StringIO()):
+            with self.assertRaisesRegex(SystemExit, "Unexpected top-level test completions"):
+                ci.main(["1", "8", "--package-jobs", "1", "--timeout", "40m"])
+        run.assert_not_called()
+        self.assertEqual(popen.call_args.args[0], [
+            "go", "test", "-json", "-count=1", "-timeout=40m", "-run", "^(TestCase0)$", "./e2e",
+        ])
 
     def test_refuse_empty_or_invalid_partitions(self):
         for names, index, total in [
@@ -67,6 +96,9 @@ class LinuxJobsTest(unittest.TestCase):
         for index, total in [(0, ci.PACKAGE_JOBS), (-1, 6), (6, 6)]:
             with self.assertRaises(ValueError):
                 ci.test_plan(index, total)
+        for package_jobs in (-1, 0, 4, 5):
+            with self.assertRaises(ValueError):
+                ci.test_plan(0, 4, package_jobs)
 
     def test_count_completions_without_subtests_or_package_events(self):
         lines = [json.dumps({"Action": action, "Test": name}) + "\n" for action, name in [
