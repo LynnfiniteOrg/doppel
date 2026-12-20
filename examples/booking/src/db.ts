@@ -65,6 +65,13 @@ function openSQLite(path: string): DB {
   if (path !== ":memory:") mkdirSync(dirname(path), { recursive: true });
   const conn = new DatabaseSync(path);
   conn.exec("PRAGMA foreign_keys = ON");
+  if (path === process.env.DOPPEL_SQLITE_PATH && process.platform !== "win32") {
+    // Store the journal mode in the snapshot. Each disposable fork has a
+    // private database and can checkpoint its writes at clean shutdown. On
+    // Windows termination can leave an uncheckpointed journal on every fork.
+    conn.exec("PRAGMA journal_mode = WAL");
+    if (process.env.DOPPEL_FORK) conn.exec("PRAGMA synchronous = NORMAL");
+  }
   const db: DB = {
     async all(sql, params = []) {
       return conn.prepare(sql).all(...(params as never[])) as Row[];

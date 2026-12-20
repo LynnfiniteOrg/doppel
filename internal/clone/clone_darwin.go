@@ -15,7 +15,7 @@ func cowDir(src, dst string, opts Options) (Method, error) {
 	err := unix.Clonefile(src, dst, unix.CLONE_NOFOLLOW)
 	switch {
 	case err == nil:
-		if opts.Skip != nil {
+		if opts.Skip != nil || opts.regularBytes != nil {
 			if perr := pruneSkipped(dst, opts); perr != nil {
 				_ = os.RemoveAll(dst)
 				return "", perr
@@ -39,6 +39,13 @@ func pruneSkipped(dst string, opts Options) error {
 			return err
 		}
 		if !shouldSkip(opts, rel, d) {
+			if opts.regularBytes != nil && d.Type().IsRegular() {
+				info, err := d.Info()
+				if err != nil {
+					return err
+				}
+				*opts.regularBytes += info.Size()
+			}
 			return nil
 		}
 		if d.IsDir() {

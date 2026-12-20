@@ -1,6 +1,6 @@
 // Times doppel on Ghost (examples/public/ghost). Run it with the Node Ghost uses (22.23.5+ or
 // 24.22.3+), after go build -o bin/doppel[.exe] ./cmd/doppel and node examples/public/ghost/get-ghost.mjs <dir>:
-//   node scripts/bench-ghost.mjs --app <dir> --iterations 9 --output results.json
+//   node scripts/bench-ghost.mjs --app <dir> --iterations 9 --parallel 6 --output results.json
 // Everything runs offline against doppel's fakes; the startup baseline below blocks every
 // connection that leaves the machine.
 import { spawn, spawnSync } from "node:child_process";
@@ -15,10 +15,13 @@ const root = resolve(dirname(fileURLToPath(import.meta.url)), "..");
 if ((process.argv.length - 2) % 2 !== 0) throw Error("every option needs a value");
 const options = Object.fromEntries(Array.from({ length: (process.argv.length - 2) / 2 }, (_, i) => [process.argv[2 + i * 2], process.argv[3 + i * 2]]));
 for (const key of Object.keys(options)) {
-  if (!["--iterations", "--binary", "--app", "--output", "--compare-binary"].includes(key)) throw Error("unknown option: " + key);
+  if (!["--iterations", "--binary", "--app", "--output", "--compare-binary", "--parallel"].includes(key)) throw Error("unknown option: " + key);
 }
 const iterations = Number(options["--iterations"] ?? 9);
 if (!Number.isInteger(iterations) || iterations < 1 || iterations > 100) throw Error("--iterations must be 1–100");
+const parallel = options["--parallel"] === undefined ? undefined : Number(options["--parallel"]);
+if (parallel !== undefined && (!Number.isSafeInteger(parallel) || parallel < 1)) throw Error("--parallel must be a positive integer");
+const parallelArgs = parallel === undefined ? [] : ["--parallel", String(parallel)];
 if (!options["--app"]) throw Error("--app <Ghost code directory> is required");
 const app = resolve(options["--app"]);
 const binary = resolve(options["--binary"] ?? join(root, "bin", process.platform === "win32" ? "doppel.exe" : "doppel"));
@@ -97,8 +100,9 @@ async function startup(snapshot) {
   cpSync(join(snapshot, "files", "content"), join(dir, "content"), { recursive: true });
   const port = await freePort();
   const closed = "127.0.0.1";
+  const url = config.env.GHOST_URL.replace("${DOPPEL_APP_PUBLIC_URL}", `http://${config.app.host}`);
   const ghostEnv = {
-    ...env, NODE_ENV: "development", url: config.env.GHOST_URL, server__host: "127.0.0.1", server__port: String(port),
+    ...env, NODE_ENV: "development", url, server__host: "127.0.0.1", server__port: String(port),
     database__client: "better-sqlite3", database__connection__filename: join(dir, "ghost.db"), paths__contentPath: join(dir, "content"),
     logging__transports: '["stdout"]', privacy__useGravatar: "false", stripeDirect: "true", WEBHOOK_SECRET: "whsec_bench",
     mail__transport: "SMTP", mail__options__host: closed, mail__options__port: "1", mail__options__secure: "false", mail__options__ignoreTLS: "true",
@@ -163,7 +167,7 @@ for (let i = -1; i < iterations; i++) {
     s.check[sc] = r.ms;
     if (r.data.changed) nonEmpty.push({ iteration: n, command: "check", scenario: sc, sections: sections(r.data.scenarios[0].diff) });
   }
-  r = cli(["check", "--code", app, "--scenario", "all", "--control=off"], { ok: [0, 1] });
+  r = cli(["check", "--code", app, "--scenario", "all", "--control=off", ...parallelArgs], { ok: [0, 1] });
   s.check.all = r.ms;
   for (const x of r.data.scenarios) if (x.changed) nonEmpty.push({ iteration: n, command: "check all", scenario: x.name, sections: sections(x.diff) });
   if (i === -1) {
@@ -203,7 +207,7 @@ function save(done) {
   const result = {
     measured_at: new Date().toISOString(), complete: done, node: process.version, platform: process.platform, cpu: cpus()[0]?.model, logical_cpus: cpus().length,
     memory_bytes: totalmem(), iterations, iterations_done: samples.length, binary: relative(root, binary).replaceAll("\\", "/"),
-    ghost: JSON.parse(readFileSync(join(app, "package.json"), "utf8")).version, scenarios, check_parallel: "default", control: "off",
+    ghost: JSON.parse(readFileSync(join(app, "package.json"), "utf8")).version, scenarios, check_parallel: parallel ?? "default", control: "off",
     seed_sends_requests: "one at a time (each awaited before the next)", same_code_not_empty: nonEmpty,
     medians_ms: samples.length ? medians(samples) : null, ranges_ms: samples.length ? ranges(samples) : null, sizes, newsletter_diff_compare: compare ?? null,
     first_iteration: first, samples,

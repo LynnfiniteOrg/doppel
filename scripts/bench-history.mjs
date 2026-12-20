@@ -3,7 +3,7 @@
 // node scripts/bench-history.mjs --postgres --iterations 5 ./before ./after
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
-import { cpSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { parseArgs } from "node:util";
@@ -28,10 +28,18 @@ const app = join(dir, "app"), branch = join(dir, "branch"), store = join(dir, "s
 
 function prepare(path) {
   mkdirSync(path);
-  for (const name of [config, "package.json", "package-lock.json", "src", "scenario.ts", "scenario-double-booking.ts"]) {
+  for (const name of [config, "package.json", "package-lock.json", "build-providers.mjs", "src", "scenario.ts", "scenario-double-booking.ts"]) {
     cpSync(join(example, name), join(path, name), { recursive: true });
   }
   symlinkSync(join(example, "node_modules"), join(path, "node_modules"), "junction");
+  if (existsSync(join(example, ".providers"))) {
+    symlinkSync(join(example, ".providers"), join(path, ".providers"), "junction");
+  }
+  // Engine comparisons use the same scenario scheduling on both builds,
+  // including releases which predate start_early.
+  const common = JSON.parse(readFileSync(join(path, config), "utf8"));
+  for (const step of Object.values(common.scenarios)) delete step.start_early;
+  writeFileSync(join(path, config), JSON.stringify(common));
   const seed = join(path, "src/seed.ts");
   const body = readFileSync(seed, "utf8");
   const original = "rooms: 12, days: 75, hoursPerDay: 10, users: 2000, bookings: 5000";

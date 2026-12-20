@@ -149,6 +149,42 @@ func TestForkNameRejectsTrailingDotAndReservedDevices(t *testing.T) {
 	}
 }
 
+func TestRemoveDatabaseDirsStaysInsideDiscardedFork(t *testing.T) {
+	makeTree := func(t *testing.T) string {
+		t.Helper()
+		root := t.TempDir()
+		for _, name := range []string{"1", "4", "5", "16384", "16385"} {
+			db := filepath.Join(root, "state", "base", name)
+			if err := os.MkdirAll(db, 0o700); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(filepath.Join(db, "table"), []byte("test"), 0o600); err != nil {
+				t.Fatal(err)
+			}
+		}
+		return root
+	}
+	t.Run("databases", func(t *testing.T) {
+		root := makeTree(t)
+		removeDatabaseDirs(root)
+		if entries, err := os.ReadDir(filepath.Join(root, "state", "base")); err != nil || len(entries) != 0 {
+			t.Fatalf("remaining databases: %v, err %v", entries, err)
+		}
+	})
+	t.Run("links", func(t *testing.T) {
+		outside := makeTree(t)
+		root := t.TempDir()
+		symlink.Make(t, filepath.Join(outside, "state"), filepath.Join(root, "state"))
+		removeDatabaseDirs(root)
+		link := filepath.Join(t.TempDir(), "link")
+		symlink.Make(t, outside, link)
+		removeDatabaseDirs(link)
+		if entries, err := os.ReadDir(filepath.Join(outside, "state", "base")); err != nil || len(entries) != 5 {
+			t.Fatalf("changed unrelated database directories: %v, err %v", entries, err)
+		}
+	})
+}
+
 func TestForkLocksAndTrashRejectSymlinks(t *testing.T) {
 	ctx := context.Background()
 	t.Run("locks", func(t *testing.T) {

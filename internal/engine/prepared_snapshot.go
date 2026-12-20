@@ -4,6 +4,7 @@ import (
 	"context"
 	"path/filepath"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/LynnfiniteOrg/doppel/internal/state"
@@ -15,10 +16,38 @@ type preparedSnapshot struct {
 	built    time.Time
 	tables   []state.Table
 	deferred func() ([]state.Table, error)
+
+	cacheReady <-chan struct{}
+	cacheOK    bool
 }
 
 func (p *preparedSnapshot) matches(s *SnapshotMeta) bool {
-	return p != nil && p.name == s.Name && p.built.Equal(s.CreatedAt)
+	if p == nil || p.name != s.Name || !p.built.Equal(s.CreatedAt) {
+		return false
+	}
+	if p.cacheReady != nil {
+		<-p.cacheReady
+		return p.cacheOK
+	}
+	return true
+}
+
+func preparePostgresSnapshot(s *SnapshotMeta, unlock func()) (*preparedSnapshot, func()) {
+	var readers atomic.Int32
+	readers.Store(2)
+	release := func() {
+		if readers.Add(-1) == 0 {
+			unlock()
+		}
+	}
+	ready := make(chan struct{})
+	p := &preparedSnapshot{name: s.Name, built: s.CreatedAt, cacheReady: ready}
+	go func() {
+		p.tables, p.cacheOK = readStateDump(s.Path, s.State)
+		release()
+		close(ready)
+	}()
+	return p, release
 }
 
 func (p *preparedSnapshot) full() ([]state.Table, error) {

@@ -81,7 +81,7 @@ func (p *Project) forkSnapshot(snap *SnapshotMeta, name string) (*ForkMeta, erro
 
 func (p *Project) cloneFork(snap *SnapshotMeta, name, dir string, stale inputs.Staleness, staleInputs []inputs.Change, staleKnown bool) (*ForkMeta, error) {
 	start := time.Now()
-	method, err := clone.DirWithOptions(snap.Path, dir, forkCloneOptions(snap.State.Type))
+	method, disk, err := clone.DirWithSize(snap.Path, dir, forkCloneOptions(snap.State.Type))
 	if err != nil {
 		return nil, err
 	}
@@ -92,7 +92,6 @@ func (p *Project) cloneFork(snap *SnapshotMeta, name, dir string, stale inputs.S
 		os.RemoveAll(dir)
 		return nil, err
 	}
-	disk := dirBytes(dir)
 	meta := &ForkMeta{
 		Name:              name,
 		Snapshot:          snap.Name,

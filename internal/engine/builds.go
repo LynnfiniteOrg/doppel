@@ -380,7 +380,7 @@ func (p *Project) staleness(snapshot *inputs.Fingerprint) (inputs.Staleness, []i
 }
 
 func (p *Project) fingerprint() (*inputs.Fingerprint, []string, error) {
-	return inputs.Compute(p.Config, p.Store)
+	return p.inputDigests.Compute(p.Config, p.Store)
 }
 
 func staleWarning(snapshot string, changes []inputs.Change) string {

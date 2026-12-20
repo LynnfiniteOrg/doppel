@@ -18,11 +18,17 @@ func TestCheckForksOverlapLargeCopies(t *testing.T) {
 		bytes, forkMS int64
 	}{
 		{"sqlite", "sqlite", 16 << 20, 25},
+		{"drained", "sqlite", 16 << 20, 25},
 		{"postgres", "postgres", 16 << 20, 25},
 		{"small", "sqlite", 1 << 20, 35},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			p, snap := makePoolProject(t, tc.state == "postgres")
+			if tc.name == "drained" {
+				if _, err := p.ownPoolDir(snap.Name, true); err != nil {
+					t.Fatal(err)
+				}
+			}
 			snap.State.Type = tc.state
 			snap.DiskBytes = tc.bytes
 			names := checkFork{"x-base", "x-branch", "x-control"}

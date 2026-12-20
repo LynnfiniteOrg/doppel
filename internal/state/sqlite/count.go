@@ -15,7 +15,7 @@ func (r *running) SnapshotRows(ctx context.Context, maxCacheBytes int64) map[str
 		return nil
 	}
 	path := filepath.Join(r.dir, r.databases[0])
-	d, ok := openDeltaDB(path)
+	d, ok := openDeltaDB(path, minDeltaBytes)
 	if !ok {
 		return nil
 	}

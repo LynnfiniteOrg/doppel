@@ -2,6 +2,7 @@ package diff
 
 import (
 	"encoding/json"
+	"fmt"
 	"math"
 	"reflect"
 	"regexp"
@@ -9,6 +10,47 @@ import (
 
 	"github.com/LynnfiniteOrg/doppel/internal/state"
 )
+
+func TestStringKeyChangesMatchCanonicalKeys(t *testing.T) {
+	key := []string{"id"}
+	row := func(id string, v int) state.Row { return state.Row{"id": id, "value": v} }
+	special := "é<>\n\\&\""
+	before := []state.Row{row("", 1), row(special, 1), row("drop", 2), row("dup", 0), row("dup", 1)}
+	after := []state.Row{row("", 1), row(special, 2), row("new", 1), row("new", 3), row("dup", 2), row("dup", 1)}
+	want := map[string]Change{
+		canonical([]string{special}): {Kind: "update", Before: before[1], After: after[1]},
+		canonical([]string{"drop"}):  {Kind: "delete", Before: before[2]},
+		canonical([]string{"new"}):   {Kind: "insert", After: after[3]},
+	}
+	if got, ok := stringKeyChanges(key, before, after); !ok || !reflect.DeepEqual(got, want) {
+		t.Fatalf("changes = %#v, %t, want %#v", got, ok, want)
+	}
+	for _, bad := range []state.Row{nil, {}, {"id": 1}, {"id": nil}, {"id": "\xff"}} {
+		for _, side := range []bool{false, true} {
+			a, b := []state.Row{bad}, after
+			if side {
+				a, b = b, a
+			}
+			if _, ok := stringKeyChanges(key, a, b); ok {
+				t.Fatalf("accepted %#v", bad)
+			}
+		}
+	}
+}
+
+func BenchmarkUnchangedRows(b *testing.B) {
+	rows := make([]state.Row, 16000)
+	for i := range rows {
+		rows[i] = state.Row{"id": fmt.Sprintf("%036d", i), "status": "confirmed", "value": json.Number("500")}
+	}
+	input := []state.Table{{Name: "bookings", Key: []string{"id"}, Rows: rows}}
+	b.ReportAllocs()
+	for b.Loop() {
+		if changed := Compute(input, input); len(changed) != 0 {
+			b.Fatal("unexpected changes")
+		}
+	}
+}
 
 func TestIdenticalValuePreservesCanonicalJSON(t *testing.T) {
 	values := []any{nil, true, 0, "0", json.Number("0"), json.Number("-0"), json.Number("0.0"),

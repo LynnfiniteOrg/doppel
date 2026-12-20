@@ -26,12 +26,16 @@ doppel check --code . --control=off        # exit 0
 doppel check --code /branch --control=off  # exit 1
 ```
 
-The script checks both scenario outcomes and the expected database or response
-diff. To inspect the full report, start an image with `bash` as its command,
+Each example writes a one-step HTTP replay. Doppel sends that request to the
+live app on each fork and checks the status without launching a separate client.
+Both Rails and Django still run migrations on each fork. Their setup commands
+only write to the fork, so `run.setup_isolated` lets the two migrations run
+concurrently. The script checks both outcomes and the expected database or
+response diff. To inspect the full report, start an image with `bash` as its command,
 run `python3 /check.py`, and read `/tmp/changed.json`.
 
 ## What each check exercises
 
-- **[Rails Store](https://github.com/excid3/store/tree/a44b1573f12e2bfee68ca67d1ce54da5b384d10d)** migrates SQLite and creates one out-of-stock product before boot. The scenario signs up for a restock notification. Both controllers redirect, but the changed controller saves `wrong@example.org` in `subscribers`. Test mode allows the form POST without a CSRF token. Puma binds only the private Unix socket, skipping the app's TCP configuration. The example disables Bootsnap and loads Bundler and Zeitwerk before the Ruby shim to avoid recursive `require` hooks.
+- **[Rails Store](https://github.com/excid3/store/tree/a44b1573f12e2bfee68ca67d1ce54da5b384d10d)** migrates SQLite and creates one out-of-stock product before boot. The scenario signs up for a restock notification. Both controllers redirect, but the changed controller saves `wrong@example.org` in `subscribers`. Test mode allows the form POST without a CSRF token. Puma binds only the private Unix socket. The image precompiles the gems and both checkouts with Bootsnap. Each process loads Bundler, the read-only Bootsnap cache and Zeitwerk before the Ruby shim to avoid recursive `require` hooks. Each migration writes its schema dump under `DOPPEL_STATE_DIR` and logs to its captured stdout.
 - **[Django Local Library](https://github.com/mdn/django-locallibrary-tutorial/tree/e93dc17a6528dccec47117d01c31825062338c2a)** supports both PostgreSQL and SQLite. The generated SQLite URL points `dj-database-url` at each fork. Readiness uses the book list and the example skips the seed probe because the home page counts visits. The changed view increments visits by two. Both the rendered count and the `django_session` row change.
-- **[Next.js Portfolio Starter](https://github.com/vercel/nextjs-portfolio-starter/tree/90cfee0f74c25bb3688369a0587e435f8b8f114d)** uses the generated config and probes unchanged. It has no database. The scenario checks the home page served by `next start`. Rebuilding both copies with a shared build ID makes the change from Senior to Principal Software Engineer visible without random build IDs in links.
+- **[Next.js Portfolio Starter](https://github.com/vercel/nextjs-portfolio-starter/tree/90cfee0f74c25bb3688369a0587e435f8b8f114d)** has no database. The image builds Next's standalone server and copies the public and static assets into each deployment. Doppel runs that server with Node's compile cache enabled and checks that the home page returns HTTP 200. Rebuilding both copies with a shared build ID makes the change from Senior to Principal Software Engineer visible without random build IDs in links.

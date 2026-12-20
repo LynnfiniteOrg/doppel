@@ -208,7 +208,9 @@ type uiStep struct {
 	BodyText     string             `json:"body_text,omitempty"`
 	BodyBase64   string             `json:"body_base64,omitempty"`
 	IsBinary     bool               `json:"is_binary,omitempty"`
+	IsJSON       bool               `json:"is_json,omitempty"`
 	Status       int                `json:"status"`
+	ExpectJSON   bool               `json:"expect_json,omitempty"`
 	Bindings     []scenario.Binding `json:"bindings,omitempty"`
 	SampleResp   any                `json:"sample_response,omitempty"`
 }
@@ -218,6 +220,7 @@ type uiScenarioPayload struct {
 	Kind           string            `json:"kind"`
 	Timeout        string            `json:"timeout,omitempty"`
 	Command        []string          `json:"command,omitempty"`
+	StartEarly     bool              `json:"start_early,omitempty"`
 	Env            map[string]string `json:"env,omitempty"`
 	ReplayPath     string            `json:"replay_path,omitempty"`
 	Steps          []uiStep          `json:"steps,omitempty"`
@@ -228,8 +231,10 @@ type uiScenarioPayload struct {
 func stepsToUI(steps []scenario.Step) []uiStep {
 	out := make([]uiStep, 0, len(steps))
 	for _, s := range steps {
-		u := uiStep{RecordedBase: s.RecordedBase, Method: s.Method, Path: s.Path, Query: s.Query, Headers: s.Headers, Status: s.Status, Bindings: s.Bindings}
+		u := uiStep{RecordedBase: s.RecordedBase, Method: s.Method, Path: s.Path, Query: s.Query, Headers: s.Headers, Status: s.Status, ExpectJSON: s.ExpectJSON, Bindings: s.Bindings}
 		switch {
+		case s.JSONBody != nil:
+			u.IsJSON, u.BodyText = true, string(s.JSONBody)
 		case len(s.Body) == 0:
 		case utf8.Valid(s.Body) && !bytes.ContainsRune(s.Body, 0):
 			u.BodyText = string(s.Body)
@@ -248,7 +253,12 @@ func uiToSteps(steps []uiStep) ([]scenario.Step, error) {
 	out := make([]scenario.Step, 0, len(steps))
 	for i, u := range steps {
 		var body []byte
+		var jsonBody json.RawMessage
 		switch {
+		case u.IsJSON && u.IsBinary:
+			return nil, fmt.Errorf("step %d cannot use both JSON and binary bodies", i)
+		case u.IsJSON && u.BodyText != "":
+			jsonBody = json.RawMessage(u.BodyText)
 		case u.IsBinary && u.BodyBase64 != "":
 			b, err := base64.StdEncoding.DecodeString(u.BodyBase64)
 			if err != nil {
@@ -259,7 +269,7 @@ func uiToSteps(steps []uiStep) ([]scenario.Step, error) {
 			body = []byte(u.BodyText)
 		}
 		out = append(out, scenario.Step{RecordedBase: u.RecordedBase, Method: strings.ToUpper(strings.TrimSpace(u.Method)), Path: strings.TrimSpace(u.Path),
-			Query: u.Query, Headers: u.Headers, Body: body, Status: u.Status, Bindings: u.Bindings})
+			Query: u.Query, Headers: u.Headers, Body: body, JSONBody: jsonBody, Status: u.Status, ExpectJSON: u.ExpectJSON, Bindings: u.Bindings})
 	}
 	return out, nil
 }
@@ -294,6 +304,7 @@ func (a *app) handleScenarioGet(w http.ResponseWriter, r *http.Request) error {
 	resp := uiScenarioPayload{Name: name, Timeout: rawDoc.Scenarios[name].Timeout, Revision: contentRevision(rawCfg)}
 	if sc.Replay == "" {
 		resp.Kind, resp.Command, resp.Env = "command", sc.Command, sc.Env
+		resp.StartEarly = sc.StartEarly
 		if resp.Env == nil {
 			resp.Env = map[string]string{}
 		}
@@ -423,6 +434,9 @@ func (a *app) handleScenarioSave(w http.ResponseWriter, r *http.Request) error {
 		return httpErr(http.StatusBadRequest, "command scenario requires at least one argv element")
 	default:
 		entry["command"] = req.Command
+		if req.StartEarly {
+			entry["start_early"] = true
+		}
 		if len(req.Env) > 0 {
 			entry["env"] = req.Env
 		}

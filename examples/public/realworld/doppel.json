@@ -13,12 +13,19 @@
     "seed": [["node", "doppel-seed.mjs"]]
   },
   "app": {
+    "start_with_state": true,
     "command": ["node", "dist/api/main.js"],
-    "env": { "PORT": "${DOPPEL_PORT}" },
+    "env": {
+      "PORT": "${DOPPEL_PORT}",
+      "TOKIO_WORKER_THREADS": "2",
+      "PRISMA_ENGINE_PROTOCOL": "json",
+      "NODE_COMPILE_CACHE": "dist/doppel-cache"
+    },
     "ready": { "path": "/", "timeout": "60s" }
   },
   "scenarios": {
     "default": {
+      "start_early": true,
       "command": ["node", "doppel-scenario.mjs"],
       "env": { "APP_URL": "${DOPPEL_APP_URL}" }
     }

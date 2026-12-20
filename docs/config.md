@@ -51,7 +51,7 @@ Tracked files automatically include existing files named in `snapshot.setup`/`sn
 - **App & scenario:** `DOPPEL_APP_URL` (includes a per-run secret path prefix; append paths cleanly without discarding it; [`/_doppel/wait`](#the-wait-endpoint) and [`/_doppel/inbox`](#the-live-inbox-endpoint) live under it), `DOPPEL_APP_PUBLIC_URL` (set when `app.host` is configured), `DOPPEL_APP_SOCKET` (private app socket or Windows named pipe), `DOPPEL_PORT`.
 - **State & files:** `DOPPEL_STATE_DIR`, `DOPPEL_SQLITE_PATH` (first SQLite database), `DOPPEL_DATABASE_URL` (Postgres), `DOPPEL_PG_HOST`, `DOPPEL_PG_PORT`, `DOPPEL_PG_USER`, `DOPPEL_PG_DATABASE`, `DOPPEL_FILES_DIR`, `TMPDIR`/`TEMP`/`TMP`. Ephemeral Postgres uses non-durable deterministic settings including `min_wal_size=2MB`. Eligible SQLite and Postgres snapshots can store an owner-only (`0600`) `state.dump.json.gz`. See [how comparisons read saved state](cli.md#reading-saved-state).
 - **Determinism & outbound:** `DOPPEL_CLOCK`, `DOPPEL_CLOCK_FILE`, `DOPPEL_CLOCK_STEP_MS`, `DOPPEL_SEED`, `DOPPEL_STREAMS`, `DOPPEL_PID`, `DOPPEL_CONTROL`, `DOPPEL_CONTROL_DIR`, `HTTP_PROXY`/`HTTPS_PROXY`/`NO_PROXY`, `DOPPEL_OUTBOUND_PROXY`, `DOPPEL_OUTBOUND_ROUTES`, `DOPPEL_OUTBOUND_APP_HOST`, `NODE_OPTIONS`, `PYTHONPATH`, `PYTHONHASHSEED`, `RUBYLIB`, `RUBYOPT`, plus per-fake `DOPPEL_FAKE_<NAME>_*` vars and TLS trust vars (`NODE_EXTRA_CA_CERTS`, `SSL_CERT_FILE`, `REQUESTS_CA_BUNDLE`, `CURL_CA_BUNDLE`, `AWS_CA_BUNDLE`, `DENO_CERT`).
-- **User-set knobs (not generated):** `DOPPEL_PG_BIN`, `DOPPEL_PG_TEMPLATE_CACHE`, `DOPPEL_PG_SLOTS`, `DOPPEL_CLONE` (`copy` forces file copy over CoW), `DOPPEL_MAX_CONCURRENT_RUNS` (`0..256`), `DOPPEL_POOL_SIZE` (`0..64`), `DOPPEL_SQLITE_WRITEBACK` (`1` enables [early writeback on Linux](performance.md#storage-and-interpretation)).
+- **User-set knobs (not generated):** `DOPPEL_PG_BIN`, `DOPPEL_PG_TEMPLATE_CACHE`, `DOPPEL_PG_SLOTS`, `DOPPEL_CLONE` (`copy` forces file copy over CoW), `DOPPEL_MAX_CONCURRENT_RUNS` (`0..256`), `DOPPEL_POOL_SIZE` (`0..64`), `DOPPEL_SQLITE_WRITEBACK` (`1` enables [parallel copying and early writeback on Linux](performance.md#storage-and-interpretation)).
 
 ## The app's stable address
 
@@ -73,6 +73,12 @@ Each run gets an isolated `TMPDIR`/`TEMP`/`TMP` directory inside the run dir; oc
 
 Use `run.setup` when branches may change database schema. Commands must be idempotent, run from `--code` against the fork's database, and are compared relative to the snapshot baseline under `setup` in every diff.
 
+By default, a setup command has exclusive use of its checkout during a check. If every command writes only to its own fork and can run alongside other setups and apps in that checkout, set `run.setup_isolated` to `true`. This lets the base and branch start concurrently even when they use the same directory. Every fork still runs all its commands in order and records the post-setup baseline before starting its app. Keep the default for commands that install packages, generate code or update shared files.
+
+```json
+{ "run": { "setup": [["node", "migrate.js"]], "setup_isolated": true } }
+```
+
 ## Determinism
 
 **Ordering & shims:** `doppel` removes randomness at its source rather than via ignore rules:
@@ -91,6 +97,25 @@ From an MSVC developer prompt, add `"/FI${DOPPEL_WINDOWS_SHIM}"` to the compiler
 - Direct calls to `GetSystemTime`, `GetLocalTime`, `GetSystemTimeAsFileTime` and `GetSystemTimePreciseAsFileTime` follow the configured clock (1601 onward) and `clock_step`. Local time uses the host time zone. Tick counts, performance counters and timers continue normally.
 - `CoCreateGuid` and `BCryptGenRandom(NULL, buffer, length, BCRYPT_USE_SYSTEM_PREFERRED_RNG)` share one stream per compiled module derived from the app's role and seed. **These values are predictable. Never use them for real secrets.** Draw order matters even with `streams: "file"` or `"request"`. Children inheriting the app environment and built with the header restart the same stream.
 - Only the launched app receives activation settings. The same executable started normally calls Windows directly. The header uses macros, so prebuilt code, APIs resolved dynamically, CRT calls such as `time()`, other RNG providers and runtimes such as Go and .NET remain outside its coverage. It adds no listener redirect or idle tracking.
+
+### Starting an app alongside PostgreSQL
+
+An app that connects lazily or retries startup connections can set
+`"start_with_state": true` inside `app`. On a fresh check with a verified
+snapshot, doppel starts the app while the fork's PostgreSQL server is
+starting. The scenario proxy waits for both readiness checks. The reported
+`state_ms` and `app_start_ms` can overlap.
+
+This option requires PostgreSQL and an empty `run.setup`. Leave it off if
+the app assumes its first database connection will succeed. If doppel needs
+to read the initial tables from a running database, it waits for that read
+before starting the app.
+
+### Starting a scenario with the app
+
+By default a scenario starts after the app is ready. For a command whose first interaction is an HTTP request to `DOPPEL_APP_URL`, set `"start_early": true` inside that scenario. The command can load dependencies while the app boots. Doppel queues connections and serves them only after readiness and isolation checks pass. Both processes still start after setup. If readiness fails, Doppel stops the scenario.
+
+Use this only when the command can safely start before readiness. Its timeout and its own request timeouts include startup. Scripts that inspect files, query state or contact fakes before their first app request should keep the default. The timing breakdown counts the overlapping interval once, in `app_start_ms`. The remaining time goes in `scenario_ms`.
 
 ### Waiting for the app
 
@@ -247,3 +272,20 @@ All fakes share six invariants: official SDKs work offline with any credentials;
 ```
 
 Replays sequences exported with `doppel scenario --from calls.jsonl --out scenario.json` with inferred path/JSON response bindings and normalized diff comparisons. Note that non-JSON response bindings (HTML/redirects), cookies beyond inferred headers, and dynamic tokens outside inferred bindings may require a script scenario instead.
+
+You can also write a replay file by hand. Each step sends a real request through the app proxy and checks the exact status without following redirects. This example sends one JSON request and requires a JSON response.
+
+```json
+{
+  "version": 1,
+  "steps": [{
+    "method": "POST",
+    "path": "/items",
+    "json_body": { "name": "Sample" },
+    "status": 201,
+    "expect_json": true
+  }]
+}
+```
+
+Use `json_body` for a JSON value or `body` for base64-encoded bytes. A step can set only one. The default content type for `json_body` is `application/json`. Set `expect_json` when an empty or malformed response must fail the step, even if later steps never read it. Omit it for an empty response such as HTTP 204. The [PocketBase example](../examples/public/pocketbase/scenario.json) shows how to bind IDs and tokens from earlier responses.

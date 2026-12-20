@@ -105,6 +105,12 @@ func TestRunIsolatesNetworkAndHidesEnvValues(t *testing.T) {
 		t.Fatal(err)
 	}
 	args := strings.Split(string(data), "\n")
+	if !slices.Contains(args, "--rm") {
+		t.Fatal("the runtime must remove its container on exit")
+	}
+	if _, err := os.Stat(os.Getenv("DOPPEL_TEST_CLEANUP")); !errors.Is(err, os.ErrNotExist) {
+		t.Fatal("a successful run issued a redundant docker rm")
+	}
 	if !slices.Contains(args, "--network=none") || slices.ContainsFunc(args, func(a string) bool {
 		return strings.HasPrefix(a, "-p") || strings.HasPrefix(a, "--publish") || strings.HasPrefix(a, "--network=") && a != "--network=none"
 	}) {

@@ -9,11 +9,34 @@ import (
 	"os/exec"
 	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
 
 	"github.com/LynnfiniteOrg/doppel/internal/outbound"
 	"github.com/LynnfiniteOrg/doppel/internal/record"
 )
+
+func TestConcurrentNodeOptionsInstall(t *testing.T) {
+	dir := filepath.Join(t.TempDir(), "shared shims")
+	var wg sync.WaitGroup
+	for range 16 {
+		wg.Go(func() {
+			option, err := NodeOptions(dir)
+			if err != nil || !strings.HasPrefix(option, "--require=") {
+				t.Errorf("install = %q, %v", option, err)
+			}
+			got, err := os.ReadFile(filepath.Join(dir, "node.cjs"))
+			if err != nil || string(got) != string(node) {
+				t.Errorf("incomplete shim after install: %v", err)
+			}
+		})
+	}
+	wg.Wait()
+	entries, err := os.ReadDir(dir)
+	if err != nil || len(entries) != 1 {
+		t.Fatalf("unexpected install files: %v, %v", entries, err)
+	}
+}
 
 const script = `
 const http = require("node:http");

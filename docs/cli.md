@@ -109,6 +109,8 @@ and the recorded statuses before treating a match as a successful baseline.
 
 ## fork
 
+Seed logs stay in the snapshot's `logs/` directory. Each fork records its own run logs. This leaves application files and directories named `logs` inside the saved state intact.
+
 `doppel fork <snapshot> <fork> [--json]`. Claims a compatible pre-warmed entry from `forks/.pool/<snapshot>/` (`pooled: true`) when available, or clones snapshot state/files/fake state via CoW (`clonefile` / `FICLONE`) or parallel copy; reports `disk_bytes`, `initial_disk_bytes`, and `delta_bytes`.
 
 When a snapshot has pre-warmed entries in `forks/.pool/<snapshot>/`, `fork` claims one atomically via `rename` instead of cloning from scratch (unless `DOPPEL_CLONE=copy` requires a copy and the entry wasn't created with `copy`, or the snapshot inputs are stale). Both direct cloning and pool warming omit snapshot-only caches (`files.manifest.json`, `state.dump.json.gz`) and transient Postgres runtime files (such as `postmaster.pid`, `pg_stat_tmp/*`, `pgsql_tmp/*`).
@@ -168,7 +170,7 @@ or `for=sql&query=...` with optional `db` naming a SQLite file/stem or the Postg
 
 ### Reading saved state
 
-Each fork uses the exact snapshot build it came from. On large SQLite databases, doppel can compare table pages and overflow data to locate rows that might have changed. SQLite reads those rows. Tables without a suitable primary key use a full read. Different schemas, pending journals and unsupported database layouts can also trigger a full read.
+Each fork uses the exact snapshot build it came from. On large SQLite databases, doppel can compare table pages and overflow data to locate rows that might have changed. SQLite reads those rows. If a single database has committed changes in a write-ahead log, doppel can ask SQLite to checkpoint a private copy before comparing pages. This leaves the original database and its sidecars untouched. Tables without a suitable primary key use a full read. Different schemas, unresolved journals and unsupported database layouts can also trigger a full read.
 
 After a first run, doppel can save the fork's database changes in `state.delta.json.gz` for a later `diff`. This applies to standalone runs and `check --keep` when a suitable baseline and final state are available. SQLite requires a run without `run.setup`. Postgres can include setup changes when it captures the final state before shutdown and has a valid snapshot dump. The cache has owner-only permissions on Unix and a 4 MiB uncompressed limit. It can contain row values. A second run invalidates it. Calls and files are still read from the saved forks during `diff`.
 

@@ -113,6 +113,45 @@ func equalRow(a, b state.Row) bool {
 	return true
 }
 
+func stringKeyChanges(key []string, before, after []state.Row) (map[string]Change, bool) {
+	if len(key) != 1 {
+		return nil, false
+	}
+	k := key[0]
+	unmatched := make(map[string]state.Row, max(len(before), len(after)))
+	for _, row := range before {
+		v, ok := row[k].(string)
+		if !ok || !utf8.ValidString(v) {
+			return nil, false
+		}
+		unmatched[v] = row
+	}
+	changes := map[string]Change{}
+	for i := len(after) - 1; i >= 0; i-- {
+		row := after[i]
+		v, ok := row[k].(string)
+		if !ok || !utf8.ValidString(v) {
+			return nil, false
+		}
+		old, found := unmatched[v]
+		switch {
+		case !found:
+			changes[rowKey(key, row)] = Change{Kind: "insert", After: row}
+		case old == nil:
+			continue
+		case !equalRow(old, row):
+			changes[rowKey(key, row)] = Change{Kind: "update", Before: old, After: row}
+		}
+		unmatched[v] = nil
+	}
+	for _, row := range unmatched {
+		if row != nil {
+			changes[rowKey(key, row)] = Change{Kind: "delete", Before: row}
+		}
+	}
+	return changes, true
+}
+
 func Compute(base, fork []state.Table) Changes {
 	baseBy := map[string]state.Table{}
 	forkBy := map[string]state.Table{}
@@ -132,6 +171,12 @@ func Compute(base, fork []state.Table) Changes {
 		}
 		if inBase && inFork && canonical(b.Key) != canonical(f.Key) {
 			key = nil
+		}
+		if changes, ok := stringKeyChanges(key, b.Rows, f.Rows); ok {
+			if len(changes) > 0 || !inBase || !inFork {
+				out[name] = &TableChanges{Key: key, Changes: changes}
+			}
+			continue
 		}
 		before := keyed(b, key)
 		after := keyed(f, key)

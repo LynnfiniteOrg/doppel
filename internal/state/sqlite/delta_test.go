@@ -233,6 +233,65 @@ func TestDumpDeltaMovedRootAndMultipleFiles(t *testing.T) {
 	}
 }
 
+func TestDumpDeltaSmallCompanion(t *testing.T) {
+	s, a, b := deltaFixture(t, fmt.Sprintf(bookingsSQL, 2000), editBookings)
+	for _, dir := range []string{a, b} {
+		deltaExec(t, filepath.Join(dir, "aux.db"), "CREATE TABLE log(id TEXT PRIMARY KEY, message TEXT); INSERT INTO log VALUES ('a', 'old')")
+	}
+	deltaExec(t, filepath.Join(b, "aux.db"), "UPDATE log SET message = 'new'")
+	aux := State{Databases: []string{"aux.db"}}
+	if _, _, ok := aux.DumpDelta(t.Context(), a, b); ok {
+		t.Fatal("expected a full scan of a small standalone database")
+	}
+	s.Databases = append(s.Databases, "aux.db")
+	left, right := compareDelta(t, s, a, b)
+	if len(left[0].Rows) >= 2000 || left[1].Name != "aux.log" || len(right[1].Rows) != 1 {
+		t.Fatal("expected sparse bookings and the changed auxiliary row")
+	}
+	if err := os.WriteFile(filepath.Join(b, "aux.db-wal"), []byte("busy"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, ok := s.DumpDelta(t.Context(), a, b); ok {
+		t.Fatal("an auxiliary WAL must still force fallback")
+	}
+}
+
+func TestDumpDeltaPendingWAL(t *testing.T) {
+	s, a, b := deltaFixture(t, "PRAGMA journal_mode=WAL;"+fmt.Sprintf(bookingsSQL, 5000), "")
+	path := filepath.Join(b, "app.db")
+	db, err := sql.Open("sqlite", sqliteDSN(path, false))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	if _, err := db.Exec("PRAGMA wal_autocheckpoint=0;" + editBookings); err != nil {
+		t.Fatal(err)
+	}
+	read := func(suffix string) []byte {
+		t.Helper()
+		data, err := os.ReadFile(path + suffix)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return data
+	}
+	main, wal, shm := read(""), read("-wal"), read("-shm")
+	left, right := compareDelta(t, s, a, b)
+	if len(left[0].Rows) >= 5000 || len(right[0].Rows) >= 5000 || diff.Compute(left, right).Count() != 5 {
+		t.Fatalf("expected five changes from sparse WAL rows, got %d changes from %d and %d rows",
+			diff.Compute(left, right).Count(), len(left[0].Rows), len(right[0].Rows))
+	}
+	if !bytes.Equal(main, read("")) || !bytes.Equal(wal, read("-wal")) || !bytes.Equal(shm, read("-shm")) {
+		t.Fatal("reading the delta modified the original database or its sidecars")
+	}
+	if _, err := db.Exec("ALTER TABLE bookings ADD COLUMN locale TEXT"); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, ok := s.DumpDelta(t.Context(), a, b); ok {
+		t.Fatal("a schema change in the WAL must fall back to a full read")
+	}
+}
+
 func TestDumpDeltaFallsBack(t *testing.T) {
 	s, a, b := deltaFixture(t, "PRAGMA page_size=1024;"+fmt.Sprintf(bookingsSQL, 2000), "")
 	reject := func(ctx context.Context, before, after string) {

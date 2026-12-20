@@ -404,29 +404,44 @@ func batch(form map[string]any, email map[string]any) []map[string]any {
 
 var recipientVar = regexp.MustCompile(`%recipient\.([^%\s]+)%`)
 
+func recipientValue(x any) string {
+	switch x := x.(type) {
+	case string:
+		return x
+	case nil:
+		return ""
+	case json.Number:
+		return x.String()
+	default:
+		var b bytes.Buffer
+		enc := json.NewEncoder(&b)
+		enc.SetEscapeHTML(false)
+		enc.Encode(x)
+		return strings.TrimSpace(b.String())
+	}
+}
+
 func substitute(v any, vars map[string]any) any {
 	switch v := v.(type) {
 	case string:
-		return recipientVar.ReplaceAllStringFunc(v, func(m string) string {
-			x, ok := vars[recipientVar.FindStringSubmatch(m)[1]]
-			if !ok {
-				return m
+		match := recipientVar.FindStringSubmatchIndex(v)
+		if match == nil {
+			return v
+		}
+		var out strings.Builder
+		out.Grow(len(v))
+		for match != nil {
+			out.WriteString(v[:match[0]])
+			if x, ok := vars[v[match[2]:match[3]]]; ok {
+				out.WriteString(recipientValue(x))
+			} else {
+				out.WriteString(v[match[0]:match[1]])
 			}
-			switch x := x.(type) {
-			case string:
-				return x
-			case nil:
-				return ""
-			case json.Number:
-				return x.String()
-			default:
-				var b bytes.Buffer
-				enc := json.NewEncoder(&b)
-				enc.SetEscapeHTML(false)
-				enc.Encode(x)
-				return strings.TrimSpace(b.String())
-			}
-		})
+			v = v[match[1]:]
+			match = recipientVar.FindStringSubmatchIndex(v)
+		}
+		out.WriteString(v)
+		return out.String()
 	case map[string]any:
 		out := make(map[string]any, len(v))
 		for k, x := range v {

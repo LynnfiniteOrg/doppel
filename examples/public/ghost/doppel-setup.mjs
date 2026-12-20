@@ -19,6 +19,9 @@ const settings = [
   ["members", "stripe_publishable_key", process.env.GHOST_STRIPE_PUBLISHABLE_KEY, "string"],
 ];
 const db = new Database(process.env.DOPPEL_SQLITE_PATH, { fileMustExist: true });
+// WAL persists across connections. Each fork gets its own database, so
+// Ghost can append its many small transactions to a local log.
+db.pragma("journal_mode = WAL");
 const now = new Date().toISOString().replace("T", " ").slice(0, 19);
 const insert = db.prepare(
   "insert into settings (id, `group`, key, value, type, flags, created_at, updated_at) values (?, ?, ?, ?, ?, null, ?, ?)",

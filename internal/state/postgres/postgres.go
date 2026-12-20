@@ -9,7 +9,6 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"net"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -378,13 +377,27 @@ func sameRegularPath(a, b string) bool {
 }
 
 func (s State) Start(ctx context.Context, dir string, log io.Writer) (state.Running, error) {
-	bin, err := BinDir()
+	running, wait, err := s.StartPending(ctx, dir, log)
 	if err != nil {
 		return nil, err
 	}
+	if err := wait(); err != nil {
+		return nil, err
+	}
+	return running, nil
+}
+
+func (s State) StartPending(ctx context.Context, dir string, log io.Writer) (state.Running, func() error, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, nil, err
+	}
+	bin, err := BinDir()
+	if err != nil {
+		return nil, nil, err
+	}
 	port, release, err := proc.ReservePort()
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	env := s.Env
 	if env == nil {
@@ -394,7 +407,7 @@ func (s State) Start(ctx context.Context, dir string, log io.Writer) (state.Runn
 	logFile, err := os.OpenFile(filepath.Join(filepath.Dir(dir), "postgres.log"), os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0o644)
 	if err != nil {
 		release()
-		return nil, err
+		return nil, nil, err
 	}
 	initialConf := readConfSnapshot(dir)
 	argv := append([]string{
@@ -406,29 +419,33 @@ func (s State) Start(ctx context.Context, dir string, log io.Writer) (state.Runn
 	if err != nil {
 		logFile.Close()
 		release()
-		return nil, err
+		return nil, nil, err
 	}
 	srv := &server{dir: dir, port: port, database: s.Database, process: p, logFile: logFile, release: release, startConf: initialConf}
-	addr := "127.0.0.1:" + strconv.Itoa(port)
-	deadline := time.Now().Add(30 * time.Second)
-	poll := 5 * time.Millisecond
-	listening := false
+	start := time.Now()
+	wait := sync.OnceValue(func() error { return srv.waitReady(ctx, start) })
+	return srv, wait, nil
+}
+
+func (srv *server) waitReady(ctx context.Context, start time.Time) error {
+	p, dir := srv.process, srv.dir
+	deadline := start.Add(30 * time.Second)
+	poll := time.Millisecond
+	probe := false
 	for {
 		var err error
-		if !listening {
-			c, derr := net.DialTimeout("tcp", addr, 50*time.Millisecond)
-			if derr == nil {
-				c.Close()
-				listening = true
-			} else {
-				err = derr
-			}
+		if !probe {
+			probe = time.Since(start) >= 150*time.Millisecond || postmasterReady(dir, p.Pid())
 		}
-		if listening {
+		if probe {
 			conn, cerr := srv.connect(ctx, "postgres")
 			if cerr == nil {
 				stamp, qerr := readServerSettingsStamp(ctx, conn)
 				conn.Close(ctx)
+				if ctx.Err() != nil {
+					_ = srv.Stop()
+					return ctx.Err()
+				}
 				if qerr == nil {
 					srv.startConfLoadTime = stamp.loadTime
 					srv.startSettingsHash = stamp.settingsHash
@@ -439,34 +456,48 @@ func (s State) Start(ctx context.Context, dir string, log io.Writer) (state.Runn
 						srv.startConf.valid = false
 					}
 				}
-				return srv, nil
+				return nil
 			}
 			err = cerr
 		}
 		select {
 		case <-p.Done():
-			logFile.Close()
-			release()
-			tail, _ := os.ReadFile(logFile.Name())
-			return nil, fmt.Errorf("postgres exited while starting: %s", lastLines(tail, 10))
+			_ = srv.Stop()
+			tail, _ := os.ReadFile(srv.logFile.Name())
+			return fmt.Errorf("postgres exited while starting: %s", lastLines(tail, 10))
 		case <-ctx.Done():
-			srv.Stop()
-			return nil, ctx.Err()
+			_ = srv.Stop()
+			return ctx.Err()
 		default:
 		}
 		if time.Now().After(deadline) {
-			srv.Stop()
-			return nil, fmt.Errorf("postgres did not accept connections within 30s: %w", err)
+			_ = srv.Stop()
+			return fmt.Errorf("postgres did not accept connections within 30s: %w", err)
 		}
 		select {
 		case <-p.Done():
 		case <-ctx.Done():
-			srv.Stop()
-			return nil, ctx.Err()
+			_ = srv.Stop()
+			return ctx.Err()
 		case <-time.After(poll):
 		}
-		poll = min(poll+2*time.Millisecond, 15*time.Millisecond)
+		if probe {
+			poll = min(poll+2*time.Millisecond, 15*time.Millisecond)
+		}
 	}
+}
+
+func postmasterReady(dir string, pid int) bool {
+	f, err := openRegularReadOnly(filepath.Join(dir, "postmaster.pid"))
+	if err != nil {
+		return false
+	}
+	defer f.Close()
+	var buf [4096]byte
+	n, _ := f.Read(buf[:])
+	lines := bytes.SplitN(buf[:n], []byte{'\n'}, 9)
+	return len(lines) >= 8 && string(bytes.TrimSpace(lines[0])) == strconv.Itoa(pid) &&
+		string(bytes.TrimSpace(lines[7])) == "ready"
 }
 
 func ensureMacOSLocale(goos string, env []string) []string {
@@ -775,6 +806,7 @@ type serverSettingsStamp struct {
 	loadTime            string
 	settingsHash        string
 	hasEventTriggersGUC bool
+	restartMismatch     bool
 	configFile          string
 	hbaFile             string
 	identFile           string
@@ -790,15 +822,20 @@ func readServerSettingsStamp(ctx context.Context, conn *pgx.Conn) (serverSetting
 		           COALESCE(sourcefile, '') || '|' ||
 		           COALESCE(sourceline::pg_catalog.text, ''),
 		           E'\n' ORDER BY name
+		       ) FILTER (
+		           WHERE name NOT IN ('event_triggers', 'search_path', 'default_transaction_read_only', 'transaction_read_only')
+		             AND source NOT IN ('session', 'client', 'database', 'user', 'database user')
 		       )), ''),
-		       EXISTS (SELECT 1 FROM pg_catalog.pg_settings WHERE name = 'event_triggers'),
+		       COALESCE(pg_catalog.bool_or(name = 'event_triggers'), false),
+		       COALESCE(pg_catalog.bool_or(
+		           (pending_restart AND source <> 'command line')
+		           OR (sourcefile IS NOT NULL AND sourcefile IS DISTINCT FROM pg_catalog.current_setting('config_file'))
+		       ), false),
 		       pg_catalog.current_setting('config_file'),
 		       pg_catalog.current_setting('hba_file'),
 		       pg_catalog.current_setting('ident_file')
-		FROM pg_catalog.pg_settings
-		WHERE name NOT IN ('event_triggers', 'search_path', 'default_transaction_read_only', 'transaction_read_only')
-		  AND source NOT IN ('session', 'client', 'database', 'user', 'database user')`).Scan(
-		&st.loadTime, &st.settingsHash, &st.hasEventTriggersGUC, &st.configFile, &st.hbaFile, &st.identFile)
+		FROM pg_catalog.pg_settings`).Scan(
+		&st.loadTime, &st.settingsHash, &st.hasEventTriggersGUC, &st.restartMismatch, &st.configFile, &st.hbaFile, &st.identFile)
 	return st, err
 }
 
@@ -814,21 +851,7 @@ func (s *server) configMatchesRestart(ctx context.Context, conn *pgx.Conn) (bool
 	if err != nil {
 		return false, err
 	}
-	if stamp.loadTime != s.startConfLoadTime || stamp.settingsHash != s.startSettingsHash {
-		return false, nil
-	}
-	var changed bool
-	err = conn.QueryRow(ctx, `
-		SELECT EXISTS (
-			SELECT 1
-			FROM pg_catalog.pg_settings
-			WHERE (pending_restart AND source <> 'command line')
-			   OR (sourcefile IS NOT NULL AND sourcefile IS DISTINCT FROM pg_catalog.current_setting('config_file'))
-		)`).Scan(&changed)
-	if err != nil {
-		return false, err
-	}
-	return !changed, nil
+	return stamp.loadTime == s.startConfLoadTime && stamp.settingsHash == s.startSettingsHash && !stamp.restartMismatch, nil
 }
 
 type activitySnapshot struct {

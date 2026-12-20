@@ -69,11 +69,12 @@ type State struct {
 }
 
 type App struct {
-	Command []string          `json:"command"`
-	Env     map[string]string `json:"env"`
-	Ready   Ready             `json:"ready"`
-	Host    string            `json:"host,omitempty"`
-	Idle    Idle              `json:"idle,omitzero"`
+	StartWithState bool              `json:"start_with_state,omitempty"`
+	Command        []string          `json:"command"`
+	Env            map[string]string `json:"env"`
+	Ready          Ready             `json:"ready"`
+	Host           string            `json:"host,omitempty"`
+	Idle           Idle              `json:"idle,omitzero"`
 }
 
 type Idle struct {
@@ -115,7 +116,12 @@ type Snapshot struct {
 }
 
 type RunSteps struct {
-	Setup []Command `json:"setup"`
+	Setup         []Command `json:"setup"`
+	SetupIsolated bool      `json:"setup_isolated,omitempty"`
+}
+
+func (r RunSteps) NeedsCheckoutLock() bool {
+	return len(r.Setup) > 0 && !r.SetupIsolated
 }
 
 type Command []string
@@ -125,10 +131,11 @@ type Files struct {
 }
 
 type Scenario struct {
-	Replay  string            `json:"replay,omitempty"`
-	Command Command           `json:"command"`
-	Env     map[string]string `json:"env"`
-	Timeout Duration          `json:"timeout"`
+	StartEarly bool              `json:"start_early,omitempty"`
+	Replay     string            `json:"replay,omitempty"`
+	Command    Command           `json:"command"`
+	Env        map[string]string `json:"env"`
+	Timeout    Duration          `json:"timeout"`
 }
 
 type Fakes = fakes.Configs
@@ -246,12 +253,18 @@ func (c *Config) defaults() error {
 			return err
 		}
 	}
+	if c.App.StartWithState && (c.State.Type != "postgres" || len(c.Run.Setup) != 0) {
+		return fmt.Errorf("app.start_with_state requires postgres and no run.setup")
+	}
 	if len(c.Scenarios) == 0 {
 		return fmt.Errorf("at least one scenario is required")
 	}
 	for name, s := range c.Scenarios {
 		if (len(s.Command) == 0) == (s.Replay == "") {
 			return fmt.Errorf("scenarios.%s needs exactly one of command or replay", name)
+		}
+		if s.StartEarly && len(s.Command) == 0 {
+			return fmt.Errorf("scenarios.%s.start_early requires a command", name)
 		}
 		if s.Timeout.Duration == 0 {
 			s.Timeout.Duration = 5 * time.Minute

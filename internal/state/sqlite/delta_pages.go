@@ -5,12 +5,16 @@ import (
 	"context"
 	"encoding/binary"
 	"os"
+	"runtime"
 	"slices"
+	"sync"
+	"sync/atomic"
 	"unicode/utf8"
 )
 
 type pageReader struct {
 	file     *os.File
+	info     os.FileInfo
 	pageSize int
 	block    []byte
 	start    uint32
@@ -18,7 +22,7 @@ type pageReader struct {
 }
 
 func (d *deltaDB) pages() *pageReader {
-	return &pageReader{file: d.file, pageSize: d.pageSize, block: make([]byte, 0, 64<<10)}
+	return &pageReader{file: d.file, info: d.info, pageSize: d.pageSize, block: make([]byte, 0, 64<<10)}
 }
 
 type rowSpan struct {
@@ -141,8 +145,102 @@ func changedSpans(ctx context.Context, a, b *pageReader, root uint32, text bool)
 	if !ok {
 		return nil, nil, false
 	}
+	parts := reserveDeltaParts(len(x))
+	if parts == 1 {
+		return compareLeaves(ctx, a, b, x, y, text)
+	}
+	defer extraDeltaWorkers.Add(int32(1 - parts))
+	return comparePartitions(ctx, a, b, x, y, text, parts)
+}
+
+func comparePartitions(ctx context.Context, a, b *pageReader, x, y []uint32, text bool, parts int) (left, right []rowSpan, ok bool) {
+	type result struct {
+		left, right []rowSpan
+		ok          bool
+	}
+	var wg sync.WaitGroup
+	var spans [3]result
+	startX, startY := 0, 0
+	for i := range parts {
+		endX, endY := len(x), len(y)
+		if i+1 < parts {
+			split := x[(i+1)*(len(x)/parts)]
+			endX, _ = slices.BinarySearch(x, split)
+			endY, _ = slices.BinarySearch(y, split)
+		}
+		xx, yy := x[startX:endX], y[startY:endY]
+		startX, startY = endX, endY
+		run := func() {
+			ax, closeA := a.partition()
+			defer closeA()
+			by, closeB := b.partition()
+			defer closeB()
+			r := &spans[i]
+			r.left, r.right, r.ok = compareLeaves(ctx, ax, by, xx, yy, text)
+		}
+		if i+1 < parts {
+			wg.Go(run)
+		} else {
+			run()
+		}
+	}
+	wg.Wait()
+	for _, r := range spans[:parts] {
+		if !r.ok {
+			return nil, nil, false
+		}
+		left = append(left, r.left...)
+		right = append(right, r.right...)
+	}
+	if len(left)+len(right) > maxChangedSpans+2 {
+		return nil, nil, false
+	}
+	if len(left)+len(right) > maxChangedSpans {
+		return compareLeaves(ctx, a, b, x, y, text)
+	}
+	return left, right, true
+}
+
+const maxChangedSpans = 128
+
+var extraDeltaWorkers atomic.Int32
+
+func reserveDeltaParts(pages int) int {
+	cpus := runtime.GOMAXPROCS(0)
+	limit := min(16, cpus)
+	for {
+		active := extraDeltaWorkers.Load()
+		n := min(2, pages/4096-1, cpus/6, limit-int(active))
+		if n <= 0 {
+			return 1
+		}
+		if extraDeltaWorkers.CompareAndSwap(active, active+int32(n)) {
+			return 1 + n
+		}
+	}
+}
+
+func (d *pageReader) partition() (*pageReader, func()) {
+	r := &pageReader{file: d.file, info: d.info, pageSize: d.pageSize}
+	if runtime.GOOS == "windows" {
+		r.block = make([]byte, 0, 128<<10)
+		if f, err := openRegularReadOnly(d.file.Name()); err == nil {
+			if info, err := f.Stat(); err == nil && os.SameFile(info, d.info) {
+				r.file = f
+				return r, func() { f.Close() }
+			}
+			f.Close()
+		}
+	}
+	if r.block == nil {
+		r.block = make([]byte, 0, 64<<10)
+	}
+	return r, func() {}
+}
+
+func compareLeaves(ctx context.Context, a, b *pageReader, x, y []uint32, text bool) (left, right []rowSpan, ok bool) {
 	for len(x)+len(y) > 0 {
-		if ctx.Err() != nil || len(left)+len(right) > 128 {
+		if ctx.Err() != nil || len(left)+len(right) > maxChangedSpans {
 			return nil, nil, false
 		}
 		readA := len(y) == 0 || len(x) > 0 && x[0] <= y[0]

@@ -3,6 +3,7 @@ package record
 import (
 	"bufio"
 	"bytes"
+	"crypto/sha256"
 	"encoding/base64"
 	"encoding/json"
 	"fmt"
@@ -57,6 +58,8 @@ type Call struct {
 }
 
 type Recorder struct {
+	index     lineIndex
+	track     bool
 	mu        sync.Mutex
 	file      *os.File
 	strayPath string
@@ -77,6 +80,14 @@ type Recorder struct {
 type warning struct {
 	problem, first string
 	n              int
+}
+
+func CreateRun(path string) (*Recorder, error) {
+	r, err := Create(path)
+	if err == nil {
+		r.track = true
+	}
+	return r, err
 }
 
 func Create(path string) (*Recorder, error) {
@@ -248,6 +259,9 @@ func (r *Recorder) Add(c Call) {
 	raw.Seq = r.seq
 	r.n[c.Service]++
 	line, err := json.Marshal(c)
+	if err == nil && r.track && len(line) >= largeResponse {
+		r.index.add(c, line)
+	}
 	if err != nil {
 		line, _ = json.Marshal(Call{Seq: c.Seq, Service: c.Service, Kind: c.Kind, Method: c.Method, Path: c.Path, Status: c.Status, Response: "unrecordable: " + err.Error()})
 	}
@@ -346,15 +360,29 @@ func Load(path string) ([]Call, error) {
 }
 
 func Read(r io.Reader) ([]Call, error) {
+	return readIndexed(r, nil)
+}
+
+func readIndexed(r io.Reader, entries map[int]largeLine) ([]Call, error) {
 	var calls []Call
 	sc := bufio.NewScanner(r)
 	sc.Buffer(make([]byte, 32<<10), 64<<20)
 	for sc.Scan() {
-		dec := json.NewDecoder(bytes.NewReader(sc.Bytes()))
+		line := sc.Bytes()
+		idx, ok := entries[len(calls)+1]
+		reuse := ok && sha256.Sum256(line) == idx.digest
+		if reuse {
+			line = idx.meta
+		}
+		dec := json.NewDecoder(bytes.NewReader(line))
 		dec.UseNumber()
 		var c Call
 		if err := dec.Decode(&c); err != nil {
 			return nil, err
+		}
+		if reuse {
+			c.Response = idx.text
+			c.Traffic.ResponseBody = bytes.Clone(idx.wire)
 		}
 		calls = append(calls, c)
 	}

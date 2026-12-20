@@ -112,8 +112,10 @@ func Run(ctx context.Context, cfg config.Runtime, args []string, codeDir, store 
 	cmd.Stdout = stdout
 	cmd.Stderr = io.MultiWriter(stderr, &diagnostic)
 
-	defer dockerQuiet(10*time.Second, docker, "rm", "--force", name)
 	err = cmd.Run()
+	if err != nil || ctx.Err() != nil {
+		dockerQuiet(10*time.Second, docker, "rm", "--force", name)
+	}
 
 	var exit *exec.ExitError
 	if err == nil {

@@ -35,6 +35,111 @@ func TestMain(m *testing.M) {
 	os.Exit(code)
 }
 
+func TestPostmasterReady(t *testing.T) {
+	dir := t.TempDir()
+	if postmasterReady(dir, 42) {
+		t.Fatal("missing postmaster.pid reported ready")
+	}
+	const header = "42\n/state\n1700000000\n5432\n\n127.0.0.1\n1234 5678\n"
+	for _, tc := range []struct {
+		body string
+		pid  int
+		want bool
+	}{
+		{header, 42, false},
+		{header + "starting\n", 42, false},
+		{header + "ready   \n", 41, false},
+		{header + "ready   \n", 42, true},
+		{header + "ready   \r\n", 42, true},
+	} {
+		if err := os.WriteFile(filepath.Join(dir, "postmaster.pid"), []byte(tc.body), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if got := postmasterReady(dir, tc.pid); got != tc.want {
+			t.Fatalf("ready for pid %d and %q = %t, want %t", tc.pid, tc.body, got, tc.want)
+		}
+	}
+}
+
+func TestStartPending(t *testing.T) {
+	if _, err := BinDir(); err != nil {
+		t.Skip(err)
+	}
+	pgslot.Acquire(t)
+	s := State{Database: "app"}
+	t.Run("environment and verified dump", func(t *testing.T) {
+		dir := filepath.Join(t.TempDir(), "state")
+		if err := s.Init(t.Context(), dir, io.Discard); err != nil {
+			t.Fatal(err)
+		}
+		r, wait, err := s.StartPending(t.Context(), dir, io.Discard)
+		if err != nil {
+			t.Fatal(err)
+		}
+		done := make(chan error, 1)
+		go func() { done <- wait() }()
+		env := r.Env()
+		if err := <-done; err != nil {
+			t.Fatal(err)
+		}
+		if env["DOPPEL_DATABASE_URL"] == "" || !reflect.DeepEqual(env, r.Env()) {
+			t.Error("server environment changed during startup")
+		}
+		if err := wait(); err != nil {
+			t.Error(err)
+		}
+		if _, ok, err := r.(state.LiveDumper).DumpAndStop(t.Context()); err != nil || !ok {
+			t.Fatalf("live capture after pending start: ok=%t err=%v", ok, err)
+		}
+	})
+	t.Run("startup failure", func(t *testing.T) {
+		dir := filepath.Join(t.TempDir(), "state")
+		if err := os.Mkdir(dir, 0o700); err != nil {
+			t.Fatal(err)
+		}
+		r, wait, err := s.StartPending(t.Context(), dir, io.Discard)
+		if err != nil {
+			t.Fatal(err)
+		}
+		err = wait()
+		if err == nil || wait() != err {
+			t.Fatal("failed start must consistently report its error")
+		}
+		srv := r.(*server)
+		if _, err := srv.logFile.Stat(); err == nil || !srv.exited() {
+			t.Fatal("failed start left the log or process open")
+		}
+	})
+	t.Run("cancelled while pending", func(t *testing.T) {
+		dir := filepath.Join(t.TempDir(), "state")
+		if err := s.Init(t.Context(), dir, io.Discard); err != nil {
+			t.Fatal(err)
+		}
+		ctx, cancel := context.WithCancel(t.Context())
+		defer cancel()
+		r, wait, err := s.StartPending(ctx, dir, io.Discard)
+		if err != nil {
+			t.Fatal(err)
+		}
+		cancel()
+		if err := wait(); !errors.Is(err, context.Canceled) {
+			t.Fatalf("cancelled pending start: %v", err)
+		}
+		srv := r.(*server)
+		if _, err := srv.logFile.Stat(); err == nil || !srv.exited() {
+			t.Fatal("cancelled start left the log or process open")
+		}
+	})
+	t.Run("cancelled before launch", func(t *testing.T) {
+		ctx, cancel := context.WithCancel(t.Context())
+		cancel()
+		r, wait, err := s.StartPending(ctx, t.TempDir(), io.Discard)
+		if !errors.Is(err, context.Canceled) || r != nil || wait != nil {
+			t.Fatalf("cancelled start: %v", err)
+		}
+	})
+}
+
 func TestInitStartDump(t *testing.T) {
 	if _, err := BinDir(); err != nil {
 		t.Skip(err)
@@ -268,6 +373,31 @@ func TestDumpAndStopDeclinesUnsafeStates(t *testing.T) {
 	}
 	pgslot.Acquire(t)
 	ctx := context.Background()
+
+	t.Run("unhashed setting from auto config", func(t *testing.T) {
+		dir := filepath.Join(t.TempDir(), "state")
+		s := State{Database: "app"}
+		if err := s.Init(ctx, dir, io.Discard); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(dir, "postgresql.auto.conf"), []byte("search_path = 'public'\n"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		r, err := s.Start(ctx, dir, io.Discard)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer r.Stop()
+		conn, err := r.(*server).connect(ctx, s.Database)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer conn.Close(ctx)
+		stamp, err := readServerSettingsStamp(ctx, conn)
+		if err != nil || !stamp.restartMismatch {
+			t.Fatalf("expected auto config mismatch, got %+v, err %v", stamp, err)
+		}
+	})
 
 	t.Run("reload then reset", func(t *testing.T) {
 		dir := filepath.Join(t.TempDir(), "state")

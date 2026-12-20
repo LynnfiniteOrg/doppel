@@ -1,3 +1,4 @@
+from contextlib import closing
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import json
 import os
@@ -10,7 +11,7 @@ import uuid
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
-from app.db import init_schema, now_iso, run_locked
+from app.db import connect, init_schema, now_iso, run_locked
 from app.services import (
     fetch_tax,
     send_email,
@@ -300,7 +301,14 @@ class OrderHandler(BaseHTTPRequestHandler):
 
 
 def main() -> None:
-    run_locked(init_schema)
+    # Keep the database open between requests so each handler can use a
+    # private connection without forcing a checkpoint after every write.
+    with closing(connect()) as database:
+        init_schema(database)
+        serve()
+
+
+def serve() -> None:
     port = int(os.environ.get("PORT", "3000"))
     server = ThreadingHTTPServer(("127.0.0.1", port), OrderHandler)
 
@@ -313,7 +321,8 @@ def main() -> None:
             signal.signal(sig, _stop)
 
     try:
-        server.serve_forever()
+        # Check for graceful shutdown promptly, even after the final request.
+        server.serve_forever(poll_interval=0.01)
     finally:
         server.server_close()
 

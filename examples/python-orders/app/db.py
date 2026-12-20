@@ -16,6 +16,10 @@ def connect(db_path: Optional[str] = None) -> sqlite3.Connection:
     conn = sqlite3.connect(path, timeout=10.0, isolation_level=None, check_same_thread=False)
     conn.row_factory = sqlite3.Row
     conn.execute("PRAGMA foreign_keys = ON")
+    if os.name == "posix" and path == os.environ.get("DOPPEL_SQLITE_PATH"):
+        conn.execute("PRAGMA journal_mode = WAL")
+        if os.environ.get("DOPPEL_FORK"):
+            conn.execute("PRAGMA synchronous = NORMAL")
     return conn
 
 

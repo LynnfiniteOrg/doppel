@@ -294,3 +294,42 @@ func TestLimitsAndPoolConfiguration(t *testing.T) {
 		})
 	}
 }
+
+func TestAppStartWithState(t *testing.T) {
+	valid := `{"state":{"type":"postgres","database":"test"},"app":{"command":["app"],"start_with_state":true},"scenarios":{"read":{"command":["probe"]}}}`
+	c, err := Parse([]byte(valid), t.TempDir(), "example")
+	if err != nil || !c.App.StartWithState {
+		t.Fatalf("invalid start_with_state: %v", err)
+	}
+	for _, invalid := range []string{
+		strings.Replace(valid, `"type":"postgres","database":"test"`, `"type":"sqlite"`, 1),
+		strings.Replace(valid, `"app":`, `"run":{"setup":[["migrate"]]},"app":`, 1),
+	} {
+		if _, err := Parse([]byte(invalid), t.TempDir(), "example"); err == nil || !strings.Contains(err.Error(), "start_with_state") {
+			t.Fatalf("accepted %s or wrong error: %v", invalid, err)
+		}
+	}
+}
+
+func TestSetupIsolationAndEarlyCommands(t *testing.T) {
+	valid := `{"state":{"type":"sqlite"},"app":{"command":["app"]},"run":{"setup":[["migrate"]],"setup_isolated":true},"scenarios":{"read":{"command":["probe"],"start_early":true}}}`
+	c, err := Parse([]byte(valid), t.TempDir(), "example")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if c.Run.NeedsCheckoutLock() || !c.Scenarios["read"].StartEarly {
+		t.Fatal("opt-in settings ignored")
+	}
+	c.Run.SetupIsolated = false
+	if !c.Run.NeedsCheckoutLock() {
+		t.Fatal("unisolated setup needs a lock")
+	}
+	c.Run.Setup = nil
+	if c.Run.NeedsCheckoutLock() {
+		t.Fatal("a run without setup should not block")
+	}
+	replay := strings.Replace(valid, `"command":["probe"]`, `"replay":"events.json"`, 1)
+	if _, err := Parse([]byte(replay), t.TempDir(), "example"); err == nil || !strings.Contains(err.Error(), "start_early") {
+		t.Fatalf("early replay: %v", err)
+	}
+}

@@ -2,11 +2,57 @@ package mailgun
 
 import (
 	"encoding/json"
+	"net/http/httptest"
 	"net/url"
 	"os"
+	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 )
+
+func BenchmarkGhostNewsletter(b *testing.B) {
+	form := url.Values{
+		"from":    {"news@mg.example.com"},
+		"subject": {"Issue 1"},
+		"html":    {"<p>Hi %recipient.name%</p>" + strings.Repeat("<p>Market news</p>", 1800) + "<a href='/u/%recipient.id%'>Unsubscribe</a>"},
+	}
+	vars := make(map[string]any)
+	for i := range 400 {
+		address := "member" + itoa(i) + "@example.com"
+		form.Add("to", address)
+		vars[address] = map[string]any{"name": "Member " + itoa(i), "id": i}
+	}
+	data, err := json.Marshal(vars)
+	if err != nil {
+		b.Fatal(err)
+	}
+	form.Set("recipient-variables", string(data))
+	f, err := New(filepath.Join(b.TempDir(), "mailgun.json"), func() time.Time { return clock }, nil, nil)
+	if err != nil {
+		b.Fatal(err)
+	}
+	r := httptest.NewRequest("POST", "/v3/mg.example.com/messages", strings.NewReader(form.Encode()))
+	r.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+	code, response, request := f.send(r, "mg.example.com", false)
+	if code != 200 {
+		b.Fatalf("%d %v", code, response)
+	}
+	b.Run("render", func(b *testing.B) {
+		b.ReportAllocs()
+		for b.Loop() {
+			Emails(request.(map[string]any))
+		}
+	})
+	b.Run("save", func(b *testing.B) {
+		b.ReportAllocs()
+		for b.Loop() {
+			if err := f.Close(); err != nil {
+				b.Fatal(err)
+			}
+		}
+	})
+}
 
 func TestGhostNewsletter(t *testing.T) {
 	g := newRig(t, "")

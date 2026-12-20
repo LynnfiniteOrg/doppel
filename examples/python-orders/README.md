@@ -19,3 +19,10 @@ A small pure-stdlib Python 3 order-processing app used to exercise doppel's Pyth
 doppel snapshot
 doppel check --code ../agent-worktree/examples/python-orders
 ```
+
+On Linux and macOS the demo uses SQLite write-ahead logging for the database
+managed by doppel. While serving a disposable fork it keeps one connection
+open and uses `synchronous=NORMAL` on each connection. SQLite can then
+checkpoint the writes at shutdown instead of on every request. These forks
+may lose recent transactions on power failure. The ordinary database outside
+doppel keeps its original settings. Windows keeps rollback journaling.

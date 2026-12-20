@@ -153,6 +153,24 @@ func TestSnapshotConfigSections(t *testing.T) {
 	}
 }
 
+func TestCheckSchedulingPreservesSnapshot(t *testing.T) {
+	c := &config.Config{
+		Dir:       t.TempDir(),
+		App:       config.App{Command: []string{"app"}},
+		Scenarios: map[string]config.Scenario{"default": {Command: config.Command{"client"}}},
+	}
+	c.State.Type = "postgres"
+	baseline := compute(t, c)
+	c.App.StartWithState = true
+	c.Run.SetupIsolated = true
+	scenario := c.Scenarios["default"]
+	scenario.StartEarly = true
+	c.Scenarios["default"] = scenario
+	if changes := Compare(baseline, compute(t, c)); len(changes) != 0 {
+		t.Fatalf("run scheduling changed the snapshot fingerprint: %v", changes)
+	}
+}
+
 func TestAppHostVariablesStaySymbolicOnlyWhenEnabled(t *testing.T) {
 	c := &config.Config{Dir: t.TempDir(), App: config.App{Command: []string{"app"}},
 		Env: map[string]string{"PUBLIC_URL": "${DOPPEL_APP_PUBLIC_URL}"}}
@@ -369,12 +387,13 @@ func TestAllConfigFieldsCoveredByFingerprintOrExcluded(t *testing.T) {
 	}
 	secs := sections(c)
 	excluded := map[string]bool{
-		"name":      true,
-		"run":       true,
-		"scenarios": true,
-		"app.idle":  true,
-		"limits":    true,
-		"pool":      true,
+		"name":                 true,
+		"run":                  true,
+		"scenarios":            true,
+		"app.idle":             true,
+		"app.start_with_state": true,
+		"limits":               true,
+		"pool":                 true,
 	}
 	checkStruct := func(prefix string, rt reflect.Type) {
 		for i := range rt.NumField() {

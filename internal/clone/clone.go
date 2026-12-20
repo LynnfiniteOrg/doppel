@@ -21,11 +21,20 @@ const (
 )
 
 type Options struct {
-	Skip func(rel string, d fs.DirEntry) bool
+	ParallelCopyDir string
+	Skip            func(rel string, d fs.DirEntry) bool
+	regularBytes    *int64
 }
 
 func Dir(src, dst string) (Method, error) {
 	return DirWithOptions(src, dst, Options{})
+}
+
+func DirWithSize(src, dst string, opts Options) (Method, int64, error) {
+	var size int64
+	opts.regularBytes = &size
+	method, err := DirWithOptions(src, dst, opts)
+	return method, size, err
 }
 
 func DirWithOptions(src, dst string, opts Options) (Method, error) {
@@ -42,6 +51,9 @@ func DirWithOptions(src, dst string, opts Options) (Method, error) {
 		}
 		if err := os.RemoveAll(dst); err != nil {
 			return "", err
+		}
+		if opts.regularBytes != nil {
+			*opts.regularBytes = 0
 		}
 	}
 	return Copy, copyDir(src, dst, opts)
@@ -86,6 +98,9 @@ func walk(src, dst string, opts Options, stopped func() error, file func(src, ds
 			}
 			return os.Symlink(link, target)
 		case d.Type().IsRegular():
+			if opts.regularBytes != nil {
+				*opts.regularBytes += info.Size()
+			}
 			return file(path, target, info)
 		default:
 			return nil
@@ -144,6 +159,9 @@ func copyDir(src, dst string, opts Options) error {
 			if err != nil {
 				return err
 			}
+			if opts.regularBytes != nil {
+				*opts.regularBytes += info.Size()
+			}
 			regFiles = append(regFiles, fileEntry{rel: rel, src: path, dst: target, mode: info.Mode().Perm(), size: info.Size()})
 		}
 		return nil
@@ -181,11 +199,9 @@ func copyDir(src, dst string, opts Options) error {
 		}
 	}
 
-	pending := make([]fileEntry, 0, len(regFiles))
-	for _, f := range regFiles {
-		if !isUnderFailedDir(f.rel) {
-			pending = append(pending, f)
-		}
+	pending := regFiles
+	if len(failedDirs) > 0 {
+		pending = slices.DeleteFunc(pending, func(f fileEntry) bool { return isUnderFailedDir(f.rel) })
 	}
 	slices.SortStableFunc(pending, func(a, b fileEntry) int {
 		if a.size > b.size {
@@ -213,6 +229,8 @@ func copyDir(src, dst string, opts Options) error {
 				var ferr error
 				if f.size == 0 {
 					ferr = createEmptyFile(f.dst, f.mode)
+				} else if opts.ParallelCopyDir != "" && f.src == pending[0].src && f.size >= 64<<20 && f.size <= 1<<30 && filepath.Dir(f.rel) == opts.ParallelCopyDir {
+					ferr = copyLargeFile(f.src, f.dst, f.mode, f.size, &buf)
 				} else {
 					ferr = copyFileFast(f.src, f.dst, f.mode, &buf)
 				}

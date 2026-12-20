@@ -47,6 +47,9 @@ func (p *Project) runScenario(ctx context.Context, c *config.Config, s config.Sc
 		if err != nil {
 			return err
 		}
+		if err := context.Cause(ctx); err != nil {
+			return err
+		}
 		sp, err := proc.Start(argv, c.Dir, env, log, kernel(env))
 		if err != nil {
 			return fmt.Errorf("start scenario: %w", err)

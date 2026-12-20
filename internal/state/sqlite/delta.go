@@ -15,16 +15,36 @@ import (
 	"github.com/LynnfiniteOrg/doppel/internal/state"
 )
 
+const minDeltaBytes = 128 << 10
+
 func (s State) DumpDelta(ctx context.Context, beforeDir, afterDir string) (before, after []state.Table, ok bool) {
 	direct := func(dir string) bool {
 		info, err := os.Lstat(dir)
 		return err == nil && info.IsDir() && canReadDirectly(dir, s.Databases)
 	}
-	if ctx.Err() != nil || len(s.Databases) == 0 || !direct(beforeDir) || !direct(afterDir) {
+	if ctx.Err() != nil || len(s.Databases) == 0 || !direct(beforeDir) {
 		return nil, nil, false
 	}
+	if !direct(afterDir) {
+		if len(s.Databases) != 1 {
+			return nil, nil, false
+		}
+		staged, err := os.MkdirTemp("", "doppel-sqlite-delta-")
+		if err != nil {
+			return nil, nil, false
+		}
+		defer os.RemoveAll(staged)
+		if !checkpointCopy(ctx, afterDir, staged, s.Databases[0]) || !direct(staged) {
+			return nil, nil, false
+		}
+		afterDir = staged
+	}
+	minBytes := int64(minDeltaBytes)
+	if len(s.Databases) > 1 {
+		minBytes = 0
+	}
 	for _, name := range s.Databases {
-		left, right, ok := deltaFile(ctx, filepath.Join(beforeDir, name), filepath.Join(afterDir, name))
+		left, right, ok := deltaFile(ctx, filepath.Join(beforeDir, name), filepath.Join(afterDir, name), minBytes)
 		if !ok {
 			return nil, nil, false
 		}
@@ -41,6 +61,51 @@ func (s State) DumpDelta(ctx context.Context, beforeDir, afterDir string) (befor
 	return before, after, true
 }
 
+func checkpointCopy(ctx context.Context, src, dst, name string) bool {
+	if !filepath.IsLocal(name) || filepath.Base(name) != name || isUNC(src) {
+		return false
+	}
+	if info, err := os.Lstat(src); err != nil || !info.IsDir() {
+		return false
+	}
+	path, copyPath := filepath.Join(src, name), filepath.Join(dst, name)
+	if _, err := os.Lstat(path + "-journal"); !os.IsNotExist(err) {
+		return false
+	}
+	if shm, err := os.Lstat(path + "-shm"); err != nil || !shm.Mode().IsRegular() {
+		return false
+	}
+	var original [2]os.FileInfo
+	for i, suffix := range []string{"", "-wal"} {
+		info, err := os.Lstat(path + suffix)
+		if err != nil || !info.Mode().IsRegular() || info.Size() < 32 || i == 0 && info.Size() < minDeltaBytes {
+			return false
+		}
+		original[i] = info
+	}
+	for _, suffix := range []string{"", "-wal"} {
+		if copyRegularFileContext(ctx, path+suffix, copyPath+suffix) != nil {
+			return false
+		}
+	}
+	for i, suffix := range []string{"", "-wal"} {
+		info, err := os.Lstat(path + suffix)
+		if err != nil || !os.SameFile(original[i], info) || original[i].Size() != info.Size() || !original[i].ModTime().Equal(info.ModTime()) {
+			return false
+		}
+	}
+	if _, err := os.Lstat(path + "-journal"); !os.IsNotExist(err) {
+		return false
+	}
+	db, err := sql.Open("sqlite", sqliteDSN(copyPath, false)+"&_pragma=synchronous(OFF)")
+	if err != nil {
+		return false
+	}
+	var busy, frames, done int
+	err = db.QueryRowContext(ctx, "PRAGMA wal_checkpoint(FULL)").Scan(&busy, &frames, &done)
+	return db.Close() == nil && err == nil && busy == 0 && frames > 0 && done == frames
+}
+
 type deltaDB struct {
 	db       *sql.DB
 	file     *os.File
@@ -49,9 +114,9 @@ type deltaDB struct {
 	pageSize int
 }
 
-func openDeltaDB(path string) (*deltaDB, bool) {
+func openDeltaDB(path string, minBytes int64) (*deltaDB, bool) {
 	header, info, exists, err := readSQLiteHeader(path)
-	if err != nil || !exists || info.Size() < 128<<10 || string(header[:16]) != "SQLite format 3\x00" {
+	if err != nil || !exists || info.Size() < minBytes || string(header[:16]) != "SQLite format 3\x00" {
 		return nil, false
 	}
 	if header[18] != header[19] || (header[19] != 1 && header[19] != 2) || header[20] != 0 || header[21] != 64 || header[22] != 32 || header[23] != 32 {
@@ -119,13 +184,13 @@ func (d *deltaDB) tables(ctx context.Context) ([]deltaTable, error) {
 	})
 }
 
-func deltaFile(ctx context.Context, beforePath, afterPath string) (before, after []state.Table, ok bool) {
-	a, ok := openDeltaDB(beforePath)
+func deltaFile(ctx context.Context, beforePath, afterPath string, minBytes int64) (before, after []state.Table, ok bool) {
+	a, ok := openDeltaDB(beforePath, minBytes)
 	if !ok {
 		return nil, nil, false
 	}
 	defer a.close()
-	b, ok := openDeltaDB(afterPath)
+	b, ok := openDeltaDB(afterPath, minBytes)
 	if !ok {
 		return nil, nil, false
 	}

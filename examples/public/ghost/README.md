@@ -30,6 +30,12 @@ doppel check --code ../ghost-planted --scenario browse   # the planted change sh
 
 `DOPPEL_PUBLIC_APPS=1 go test ./e2e -run TestPublicGhost` does all of it.
 
+For a full check on a host with room for twelve simultaneous Ghost processes, use
+`doppel check --code . --scenario all --parallel 6 --control=off`. Each of the six scenarios
+starts its own base and branch. The same `--parallel 6` option on
+[`scripts/bench-ghost.mjs`](../../../scripts/bench-ghost.mjs) applies to the full check,
+and its JSON output records the setting in `check_parallel`.
+
 ## What runs
 
 | Scenario | What it does | Fakes it reaches |
@@ -65,6 +71,8 @@ custom integration with `post.published` and `member.added` webhooks.
 - **`doppel-setup.mjs`** runs after Ghost's migrator (`knex-migrator init`) and stores Stripe's
   keys before the first boot: Ghost only picks up new keys after a debounce, which never fires
   under a fixed clock and, under a stepping one, fires at a real-time moment during a later request.
+  It also enables SQLite write-ahead logging for the seed and each fork. This lets Ghost
+  append its many small transactions to a log in the fork's own directory.
 - **A clock that steps a second per request** (`clock_step`). Ghost rate-limits Stripe calls with
   a bucket that refills with the clock: under a fixed clock a Ghost process got 23 Stripe calls,
   which capped the seed at two paying members and a run at one checkout. A one-second step refills
