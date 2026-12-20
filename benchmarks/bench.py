@@ -49,13 +49,13 @@ def fixture(folder, name):
     return path, cases
 
 
-def cli(binary, path, store, args, expected=0):
+def cli(binary, path, store, args, expected=0, *, timeout=120):
     start = time.perf_counter()
     result = subprocess.run([binary, *args, "--store", store, "--json"], cwd=path,
-                            capture_output=True, text=True, timeout=120)
+                            capture_output=True, text=True, timeout=timeout)
     elapsed = round((time.perf_counter() - start) * 1000, 2)
     if result.returncode != expected:
-        raise RuntimeError(f"{path.name} {args} exit {result.returncode}: {result.stderr[:500]} {result.stdout[:450]}")
+        raise RuntimeError(f"{path.name} {args} exit {result.returncode}, expected {expected}")
     return elapsed, json.loads(result.stdout)
 
 
@@ -88,6 +88,16 @@ def measure(binary, path, store, scenario, steps, candidate):
     return {"wall_ms": elapsed, **data["cost"]["timings"]}
 
 
+def sample(rows, iterations, run):
+    # Rotate the starting case to spread effects of drift across scenarios.
+    for index in range(iterations):
+        offset = index % len(rows)
+        for row in rows[offset:] + rows[:offset]:
+            row["samples"].append(run(row["scenario"]))
+    for row in rows:
+        row["median_ms"] = statistics.median(s["wall_ms"] for s in row["samples"])
+
+
 def benchmark(binary, iterations):
     results = []
     for name, tier in APPS.items():
@@ -103,14 +113,7 @@ def benchmark(binary, iterations):
                 first = measure(binary, path, store, scenario, steps, path)
                 rows.append({"scenario": scenario, "size": SIZES[len(steps)], "requests": len(steps),
                              "first": first, "samples": []})
-            # Rotate the starting case to spread effects of drift across scenarios.
-            for index in range(iterations):
-                offset = index % len(rows)
-                for row in rows[offset:] + rows[:offset]:
-                    scenario = row["scenario"]
-                    row["samples"].append(measure(binary, path, store, scenario, cases[scenario], path))
-            for row in rows:
-                row["median_ms"] = statistics.median(s["wall_ms"] for s in row["samples"])
+            sample(rows, iterations, lambda name: measure(binary, path, store, name, cases[name], path))
             first_case = next(iter(cases))
             measure(binary, path, store, first_case, cases[first_case], altered)
             results.append({"app": name, "tier": tier, "seed_count": ROWS[tier],
@@ -123,7 +126,7 @@ def benchmark(binary, iterations):
 def metadata(binary, storage):
     inputs = hashlib.sha256()
     for path in sorted(HERE.glob("**/*.py")):
-        if path.name.startswith("test_"):
+        if path.name.startswith("test_") or path.name == "applications.py":
             continue
         inputs.update(path.relative_to(HERE).as_posix().encode())
         inputs.update(path.read_bytes().replace(b"\r\n", b"\n"))
@@ -149,6 +152,13 @@ def compare(current, previous):
     for field in ("schema", "suite", "environment", "iterations"):
         if current[field] != previous.get(field):
             return {}, f"Baseline skipped due to a change in {field}"
+
+    def seeds(report):
+        return {app["app"]: (app["seed"], app["clock"], app["rows"], app.get("seed_sha256"))
+                for app in report["apps"] if "seed" in app}
+
+    if seeds(current) != seeds(previous):
+        return {}, "Baseline skipped due to a change in seed data"
     baseline = {(app["app"], s["scenario"]): s["median_ms"]
                 for app in previous["apps"] for s in app["scenarios"]}
     return baseline, "Compared with " + (previous.get("commit") or "a local run")
@@ -163,9 +173,9 @@ def flag(ms, target, before):
     return ", ".join(labels) or "ok"
 
 
-def summary(report, previous):
+def summary(report, previous, title="Doppel comparison timings", proof="All six missing audit writes were detected."):
     baseline, note = compare(report, previous)
-    lines = ["## Doppel comparison timings", "", note, "",
+    lines = ["## " + title, "", note, "",
              f"Median of {report['iterations']} fresh comparisons per case. Snapshot setup and first runs excluded.",
              "", "| App | Scenario | Size | Requests | First ms | Median ms | Target ms | Change | Result |",
              "|---|---|---|---:|---:|---:|---:|---:|---|"]
@@ -178,7 +188,7 @@ def summary(report, previous):
             result = flag(s["median_ms"], target, before)
             lines.append(f"| {app['app']} | {name} | {s['size']} | {s['requests']} | {s['first']['wall_ms']:.1f} "
                          f"| {s['median_ms']:.1f} | {target} | {delta} | {result} |")
-    lines.extend(["", "All six missing audit writes were detected. Timings are advisory.", ""])
+    lines.extend(["", proof + " Timings are advisory.", ""])
     return "\n".join(lines)
 
 
