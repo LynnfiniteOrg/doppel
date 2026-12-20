@@ -120,7 +120,7 @@ def benchmark(binary, iterations):
     return results
 
 
-def metadata(binary):
+def metadata(binary, storage):
     inputs = hashlib.sha256()
     for path in sorted(HERE.glob("**/*.py")):
         if path.name.startswith("test_"):
@@ -136,7 +136,8 @@ def metadata(binary):
         "schema": 1, "suite": inputs.hexdigest(), "commit": revision.stdout.strip() or None,
         "binary_sha256": hashlib.sha256(binary.read_bytes()).hexdigest(),
         "started_at": datetime.now(timezone.utc).isoformat(),
-        "environment": {"os": platform.system(), "arch": platform.machine(),
+        "environment": {"storage": storage, "clone": os.getenv("DOPPEL_CLONE", "auto"),
+                        "os": platform.system(), "arch": platform.machine(),
                         "cpu": cpu, "cpu_count": os.cpu_count(), "python": platform.python_version(),
                         "sqlite": sqlite3.sqlite_version, "runner": os.getenv("ImageOS", "local")},
     }
@@ -186,13 +187,14 @@ def main():
     parser.add_argument("--binary", type=Path, default=ROOT / "bin" / ("doppel.exe" if os.name == "nt" else "doppel"))
     parser.add_argument("--iterations", type=int, default=5)
     parser.add_argument("--output", type=Path, default=ROOT / ".doppel-bench" / "results.json")
+    parser.add_argument("--storage", default="default", help="identify the storage used for the temporary store")
     parser.add_argument("--baseline", type=Path)
     args = parser.parse_args()
     if not 1 <= args.iterations <= 100:
         parser.error("iterations must be between 1 and 100")
     previous = json.loads(args.baseline.read_text(encoding="utf-8")) if args.baseline else None
     binary = args.binary.resolve()
-    report = metadata(binary)
+    report = metadata(binary, args.storage)
     report["iterations"] = args.iterations
     report["apps"] = benchmark(binary, args.iterations)
     table = summary(report, previous)
