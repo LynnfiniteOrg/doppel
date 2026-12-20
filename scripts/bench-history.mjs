@@ -39,13 +39,8 @@ function prepare(path) {
   // including releases which predate start_early.
   const common = JSON.parse(readFileSync(join(path, config), "utf8"));
   for (const step of Object.values(common.scenarios)) delete step.start_early;
+  common.snapshot.setup[0].push(`--benchmark-${scale}x`);
   writeFileSync(join(path, config), JSON.stringify(common));
-  const seed = join(path, "src/seed.ts");
-  const body = readFileSync(seed, "utf8");
-  const original = "rooms: 12, days: 75, hoursPerDay: 10, users: 2000, bookings: 5000";
-  assert.ok(body.includes(original), "unexpected example seed");
-  writeFileSync(seed, body.replace(original,
-    `rooms: ${12 * scale}, days: 75, hoursPerDay: 10, users: ${2000 * scale}, bookings: ${5000 * scale}`));
 }
 
 function run(binary, args, status = 0) {
