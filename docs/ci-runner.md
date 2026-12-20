@@ -22,7 +22,7 @@ also support manual runs. Keep the check name in sync with the
 
 The `test-linux` matrix has 17 jobs. This trades extra runner minutes for a
 shorter wait when enough runners are available. The single `pr-check` still
-waits for every selected job. Nightly runs all packages together.
+waits for every selected job.
 
 - Jobs 0–2 split the output of `go list ./...` except the exact `./e2e`
   package. Job 0 also runs the Python tests.
@@ -41,6 +41,25 @@ On a Linux checkout with the CI prerequisites installed, use
 to reproduce the second e2e shard. CI also disables outbound networking before
 discovery and execution. Keep the package jobs first and their count in sync
 with `PACKAGE_JOBS` if you resize the matrix.
+
+## Nightly jobs
+
+The scheduled and manual runs use the same matrices. Each full suite starts
+with one job for the Python tests and non-e2e Go packages. The other jobs
+use the same test discovery and completion checks as PRs.
+
+- Linux runs seven e2e shards with both backends in a loopback-only network
+  namespace. To reproduce the first shard locally after installing dependencies,
+  run `DOPPEL_REQUIRE_POSTGRES=1 DOPPEL_ALL_BACKENDS=1 python3 scripts/ci_go_test.py 1 8 --package-jobs 1 --timeout 40m > results.jsonl`.
+  The local command does not isolate the network.
+- macOS runs three e2e shards with the default backend selection.
+- Windows and Darwin cross-compilation run on separate Ubuntu hosts.
+  Public apps, Docker, Node 22.6 and XFS each run independently. The public
+  and Docker jobs have separate caches because only Docker runs PocketBase.
+
+Matrix jobs keep running when a sibling fails. To compare nightly performance,
+measure the elapsed time of the whole workflow and sum job times separately
+to account for repeated setup and runner availability.
 
 ## Local-only checks
 
