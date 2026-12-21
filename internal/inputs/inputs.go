@@ -257,25 +257,32 @@ func (cache *DigestCache) compute(c *config.Config, b *Budget, skip ...string) (
 		paths = append(paths, p)
 	}
 	sort.Strings(paths)
-	for _, p := range paths {
-		rel, err := filepath.Rel(c.Dir, p)
+	if b == nil && len(paths) >= parallelHashThreshold {
+		warnings, err = cache.hashPathsParallel(c.Dir, paths, f.Files, warnings)
 		if err != nil {
-			return nil, nil, err
+			return nil, warnings, err
 		}
-		sum, err := cache.hashFileBounded(p, b)
-		if errors.Is(err, fs.ErrPermission) {
-			info, serr := os.Stat(p)
-			if serr != nil {
-				return nil, warnings, fmt.Errorf("fingerprint input %s: %w", filepath.ToSlash(rel), serr)
+	} else {
+		for _, p := range paths {
+			rel, err := filepath.Rel(c.Dir, p)
+			if err != nil {
+				return nil, nil, err
 			}
-			meta := sha256.Sum256(fmt.Appendf(nil, "unreadable %d %s %d", info.Size(), info.Mode(), info.ModTime().UnixNano()))
-			sum, err = hex.EncodeToString(meta[:]), nil
-			warnings = append(warnings, fmt.Sprintf("input %s can't be read, so changes to it are detected by its size, mode and modification time", filepath.ToSlash(rel)))
+			sum, err := cache.hashFileBounded(p, b)
+			if errors.Is(err, fs.ErrPermission) {
+				info, serr := os.Stat(p)
+				if serr != nil {
+					return nil, warnings, fmt.Errorf("fingerprint input %s: %w", filepath.ToSlash(rel), serr)
+				}
+				meta := sha256.Sum256(fmt.Appendf(nil, "unreadable %d %s %d", info.Size(), info.Mode(), info.ModTime().UnixNano()))
+				sum, err = hex.EncodeToString(meta[:]), nil
+				warnings = append(warnings, fmt.Sprintf("input %s can't be read, so changes to it are detected by its size, mode and modification time", filepath.ToSlash(rel)))
+			}
+			if err != nil {
+				return nil, warnings, fmt.Errorf("fingerprint input %s: %w", filepath.ToSlash(rel), err)
+			}
+			f.Files[filepath.ToSlash(rel)] = sum
 		}
-		if err != nil {
-			return nil, warnings, fmt.Errorf("fingerprint input %s: %w", filepath.ToSlash(rel), err)
-		}
-		f.Files[filepath.ToSlash(rel)] = sum
 	}
 	if b != nil {
 		b.Files = append([]string(nil), paths...)
