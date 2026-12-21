@@ -29,7 +29,7 @@ python scripts/bench-full-check.py "$work/before" "$work/after" \
   --before-project "$work/baseline/examples/booking" --after-project examples/booking
 ```
 
-Add `--config doppel.postgres.json` for PostgreSQL. To time only the default scenario, add `--scenario default`. To compare both builds with prewarmed forks, add `--before-pool 4 --after-pool 4` for two scenarios or set both sizes to 2 for one scenario. You can also set each store's parent directory with `--before-store-parent` and `--after-store-parent`. Report differences in storage or preparation alongside results. Snapshot creation is reported separately. The median with preparation includes the actual pool refill for each sample.
+Add `--config doppel.postgres.json` for PostgreSQL. Use `--control always` to run and verify three fresh forks per scenario, including the control. To time only the default scenario, add `--scenario default`. With controls off, to compare both builds with prewarmed forks, add `--before-pool 4 --after-pool 4` for two scenarios or set both sizes to 2 for one scenario. You can also set each store's parent directory with `--before-store-parent` and `--after-store-parent`. Report differences in storage or preparation alongside results. Snapshot creation is reported separately. The median with preparation includes the actual pool refill for each sample.
 
 ## Individual workloads
 
@@ -137,7 +137,7 @@ The next round measured the additional effect of the updated CLI **and** the exa
 
 The two-scenario PostgreSQL check also took 517 ms with an unpooled RAM-backed store. Preparing four single-use forks in advance reduced the check itself to 503 ms, with a 572 ms median for refill and check together. Storage and pool preparation affect the result. These numbers do not establish a 10× improvement for ordinary full app checks.
 
-The third round changed only the CLI. Each row compares `main` at `98ca806` with the third-round build on the same example checkout, using `scripts/bench-full-check.py` with 15 measured pairs on Node.js 26.15.1 and an unpooled SSD store. The newer build was faster in all 15 pairs of every row.
+The first build of the third round changed only the CLI. Each row compares `main` at `98ca806` with `3bec6cd` on the same example checkout, using `scripts/bench-full-check.py` with 15 measured pairs on Node.js 26.15.1 and an unpooled SSD store. The newer build was faster in all 15 pairs of every row.
 
 | Workload | `98ca806` (range) | Third round (range) | Time saved |
 | --- | ---: | ---: | ---: |
@@ -153,6 +153,33 @@ Booking's `.providers/typescript.json` only applies to the Node.js version that 
 For large SQLite state with default settings, a fresh unpooled check on SSD went from 816 ms (797–828) to 611 ms (592–658) at 1,024,768 rows and from 1,253 ms (1,107–1,792) to 995 ms (955–1,144) at 2,049,536 rows, in five of five pairs each, with `node scripts/bench-history.mjs --scale 64` and `--scale 128`.
 
 What is left in a small check is mostly the app and the scenario. In one Booking arm on Node.js 26, the app needs about 50 ms to listen without doppel, its first business request spends about 82 ms loading provider SDKs, and its shutdown handler spends 22–33 ms synchronizing SQLite. doppel's own work between the scenario's requests is 2–4 ms per arm. A 10× reduction of an ordinary full app check is therefore out of reach without reusing work across fresh processes, which these checks deliberately avoid.
+
+### Combined third-round checks
+
+The combined CLI at `2f66c9e` includes parallel control runs, the new diff engine and the shutdown fix. On Linux amd64 with Go 1.26.12, Node.js 26.15.1, PostgreSQL 16 and Python 3.12, the combined build won all 11 alternating pairs in each row. These are median wall times for `scripts/bench-full-check.py --iterations 11` on the same checkout and an unpooled SSD store, after one warmup pair. The keep-alive benchmark below ran concurrently, mostly waiting on the old build's shutdown timeout.
+
+| Workload | `98ca806` | Combined | Time saved |
+| --- | ---: | ---: | ---: |
+| Booking SQLite, both scenarios | 388 ms | 339 ms | 12.7% |
+| Booking SQLite, `--scenario default --control always` | 639 ms | 327 ms | 48.9% |
+| Booking PostgreSQL, both scenarios | 595 ms | 505 ms | 15.2% |
+| Python Orders | 238 ms | 183 ms | 23.0% |
+
+The control case still starts three app processes on three fresh forks. When setup permits, the control starts alongside the base and branch.
+
+### Servers that wait for idle connections
+
+The synthetic Node server in `e2e/testdata/keepalive` waits for the client to close idle HTTP sockets on shutdown. Earlier builds left the socket open until after stopping the app. They waited about 10 seconds and then killed the process. Closing idle connections first lets the server finish its shutdown handler.
+
+Using the original issue baseline `09ccc23` and the combined build, a full check fell from **10,252 ms to 183 ms** (55.9×, five of five pairs). This speedup applies to servers that encountered the shutdown timeout. The timed configuration logs shutdown without changing the database so the benchmark can enforce identical coverage. The separate `TestGracefulShutdownClosesKeepAlive` test uses the default configuration and checks the database writes made on exit by both the seed and run processes.
+
+With the binaries from [Reproduce the comparisons](#reproduce-the-comparisons), run the following from the repository root.
+
+```sh
+python scripts/bench-full-check.py "$work/before" "$work/after" \
+  --before-project e2e/testdata/keepalive --after-project e2e/testdata/keepalive \
+  --config doppel.bench.json --iterations 5
+```
 
 ## Node compile cache
 
