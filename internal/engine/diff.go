@@ -45,33 +45,9 @@ func (p *Project) diff(ctx context.Context, a, b, control string, expect *diff.E
 	return r, nil
 }
 
-func (p *Project) comparePrepared(ctx context.Context, a, b, control string, prepared *preparedSnapshot, preparedForks map[string]preparedFork, wantPlain bool) (r, plain *diff.Report, err error) {
-	names := []string{a, b}
-	if control != "" {
-		names = append(names, control)
-	}
-	err = p.withForkReadPrepared(ctx, names, prepared, preparedForks, preparedForks == nil, func(read *forkRead) error {
-		var c *diff.Side
-		if control != "" {
-			c = read.sides[2]
-		}
-		r = diff.Compare(read.sides[0], read.sides[1], c)
-		if wantPlain && r.Equal {
-			plain = diff.Compare(read.sides[0], read.sides[1], nil)
-			plain.Stale, plain.StaleInputs = read.stale, read.changes
-		}
-		r.Stale, r.StaleInputs = read.stale, read.changes
-		r.Warnings = append(append([]string{}, read.warnings...), r.Warnings...)
-		r.Cost = buildReportCost(read.forks)
-		if plain != nil {
-			plain.Cost = buildReportCost(read.forks[:2])
-		}
-		return nil
-	})
-	if err != nil {
-		return nil, nil, err
-	}
-	return r, plain, nil
+func (p *Project) comparePrepared(ctx context.Context, a, b, control string, prepared *preparedSnapshot, preparedForks map[string]preparedFork, wantPlain bool) (r *diff.Report, plainEqual bool, err error) {
+	r, plainEqual, _, err = p.compareCheck(ctx, a, b, control, prepared, preparedForks, nil, wantPlain, false)
+	return r, plainEqual, err
 }
 
 func forkCost(f *ForkMeta) *diff.ForkCost {
@@ -148,11 +124,16 @@ func (p *Project) saveComparison(r *diff.Report, took time.Duration) {
 }
 
 type forkRead struct {
-	sides    []*diff.Side
-	forks    []*ForkMeta
-	warnings []string
-	stale    inputs.Staleness
-	changes  []inputs.Change
+	sides        []*diff.Side
+	forks        []*ForkMeta
+	warnings     []string
+	stale        inputs.Staleness
+	changes      []inputs.Change
+	snapName     string
+	snapCreated  time.Time
+	singleBuild  bool
+	warnedBuilds map[string]bool
+	seenChanges  map[inputs.Change]bool
 }
 
 func (p *Project) withForkRead(ctx context.Context, names []string, prepared *preparedSnapshot, fn func(*forkRead) error) (err error) {
@@ -160,6 +141,10 @@ func (p *Project) withForkRead(ctx context.Context, names []string, prepared *pr
 }
 
 func (p *Project) withForkReadPrepared(ctx context.Context, names []string, prepared *preparedSnapshot, preparedForks map[string]preparedFork, standalone bool, fn func(*forkRead) error) (err error) {
+	return p.withForkReadCached(ctx, names, prepared, preparedForks, standalone, nil, fn)
+}
+
+func (p *Project) withForkReadCached(ctx context.Context, names []string, prepared *preparedSnapshot, preparedForks map[string]preparedFork, standalone bool, cache *checkCache, fn func(*forkRead) error) (err error) {
 	var unlocks []func()
 	defer func() {
 		for i := len(unlocks) - 1; i >= 0; i-- {
@@ -188,10 +173,7 @@ func (p *Project) withForkReadPrepared(ctx context.Context, names []string, prep
 	stale := inputs.Fresh
 	var changes []inputs.Change
 	seenChanges := map[inputs.Change]bool{}
-	project, _, fingerprintErr := p.fingerprint()
-	if fingerprintErr != nil {
-		project = nil
-	}
+	projectFor := cache.projectResolver(p)
 	warnedBuilds := map[string]bool{}
 	for i, name := range names {
 		f, err := p.readForkMeta(name, p.canonicalForkName(name))
@@ -231,7 +213,7 @@ func (p *Project) withForkReadPrepared(ctx context.Context, names []string, prep
 		}
 		snaps[s.Path] = s
 		forkSnapshots[f.Name] = s
-		status, changed := inputs.Check(s.Inputs, project)
+		status, changed := inputs.Check(s.Inputs, projectFor(current))
 		stale = inputs.Worse(stale, status)
 		for _, change := range changed {
 			if !seenChanges[change] {
@@ -317,7 +299,7 @@ func (p *Project) withForkReadPrepared(ctx context.Context, names []string, prep
 	for _, b := range builds {
 		read(func() error {
 			var err error
-			b.tree, err = readFiles(b.snapshot.Path, true)
+			b.tree, err = cache.snapshotFiles(b.snapshot)
 			if err != nil {
 				return fmt.Errorf("read snapshot:%s: %w", b.snapshot.Path, err)
 			}
@@ -343,7 +325,22 @@ func (p *Project) withForkReadPrepared(ctx context.Context, names []string, prep
 	for i, f := range forks {
 		sides[i].BaseFiles = builds[forkSnapshots[f.Name].Path].tree
 	}
-	return fn(&forkRead{sides: sides, forks: forks, warnings: warnings, stale: stale, changes: changes})
+	fr := &forkRead{
+		sides:        sides,
+		forks:        forks,
+		warnings:     warnings,
+		stale:        stale,
+		changes:      changes,
+		singleBuild:  len(snaps) == 1,
+		warnedBuilds: warnedBuilds,
+		seenChanges:  seenChanges,
+	}
+	if len(snaps) == 1 {
+		for _, s := range snaps {
+			fr.snapName, fr.snapCreated = s.Name, s.CreatedAt
+		}
+	}
+	return fn(fr)
 }
 
 type comparisonBuild struct {

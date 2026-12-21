@@ -297,7 +297,8 @@ func (p *Project) Check(ctx context.Context, o CheckOptions) (*CheckResult, erro
 		unlockSnapshot()
 		return res, err
 	}
-	res.Stale, res.StaleInputs = p.staleness(snap.Inputs)
+	cache := newCheckCache(snap)
+	res.Stale, res.StaleInputs = cache.staleness(p, snap.Inputs)
 	token := make([]byte, 4)
 	if _, err := rand.Read(token); err != nil {
 		unlockSnapshot()
@@ -353,7 +354,7 @@ func (p *Project) Check(ctx context.Context, o CheckOptions) (*CheckResult, erro
 	}
 	same := sameCheckout(baseConfig.Dir, branchConfig.Dir)
 	shared := baseConfig.Run.NeedsCheckoutLock() || same && branchConfig.Run.NeedsCheckoutLock()
-	cr := &checkRun{o: o, snap: snap, same: same, baseCheckout: newCheckout(shared), keeper: &forkKeeper{toFork: len(runnable) - firstWave}, disks: disks}
+	cr := &checkRun{o: o, snap: snap, cache: cache, same: same, baseCheckout: newCheckout(shared), keeper: &forkKeeper{toFork: len(runnable) - firstWave}, disks: disks}
 	cr.snapCache = pgCache
 	if len(runnable) > 0 && snap.State.Type == "sqlite" {
 		cr.snapCache, _ = p.prepareSnapshot(ctx, snap)
@@ -678,6 +679,7 @@ type checkRun struct {
 
 	snap      *SnapshotMeta
 	snapCache *preparedSnapshot
+	cache     *checkCache
 
 	same                         bool
 	baseCheckout, branchCheckout *checkout
@@ -991,23 +993,7 @@ func (p *Project) checkScenario(ctx context.Context, cr *checkRun, i int, s *Sce
 		cr.disks.set(r.Fork, r.Cost.DiskAfterBytes)
 	}
 	runStart := time.Now()
-	if same && baseCheckout.setup {
-		baseRun()
-		branchRun()
-		if always && baseErr == nil && branchErr == nil {
-			controlRun()
-		}
-	} else {
-		var wg sync.WaitGroup
-		wg.Go(func() {
-			baseRun()
-			if always && baseErr == nil {
-				controlRun()
-			}
-		})
-		wg.Go(branchRun)
-		wg.Wait()
-	}
+	runScenarioExecutions(same, baseCheckout.setup, always, baseRun, branchRun, controlRun, &baseErr, &branchErr)
 	runMS += time.Since(runStart).Milliseconds()
 	recordRunCost(s.Base)
 	recordRunCost(s.Branch)
@@ -1022,11 +1008,13 @@ func (p *Project) checkScenario(ctx context.Context, cr *checkRun, i int, s *Sce
 		f.control: controlDump,
 	}
 	diffStart := time.Now()
-	var r, plain *diff.Report
+	var r *diff.Report
+	var plainEqual bool
+	var cachedBB *cachedBaseBranch
 	if always {
-		r, plain, err = p.comparePrepared(ctx, f.base, f.branch, f.control, prepared, preparedForks, true)
+		r, plainEqual, _, err = p.compareCheck(ctx, f.base, f.branch, f.control, prepared, preparedForks, cr.cache, true, false)
 	} else {
-		r, _, err = p.comparePrepared(ctx, f.base, f.branch, "", prepared, preparedForks, false)
+		r, _, cachedBB, err = p.compareCheck(ctx, f.base, f.branch, "", prepared, preparedForks, cr.cache, false, o.Control == ControlAuto)
 	}
 	if err != nil {
 		return err
@@ -1037,7 +1025,8 @@ func (p *Project) checkScenario(ctx context.Context, cr *checkRun, i int, s *Sce
 	exitsDiffer := out.scenario != nil
 	baseBranchPeak := scenarioDisks.peakBytes()
 	if o.Control == ControlAuto && !r.Equal {
-		plain = r
+		plain := r
+		plainEqual = false
 		fail := func(err error) error {
 			s.Diff = plain
 			if s.Diff != nil && s.Diff.Cost != nil {
@@ -1065,7 +1054,7 @@ func (p *Project) checkScenario(ctx context.Context, cr *checkRun, i int, s *Sce
 		}
 		preparedForks[f.control] = controlDump
 		diffStart = time.Now()
-		if r, _, err = p.comparePrepared(ctx, f.base, f.branch, f.control, prepared, preparedForks, false); err != nil {
+		if r, err = p.compareCheckControl(ctx, cachedBB, f.base, f.branch, f.control, prepared, preparedForks, cr.cache); err != nil {
 			return fail(err)
 		}
 		out.took = time.Since(diffStart)
@@ -1079,8 +1068,8 @@ func (p *Project) checkScenario(ctx context.Context, cr *checkRun, i int, s *Sce
 		s.Diff.Cost.PeakDiskBytes = max(scenarioDisks.peakBytes(), s.Diff.Cost.TotalDiskBytes)
 	}
 	s.Changed = !r.Equal || exitsDiffer
-	if plain != nil {
-		s.ControlChangedOutcome = (!plain.Equal || exitsDiffer) && !s.Changed
+	if s.Control != nil {
+		s.ControlChangedOutcome = (!plainEqual || exitsDiffer) && !s.Changed
 	}
 	return nil
 }
