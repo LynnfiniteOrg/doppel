@@ -384,10 +384,11 @@ type hijackedStream struct {
 }
 
 func (h *hijackedStream) Close() error {
+	err := h.conn.Close()
 	if h.closer != nil {
 		_ = h.closer.Close()
 	}
-	return h.conn.Close()
+	return err
 }
 
 func (c *dockerClient) openHijackedPOST(ctx context.Context, path string, body []byte) (*hijackedStream, error) {
@@ -396,6 +397,16 @@ func (c *dockerClient) openHijackedPOST(ctx context.Context, path string, body [
 	if err != nil {
 		return nil, err
 	}
+	stop := context.AfterFunc(ctx, func() { conn.Close() })
+	stream, err := c.hijack(conn, path, body)
+	if !stop() {
+		conn.Close()
+		return nil, ctx.Err()
+	}
+	return stream, err
+}
+
+func (c *dockerClient) hijack(conn net.Conn, path string, body []byte) (*hijackedStream, error) {
 	fullPath := c.urlPath(path)
 	var reqBuf bytes.Buffer
 	fmt.Fprintf(&reqBuf, "POST %s HTTP/1.1\r\n", fullPath)
@@ -413,7 +424,7 @@ func (c *dockerClient) openHijackedPOST(ctx context.Context, path string, body [
 		conn.Close()
 		return nil, err
 	}
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost, "http://docker"+fullPath, nil)
+	req, err := http.NewRequest(http.MethodPost, "http://docker"+fullPath, nil)
 	if err != nil {
 		conn.Close()
 		return nil, err
@@ -506,7 +517,14 @@ func runViaAPI(ctx context.Context, sockPath string, spec dockerRunSpec, stdout,
 
 	waitCtx, waitCancel := context.WithCancel(context.Background())
 	defer waitCancel()
+	stopWaitWatch := context.AfterFunc(ctx, waitCancel)
 	waitResp, err := client.waitContainer(waitCtx, id)
+	if !stopWaitWatch() {
+		if err == nil {
+			waitResp.Body.Close()
+		}
+		return 0, ctx.Err()
+	}
 	if err != nil {
 		if ctx.Err() != nil {
 			return 0, ctx.Err()
@@ -619,8 +637,12 @@ func runViaAPI(ctx context.Context, sockPath string, spec dockerRunSpec, stdout,
 	select {
 	case attachErr = <-attachDone:
 	case <-ctx.Done():
-		_ = stream.Close()
-		attachErr = <-attachDone
+		select {
+		case attachErr = <-attachDone:
+		case <-time.After(5 * time.Second):
+			_ = stream.Close()
+			attachErr = <-attachDone
+		}
 	}
 
 	if timedOut {
@@ -681,6 +703,9 @@ func demuxDockerStream(r io.Reader, stdout, stderr io.Writer) error {
 			dst = io.Discard
 		}
 		if _, err := io.CopyN(dst, r, size); err != nil {
+			if errors.Is(err, io.EOF) {
+				return io.ErrUnexpectedEOF
+			}
 			return err
 		}
 	}

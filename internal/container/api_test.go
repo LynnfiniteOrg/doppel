@@ -66,6 +66,9 @@ type mockDockerBehavior struct {
 	startedCh         chan struct{}
 	stoppedCh         chan struct{}
 	exitCh            chan int
+	rawTail           []byte
+	hangAt            string
+	cancel            context.CancelFunc
 }
 
 func startMockDockerServer(t *testing.T, b *mockDockerBehavior) string {
@@ -108,6 +111,16 @@ func startMockDockerServer(t *testing.T, b *mockDockerBehavior) string {
 				path = strings.TrimPrefix(path, prefix)
 			}
 
+			if b.hangAt != "" && strings.HasSuffix(path, "/"+b.hangAt) {
+				b.cancel()
+				select {
+				case <-r.Context().Done():
+				case <-time.After(3 * time.Second):
+					t.Errorf("client did not cancel %s", path)
+				}
+				return
+			}
+
 			switch {
 			case r.Method == http.MethodGet && strings.HasPrefix(path, "/images/") && strings.HasSuffix(path, "/json"):
 				if b.imageNotFound {
@@ -143,8 +156,11 @@ func startMockDockerServer(t *testing.T, b *mockDockerBehavior) string {
 				if fl, ok := w.(http.Flusher); ok {
 					fl.Flush()
 				}
-				code := <-b.exitCh
-				json.NewEncoder(w).Encode(map[string]any{"StatusCode": code})
+				select {
+				case code := <-b.exitCh:
+					json.NewEncoder(w).Encode(map[string]any{"StatusCode": code})
+				case <-r.Context().Done():
+				}
 
 			case r.Method == http.MethodPost && strings.HasPrefix(path, "/containers/") && strings.HasSuffix(path, "/attach"):
 				hj, ok := w.(http.Hijacker)
@@ -160,13 +176,18 @@ func startMockDockerServer(t *testing.T, b *mockDockerBehavior) string {
 				rw.WriteString("HTTP/1.1 101 UPGRADED\r\nContent-Type: application/vnd.docker.multiplexed-stream\r\nConnection: Upgrade\r\nUpgrade: tcp\r\n\r\n")
 				rw.Flush()
 
-				<-b.startedCh
+				select {
+				case <-b.startedCh:
+				case <-t.Context().Done():
+					return
+				}
 				for _, frame := range b.stdoutFrames {
 					rw.Write(makeDockerFrame(1, frame))
 				}
 				for _, frame := range b.stderrFrames {
 					rw.Write(makeDockerFrame(2, frame))
 				}
+				rw.Write(b.rawTail)
 				rw.Flush()
 
 				if b.blockUntilStop {
@@ -312,6 +333,37 @@ func TestAPIOutputError(t *testing.T) {
 	_, err := Run(t.Context(), config.Runtime{Image: "test"}, []string{"list"}, dir, filepath.Join(dir, "store"), nil, nil, false, w, io.Discard)
 	if !errors.Is(err, io.ErrClosedPipe) {
 		t.Fatalf("expected output failure, got %v", err)
+	}
+}
+
+func TestAPITruncatedOutputFailsRun(t *testing.T) {
+	b := &mockDockerBehavior{rawTail: makeDockerFrame(1, []byte("never-finished"))[:12]}
+	t.Setenv("DOCKER_HOST", "unix://"+startMockDockerServer(t, b))
+	dir := t.TempDir()
+	_, err := Run(t.Context(), config.Runtime{Image: "test"}, []string{"list"}, dir, filepath.Join(dir, "store"), nil, nil, false, io.Discard, io.Discard)
+	if !errors.Is(err, io.ErrUnexpectedEOF) {
+		t.Fatalf("expected truncated output error, got %v", err)
+	}
+}
+
+func TestAPIHungDaemonHonoursCancellation(t *testing.T) {
+	for _, endpoint := range []string{"wait", "attach"} {
+		t.Run(endpoint, func(t *testing.T) {
+			ctx, cancel := context.WithCancel(t.Context())
+			defer cancel()
+			b := &mockDockerBehavior{hangAt: endpoint, cancel: cancel}
+			t.Setenv("DOCKER_HOST", "unix://"+startMockDockerServer(t, b))
+			dir := t.TempDir()
+			_, err := Run(ctx, config.Runtime{Image: "test"}, []string{"list"}, dir, filepath.Join(dir, "store"), nil, nil, false, io.Discard, io.Discard)
+			if !errors.Is(err, context.Canceled) {
+				t.Fatalf("expected cancellation, got %v", err)
+			}
+			b.mu.Lock()
+			defer b.mu.Unlock()
+			if b.deleteCalls != 1 {
+				t.Fatalf("got %d container removals, want one", b.deleteCalls)
+			}
+		})
 	}
 }
 
