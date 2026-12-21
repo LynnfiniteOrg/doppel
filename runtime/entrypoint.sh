@@ -6,6 +6,7 @@ uid="${DOPPEL_INTERNAL_UID:-1000}"
 gid="${DOPPEL_INTERNAL_GID:-1000}"
 case "$uid" in ''|*[!0-9]*|0) uid=1000 ;; esac
 case "$gid" in ''|*[!0-9]*|0) gid=1000 ;; esac
+for f in /etc/group /etc/passwd; do [ -z "$(tail -c1 "$f")" ] || echo >> "$f"; done
 has_gid=0
 while IFS=: read -r _ _ g _; do
   if [ "$g" = "$gid" ]; then has_gid=1; break; fi
