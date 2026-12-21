@@ -333,7 +333,7 @@ func (p *Project) Check(ctx context.Context, o CheckOptions) (*CheckResult, erro
 	firstWave := min(o.Parallel, len(runnable))
 	unpooled := false
 	if firstWave > 1 && (pgCache != nil || tryDelta(snap)) {
-		unpooled = p.poolEmpty(snap.Name)
+		unpooled = p.poolEmpty(snap)
 	}
 	startAsCloned := unpooled && pgCache != nil && !baseConfig.Run.NeedsCheckoutLock() && !branchConfig.Run.NeedsCheckoutLock()
 	cloneLocked := func(i int) {
@@ -604,8 +604,11 @@ func (p *Project) checkSnapshotNeeds(ctx context.Context, o CheckOptions, res *C
 	return true, false, "", nil
 }
 
-func (p *Project) poolEmpty(snapshot string) bool {
-	dir, err := p.ownPoolDir(snapshot, false)
+func (p *Project) poolEmpty(snap *SnapshotMeta) bool {
+	if snap.CreatedAt.IsZero() {
+		return true
+	}
+	dir, err := p.ownPoolDir(snap.Name, false)
 	if err != nil {
 		return errors.Is(err, os.ErrNotExist)
 	}
@@ -614,15 +617,29 @@ func (p *Project) poolEmpty(snapshot string) bool {
 		return false
 	}
 	defer f.Close()
-	_, err = f.Readdirnames(1)
-	return errors.Is(err, io.EOF)
+	want := buildTag(snap.CreatedAt)
+	copyOnly := os.Getenv("DOPPEL_CLONE") == string(clone.Copy)
+	for {
+		entries, err := f.ReadDir(64)
+		for _, e := range entries {
+			if tag, method, ok := parsePoolEntryName(e.Name()); ok && e.IsDir() && tag == want && (!copyOnly || method == clone.Copy) {
+				return false
+			}
+		}
+		if errors.Is(err, io.EOF) {
+			return true
+		}
+		if err != nil {
+			return false
+		}
+	}
 }
 
 func (p *Project) createCheckForks(snap *SnapshotMeta, s *ScenarioCheckResult, names checkFork, control string, out *scenarioOutcome, disks *diskTracker, create func(string) (*ForkMeta, error)) error {
 	start := time.Now()
 	parallel := false
 	if snap.DiskBytes >= 16<<20 && (snap.State.Type == "sqlite" || snap.State.Type == "postgres") {
-		parallel = p.poolEmpty(snap.Name)
+		parallel = p.poolEmpty(snap)
 	}
 	var branch *ForkMeta
 	var branchErr error

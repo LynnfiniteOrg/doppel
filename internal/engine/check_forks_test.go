@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"os"
+	"path/filepath"
 	"slices"
 	"testing"
 	"testing/synctest"
@@ -19,14 +20,46 @@ func TestCheckForksOverlapLargeCopies(t *testing.T) {
 	}{
 		{"sqlite", "sqlite", 16 << 20, 25},
 		{"drained", "sqlite", 16 << 20, 25},
+		{"leftovers", "sqlite", 16 << 20, 25},
+		{"ready", "sqlite", 16 << 20, 35},
+		{"copy-only", "sqlite", 16 << 20, 25},
 		{"postgres", "postgres", 16 << 20, 25},
 		{"small", "sqlite", 1 << 20, 35},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			p, snap := makePoolProject(t, tc.state == "postgres")
-			if tc.name == "drained" {
-				if _, err := p.ownPoolDir(snap.Name, true); err != nil {
+			if tc.name != "sqlite" && tc.name != "postgres" && tc.name != "small" {
+				dir, err := p.ownPoolDir(snap.Name, true)
+				if err != nil {
 					t.Fatal(err)
+				}
+				current := buildTag(snap.CreatedAt)
+				entries := map[string]bool{
+					poolEntryName(buildTag(snap.CreatedAt.Add(-time.Hour)), clone.Copy, "old"): true,
+					"building-" + current + "-copy-half":                                       true,
+					claimStagingName(time.Now()):                                               true,
+					poolEntryName(current, clone.Copy, "file"):                                 false,
+				}
+				switch tc.name {
+				case "ready":
+					entries[poolEntryName(current, clone.Copy, "ok")] = true
+				case "copy-only":
+					t.Setenv("DOPPEL_CLONE", "copy")
+					entries[poolEntryName(current, clone.Reflink, "cow")] = true
+				}
+				if tc.name == "drained" {
+					entries = nil
+				}
+				for name, isDir := range entries {
+					path := filepath.Join(dir, name)
+					if isDir {
+						err = os.Mkdir(path, 0o755)
+					} else {
+						err = os.WriteFile(path, nil, 0o644)
+					}
+					if err != nil {
+						t.Fatal(err)
+					}
 				}
 			}
 			snap.State.Type = tc.state
