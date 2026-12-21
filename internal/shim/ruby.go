@@ -2,7 +2,9 @@ package shim
 
 import (
 	"bytes"
+	"crypto/sha256"
 	_ "embed"
+	"encoding/hex"
 	"os"
 	"path/filepath"
 	"strings"
@@ -11,6 +13,15 @@ import (
 
 //go:embed ruby/doppel_shim.rb
 var rubyShim []byte
+
+//go:embed ruby/loader.rb
+var rubyLoaderTemplate []byte
+
+var rubyBodyName, rubyLoader = func() (string, []byte) {
+	sum := sha256.Sum256(rubyShim)
+	name := "doppel_shim-" + hex.EncodeToString(sum[:6]) + ".rb"
+	return name, bytes.ReplaceAll(rubyLoaderTemplate, []byte("@SHIM_BODY@"), []byte(name))
+}()
 
 var rubyMu sync.Mutex
 
@@ -21,12 +32,17 @@ func RubyLib(dir string) (string, error) {
 	if err := os.MkdirAll(rbDir, 0o755); err != nil {
 		return "", err
 	}
-	target := filepath.Join(rbDir, "doppel_shim.rb")
-	if existing, err := os.ReadFile(target); err != nil || !bytes.Equal(existing, rubyShim) {
-		if err := replaceFile(target, ".doppel_shim-*.rb", func(tmp string) error {
-			return os.WriteFile(tmp, rubyShim, 0o644)
-		}); err != nil {
-			return "", err
+	for _, f := range []struct {
+		name string
+		data []byte
+	}{{rubyBodyName, rubyShim}, {"doppel_shim.rb", rubyLoader}} {
+		target := filepath.Join(rbDir, f.name)
+		if existing, err := os.ReadFile(target); err != nil || !bytes.Equal(existing, f.data) {
+			if err := replaceFile(target, ".doppel_shim-*.rb", func(tmp string) error {
+				return os.WriteFile(tmp, f.data, 0o644)
+			}); err != nil {
+				return "", err
+			}
 		}
 	}
 	return filepath.Abs(rbDir)
