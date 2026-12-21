@@ -410,9 +410,19 @@ func TestNodeCompileCacheFlushesBeforeASignal(t *testing.T) {
 	if runtime.GOOS == "windows" {
 		t.Skip("stopping with SIGTERM")
 	}
-	for _, flush := range []bool{false, true} {
-		shims := t.TempDir()
-		env := nodeCacheEnv(t, shims)
+	for _, tc := range []struct {
+		name         string
+		flush        bool
+		extra        func(own string) []string
+		doppel, mine bool
+	}{
+		{"stopped", false, func(string) []string { return nil }, false, false},
+		{"flushed", true, func(string) []string { return nil }, true, false},
+		{"own cache", true, func(own string) []string { return []string{"NODE_COMPILE_CACHE=" + filepath.Join(own, NodeCacheDir)} }, false, true},
+		{"opted out", true, func(string) []string { return []string{"DOPPEL_NODE_COMPILE_CACHE=0"} }, false, false},
+	} {
+		shims, own := t.TempDir(), t.TempDir()
+		env := nodeCacheEnv(t, shims, tc.extra(own)...)
 		a := startIdleProcess(t, func(dir string, control []string) *exec.Cmd {
 			writeFiles(t, dir, map[string]string{
 				"lib.cjs": "exports.v = () => 5;\n",
@@ -423,14 +433,14 @@ func TestNodeCompileCacheFlushesBeforeASignal(t *testing.T) {
 			return cmd
 		})
 		if got := a.line(); got != "5" {
-			t.Fatalf("app printed %q", got)
+			t.Fatalf("%s: app printed %q", tc.name, got)
 		}
 		for deadline := time.Now().Add(10 * time.Second); a.mon.Connected() == 0; time.Sleep(time.Millisecond) {
 			if time.Now().After(deadline) {
-				t.Fatal("the app never connected")
+				t.Fatalf("%s: the app never connected", tc.name)
 			}
 		}
-		if flush {
+		if tc.flush {
 			a.mon.Flush(5 * time.Second)
 		}
 		if err := a.cmd.Process.Signal(syscall.SIGTERM); err != nil {
@@ -438,10 +448,10 @@ func TestNodeCompileCacheFlushesBeforeASignal(t *testing.T) {
 		}
 		err := a.cmd.Wait()
 		if status, ok := a.cmd.ProcessState.Sys().(syscall.WaitStatus); !ok || !status.Signaled() || status.Signal() != syscall.SIGTERM {
-			t.Fatalf("flush %v: the app did not die of SIGTERM: %v", flush, err)
+			t.Fatalf("%s: the app did not die of SIGTERM: %v", tc.name, err)
 		}
-		if n := len(nodeCacheEntries(t, shims)); (n > 0) != flush {
-			t.Fatalf("flush %v: %d entries", flush, n)
+		if n, m := len(nodeCacheEntries(t, shims)), len(nodeCacheEntries(t, own)); (n > 0) != tc.doppel || (m > 0) != tc.mine {
+			t.Fatalf("%s: %d entries in doppel's cache, %d in the app's", tc.name, n, m)
 		}
 	}
 }
