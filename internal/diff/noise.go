@@ -1485,38 +1485,42 @@ func newSameIndex(ys []*entry) *sameIndex {
 	return &sameIndex{ys: ys}
 }
 
-func (s *sameIndex) of(x *entry) []int {
-	if len(x.noise) == 0 {
-		if s.exact == nil {
-			s.exact = make(map[uint64][]int, len(s.ys))
-			for j, y := range s.ys {
-				h := hashCanonical(y.value)
-				s.exact[h] = append(s.exact[h], j)
-			}
+func (s *sameIndex) exactOf(x *entry) []int {
+	if s.exact == nil {
+		s.exact = make(map[uint64][]int, len(s.ys))
+		for j, y := range s.ys {
+			h := hashCanonical(y.value)
+			s.exact[h] = append(s.exact[h], j)
 		}
-		bucket := s.exact[hashCanonical(x.value)]
-		if len(bucket) == 0 {
-			return nil
-		}
-		if len(bucket) == 1 {
-			if equalCanonicalEntry(x, s.ys[bucket[0]]) {
-				return bucket
-			}
-			return nil
-		}
-		var out []int
-		allMatch := true
-		for _, j := range bucket {
-			if equalCanonicalEntry(x, s.ys[j]) {
-				out = append(out, j)
-			} else {
-				allMatch = false
-			}
-		}
-		if allMatch {
+	}
+	bucket := s.exact[hashCanonical(x.value)]
+	if len(bucket) == 0 {
+		return nil
+	}
+	if len(bucket) == 1 {
+		if equalCanonicalEntry(x, s.ys[bucket[0]]) {
 			return bucket
 		}
-		return out
+		return nil
+	}
+	var out []int
+	allMatch := true
+	for _, j := range bucket {
+		if equalCanonicalEntry(x, s.ys[j]) {
+			out = append(out, j)
+		} else {
+			allMatch = false
+		}
+	}
+	if allMatch {
+		return bucket
+	}
+	return out
+}
+
+func (s *sameIndex) of(x *entry) []int {
+	if len(x.noise) == 0 {
+		return s.exactOf(x)
 	}
 	sig := noiseSignature(x.noise)
 	if s.masked == nil {

@@ -1342,7 +1342,7 @@ func (r *Report) compareUnorderedEntries(section string, ea, eb []*entry, identi
 	index := newSameIndex(eb)
 
 	for i, x := range ea {
-		for _, j := range index.exact[x.canonical()] {
+		for _, j := range index.exactOf(x) {
 			if !usedB[j] {
 				matchedA[i], usedB[j] = true, true
 				r.matches = append(r.matches, match{x: x, y: eb[j], section: section})
