@@ -480,3 +480,17 @@ func TestSidesEqualMatchesCompareRandomized(t *testing.T) {
 		}
 	}
 }
+
+func TestMixedNumericRowTypes(t *testing.T) {
+	side := func(n any) *Side {
+		return &Side{Changes: Changes{"items": {Key: []string{"id"}, Changes: map[string]Change{
+			"[1]": {Kind: "insert", After: state.Row{"id": 1, "n": n}},
+		}}}}
+	}
+	for _, pair := range [][2]any{{int32(5), int64(5)}, {uint8(5), 5}, {float32(1.5), 1.5}} {
+		a, b := side(pair[0]), side(pair[1])
+		if !SidesEqual(a, b) || !Compare(a, b, nil).Equal {
+			t.Errorf("different results for equivalent %T and %T values", pair[0], pair[1])
+		}
+	}
+}

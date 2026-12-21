@@ -388,6 +388,9 @@ func hashCanonical(v any) uint64 {
 		return hashCanonicalMap(map[string]any(v))
 	default:
 		c := canonical(v)
+		if jsonNumber(c) {
+			return hashTagString('#', c)
+		}
 		if len(c) >= 2 && c[0] == '"' && c[len(c)-1] == '"' {
 			var s string
 			if err := json.Unmarshal([]byte(c), &s); err == nil {
