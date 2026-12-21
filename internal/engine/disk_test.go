@@ -99,3 +99,25 @@ func TestForkCloneBytesExcludePostgresTransientFiles(t *testing.T) {
 		t.Fatalf("cloned bytes = %d, walked bytes = %d, want %d", size, got, want)
 	}
 }
+
+func TestForkCloneOptionsSelectRangeCopies(t *testing.T) {
+	for _, tc := range []struct {
+		env, state, dir string
+		reserve         bool
+	}{
+		{"", "sqlite", "state", false},
+		{"1", "sqlite", "state", true},
+		{"0", "sqlite", "", false},
+		{"yes", "sqlite", "state", false},
+		{"", "postgres", "", false},
+		{"1", "postgres", "", true},
+		{"", "none", "", false},
+	} {
+		t.Setenv("DOPPEL_SQLITE_WRITEBACK", tc.env)
+		opts := forkCloneOptions(tc.state)
+		if opts.ParallelCopyDir != tc.dir || opts.ParallelCopyReserve != tc.reserve {
+			t.Fatalf("DOPPEL_SQLITE_WRITEBACK=%q, %s: range copies in %q (reserve=%v), want %q (reserve=%v)",
+				tc.env, tc.state, opts.ParallelCopyDir, opts.ParallelCopyReserve, tc.dir, tc.reserve)
+		}
+	}
+}

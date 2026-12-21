@@ -65,12 +65,16 @@ To measure checks using a prepared pool, pass `--pool` to `bench-history.mjs`. T
 node scripts/bench-history.mjs --scale 128 --iterations 5 --pool "$work/before" "$work/after"
 ```
 
-On Linux, try `DOPPEL_SQLITE_WRITEBACK=1` for checks that write to large SQLite databases on disk. It enables two optimizations.
+On Linux, a fresh fork of a large SQLite database is copied and written back as follows. These steps apply when file copying is necessary. Copy-on-write forks skip them.
 
-- When file copying is necessary and the largest file sits directly under `state/` and is 64 MiB to 1 GiB, doppel can preallocate the destination and copy independent ranges in parallel. This also applies to `fork` and `pool warm`. At most two such files are mapped at once per process, each with up to six workers. Unsupported filesystems fall back to ordinary copying.
+- When the largest file sits directly under `state/` and is 64 MiB to 1 GiB, doppel copies independent ranges of it in parallel. This also applies to `fork` and `pool warm`. The destination is only extended, so disk blocks are allocated as late as for an ordinary copy. It is used on ext4, XFS, Btrfs and tmpfs with at least six processors. At most two such files are mapped at once per process, each with up to six workers. A range that cannot be written, for example on a full disk, makes doppel copy the file again in the ordinary way.
+
+Set `DOPPEL_SQLITE_WRITEBACK=0` to copy in the ordinary way. Set `DOPPEL_SQLITE_WRITEBACK=1` for checks that write to large SQLite databases on disk. It changes two things.
+
+- The parallel copy preallocates the destination and runs on every filesystem that supports it, with four processors or more. Unsupported filesystems fall back to ordinary copying.
 - When a fresh check copies a database of at least 16 MiB and has no `run.setup`, doppel asks the kernel to begin writing the copied pages while the app starts. This hint skips pooled and copy-on-write forks. SQLite still handles its own synchronization.
 
-Both optimizations are off by default. Preallocation can use more disk space for sparse files and read-only scenarios may write pages that would otherwise be discarded at cleanup. Check the slowest runs as well as the median on shared storage.
+Preallocation can use more disk space for sparse files and read-only scenarios may write pages that would otherwise be discarded at cleanup. Check the slowest runs as well as the median on shared storage.
 
 ```sh
 DOPPEL_SQLITE_WRITEBACK=1 node scripts/bench-history.mjs --scale 128 "$work/before" "$work/after"

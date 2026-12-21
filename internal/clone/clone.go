@@ -21,9 +21,16 @@ const (
 )
 
 type Options struct {
+	// ParallelCopyDir names the directory, relative to the source, whose
+	// largest file may be copied as parallel ranges when it is 64 MiB to 1 GiB.
+	// Without ParallelCopyReserve this happens only where it allocates disk
+	// space exactly as an ordinary copy does, and any failure falls back to one.
 	ParallelCopyDir string
-	Skip            func(rel string, d fs.DirEntry) bool
-	regularBytes    *int64
+	// ParallelCopyReserve preallocates the destination of that file first and
+	// applies to every filesystem that supports it.
+	ParallelCopyReserve bool
+	Skip                func(rel string, d fs.DirEntry) bool
+	regularBytes        *int64
 }
 
 func Dir(src, dst string) (Method, error) {
@@ -230,7 +237,7 @@ func copyDir(src, dst string, opts Options) error {
 				if f.size == 0 {
 					ferr = createEmptyFile(f.dst, f.mode)
 				} else if opts.ParallelCopyDir != "" && f.src == pending[0].src && f.size >= 64<<20 && f.size <= 1<<30 && filepath.Dir(f.rel) == opts.ParallelCopyDir {
-					ferr = copyLargeFile(f.src, f.dst, f.mode, f.size, &buf)
+					ferr = copyLargeFile(f.src, f.dst, f.mode, f.size, &buf, opts.ParallelCopyReserve)
 				} else {
 					ferr = copyFileFast(f.src, f.dst, f.mode, &buf)
 				}

@@ -50,13 +50,35 @@ func newDiskSample() func(string) int64 {
 	}
 }
 
+// DOPPEL_SQLITE_WRITEBACK selects how large SQLite forks are copied on Linux:
+// unset copies the database in parallel ranges where that allocates space as
+// an ordinary copy does, "1" also preallocates it and asks for early
+// writeback, "0" copies it in the ordinary way.
+const (
+	writebackAuto = iota
+	writebackEager
+	writebackOff
+)
+
+func sqliteWritebackMode() int {
+	switch os.Getenv("DOPPEL_SQLITE_WRITEBACK") {
+	case "1":
+		return writebackEager
+	case "0":
+		return writebackOff
+	}
+	return writebackAuto
+}
+
 func forkCloneOptions(stateType string) clone.Options {
 	var parallelDir string
-	if stateType == "sqlite" && os.Getenv("DOPPEL_SQLITE_WRITEBACK") == "1" {
+	writeback := sqliteWritebackMode()
+	if stateType == "sqlite" && writeback != writebackOff {
 		parallelDir = "state"
 	}
 	return clone.Options{
-		ParallelCopyDir: parallelDir,
+		ParallelCopyDir:     parallelDir,
+		ParallelCopyReserve: writeback == writebackEager,
 		Skip: func(rel string, d fs.DirEntry) bool {
 			slash := filepath.ToSlash(rel)
 			if slash == "logs" && d.IsDir() {
