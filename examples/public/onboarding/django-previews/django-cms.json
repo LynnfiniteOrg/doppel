@@ -1,0 +1,179 @@
+{
+  "dir": "<checkout>",
+  "config_path": "<checkout>/doppel.json",
+  "dry_run": true,
+  "detected": {
+    "name": "django-cms",
+    "runtime": "python",
+    "language": "python",
+    "package_manager": "pip",
+    "frameworks": [
+      "django"
+    ],
+    "databases": [
+      {
+        "type": "sqlite",
+        "orm": "django",
+        "evidence": [
+          "cms/tests/settings.py"
+        ]
+      }
+    ],
+    "services": [],
+    "env_vars": [
+      {
+        "name": "AUTH_USER_MODEL",
+        "source": "cms/tests/settings.py, manage.py"
+      },
+      {
+        "name": "BASE_URL",
+        "wired_to": "app.env.BASE_URL",
+        "source": "gulpfile.js, playwright.config.js"
+      },
+      {
+        "name": "CI",
+        "source": "playwright.config.js"
+      },
+      {
+        "name": "DATABASE_URL",
+        "wired_to": "env.DATABASE_URL",
+        "source": "cms/tests/settings.py, gulpfile.js, manage.py"
+      },
+      {
+        "name": "DJANGOCMS_ALLOW_PIP_INSTALL",
+        "source": "cms/management/commands/startcmsproject.py"
+      },
+      {
+        "name": "DJANGO_SUPERUSER_EMAIL",
+        "source": "cms/management/commands/startcmsproject.py"
+      },
+      {
+        "name": "DJANGO_SUPERUSER_USERNAME",
+        "source": "cms/management/commands/startcmsproject.py"
+      },
+      {
+        "name": "NODE_ENV",
+        "source": "webpack.config.js"
+      },
+      {
+        "name": "USE_TZ",
+        "source": "cms/tests/settings.py, manage.py"
+      }
+    ],
+    "scripts": {
+      "test:e2e": "playwright test",
+      "test:e2e:debug": "playwright test --debug",
+      "test:e2e:headed": "playwright test --headed",
+      "test:e2e:ui": "playwright test --ui",
+      "test:unit": "vitest run",
+      "test:unit:coverage": "vitest run --coverage",
+      "test:unit:watch": "vitest",
+      "upgrade-interactive": "npm-check --update"
+    },
+    "ready_path": "/"
+  },
+  "files": [
+    {
+      "path": "doppel.json",
+      "kind": "config",
+      "action": "would_create"
+    },
+    {
+      "path": "doppel-seed.py",
+      "kind": "seed",
+      "action": "would_create"
+    },
+    {
+      "path": "doppel-scenario.py",
+      "kind": "scenario",
+      "action": "would_create"
+    }
+  ],
+  "config": {
+    "app": {
+      "command": [
+        "python3",
+        "manage.py",
+        "runserver",
+        "127.0.0.1:${DOPPEL_PORT}",
+        "--noreload"
+      ],
+      "env": {
+        "BASE_URL": "${DOPPEL_APP_URL}",
+        "PORT": "${DOPPEL_PORT}"
+      },
+      "ready": {
+        "path": "/",
+        "timeout": "30s"
+      }
+    },
+    "env": {
+      "DATABASE_URL": "sqlite:///${DOPPEL_SQLITE_PATH}",
+      "DJANGO_SETTINGS_MODULE": "cms.tests.settings"
+    },
+    "name": "django-cms",
+    "run": {
+      "setup": [
+        [
+          "python3",
+          "-m",
+          "django",
+          "migrate",
+          "--noinput",
+          "--run-syncdb"
+        ]
+      ]
+    },
+    "scenarios": {
+      "default": {
+        "command": [
+          "python3",
+          "doppel-scenario.py"
+        ],
+        "env": {
+          "APP_URL": "${DOPPEL_APP_URL}"
+        }
+      }
+    },
+    "snapshot": {
+      "seed": [
+        [
+          "python3",
+          "doppel-seed.py"
+        ]
+      ],
+      "setup": [
+        [
+          "python3",
+          "-m",
+          "django",
+          "migrate",
+          "--noinput",
+          "--run-syncdb"
+        ]
+      ]
+    },
+    "state": {
+      "databases": [
+        "django-cms.db"
+      ],
+      "type": "sqlite"
+    }
+  },
+  "manual_steps": [
+    "Django settings cms.tests.settings default to sqlite. To override, change state.type and the matching env mappings together (doppel help config).",
+    "Mapped env.DATABASE_URL to sqlite:///${DOPPEL_SQLITE_PATH} for setup, app and scenarios.",
+    "manage.py selects a Django test project. Install its test dependencies and review python -m django migrate --run-syncdb for apps without migrations.",
+    "If the test project only allows localhost, create doppel_settings.py with 'from cms.tests.settings import *' and 'ALLOWED_HOSTS = [\"127.0.0.1\", \"localhost\"]' on separate lines. Set env.DJANGO_SETTINGS_MODULE to doppel_settings and choose a working test URL for readiness, seed and scenario.",
+    "Set app.ready.path to a side-effect-free health endpoint (defaulted to \"/\").",
+    "Expand doppel-seed.py to seed realistic baseline data before snapshots are forked.",
+    "Expand doppel-scenario.py to exercise the critical user flows, database tables, and external services.",
+    "Review unwired env vars and add deterministic local values in doppel.json env if required at startup: AUTH_USER_MODEL, DJANGOCMS_ALLOW_PIP_INSTALL, DJANGO_SUPERUSER_EMAIL, DJANGO_SUPERUSER_USERNAME, USE_TZ.",
+    "After reviewing the config, run doppel snapshot from the project directory.",
+    "Run doppel check --code . --json twice. Verify both runs succeeded and coverage.endpoints shows the intended paths and statuses. See doppel help check to compare a second checkout."
+  ],
+  "warnings": [
+    "Found both manage.py and package.json. Drafted Django commands. If Node serves the app, set app.command and review setup and scenario commands before taking a snapshot.",
+    "stopped scanning after 300 source/config files; review detected routes, env vars, and scripts"
+  ]
+}
