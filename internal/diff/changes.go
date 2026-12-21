@@ -3,8 +3,10 @@ package diff
 import (
 	"encoding/json"
 	"fmt"
+	"hash/maphash"
 	"maps"
 	"slices"
+	"strconv"
 	"strings"
 	"unicode/utf8"
 
@@ -24,12 +26,392 @@ type TableChanges struct {
 
 type Changes map[string]*TableChanges
 
+func isSimpleJSONInt(s string) bool {
+	if len(s) == 0 {
+		return false
+	}
+	i := 0
+	if s[0] == '-' {
+		if len(s) == 1 {
+			return false
+		}
+		i = 1
+	}
+	if s[i] == '0' {
+		return i+1 == len(s)
+	}
+	if s[i] < '1' || s[i] > '9' {
+		return false
+	}
+	for i++; i < len(s); i++ {
+		if s[i] < '0' || s[i] > '9' {
+			return false
+		}
+	}
+	return true
+}
+
 func canonical(v any) string {
+	switch v := v.(type) {
+	case nil:
+		return "null"
+	case bool:
+		if v {
+			return "true"
+		}
+		return "false"
+	case int:
+		return strconv.Itoa(v)
+	case int64:
+		return strconv.FormatInt(v, 10)
+	case string:
+		if plainASCII(v) {
+			return `"` + v + `"`
+		}
+	case json.Number:
+		if isSimpleJSONInt(string(v)) {
+			return string(v)
+		}
+	case map[string]any, state.Row, []any:
+		var stack [256]byte
+		if buf, ok := appendCanonical(stack[:0], v); ok {
+			return string(buf)
+		}
+	}
 	b, err := json.Marshal(v)
 	if err != nil {
 		return fmt.Sprintf("%#v", v)
 	}
 	return string(b)
+}
+
+func appendCanonical(dst []byte, v any) ([]byte, bool) {
+	switch v := v.(type) {
+	case nil:
+		return append(dst, "null"...), true
+	case bool:
+		if v {
+			return append(dst, "true"...), true
+		}
+		return append(dst, "false"...), true
+	case int:
+		return strconv.AppendInt(dst, int64(v), 10), true
+	case int64:
+		return strconv.AppendInt(dst, v, 10), true
+	case string:
+		if plainASCII(v) {
+			dst = append(dst, '"')
+			dst = append(dst, v...)
+			return append(dst, '"'), true
+		}
+		b, err := json.Marshal(v)
+		if err != nil {
+			return nil, false
+		}
+		return append(dst, b...), true
+	case json.Number:
+		if isSimpleJSONInt(string(v)) {
+			return append(dst, v...), true
+		}
+		b, err := json.Marshal(v)
+		if err != nil {
+			return nil, false
+		}
+		return append(dst, b...), true
+	case []any:
+		if v == nil {
+			return append(dst, "null"...), true
+		}
+		dst = append(dst, '[')
+		for i, elem := range v {
+			if i > 0 {
+				dst = append(dst, ',')
+			}
+			var ok bool
+			dst, ok = appendCanonical(dst, elem)
+			if !ok {
+				return nil, false
+			}
+		}
+		return append(dst, ']'), true
+	case map[string]any:
+		return appendCanonicalMap(dst, v)
+	case state.Row:
+		return appendCanonicalMap(dst, map[string]any(v))
+	default:
+		b, err := json.Marshal(v)
+		if err != nil {
+			return nil, false
+		}
+		return append(dst, b...), true
+	}
+}
+
+func appendCanonicalMap(dst []byte, m map[string]any) ([]byte, bool) {
+	if m == nil {
+		return append(dst, "null"...), true
+	}
+	if len(m) == 0 {
+		return append(dst, "{}"...), true
+	}
+	var stackKeys [16]string
+	var keys []string
+	if len(m) <= len(stackKeys) {
+		keys = stackKeys[:0]
+	} else {
+		keys = make([]string, 0, len(m))
+	}
+	for k := range m {
+		keys = append(keys, k)
+	}
+	slices.Sort(keys)
+	dst = append(dst, '{')
+	for i, k := range keys {
+		if i > 0 {
+			dst = append(dst, ',')
+		}
+		if plainASCII(k) {
+			dst = append(dst, '"')
+			dst = append(dst, k...)
+			dst = append(dst, '"')
+		} else {
+			kb, err := json.Marshal(k)
+			if err != nil {
+				return nil, false
+			}
+			dst = append(dst, kb...)
+		}
+		dst = append(dst, ':')
+		var ok bool
+		dst, ok = appendCanonical(dst, m[k])
+		if !ok {
+			return nil, false
+		}
+	}
+	return append(dst, '}'), true
+}
+
+func equalCanonical(a, b any) bool {
+	if identicalValue(a, b) {
+		return true
+	}
+	switch av := a.(type) {
+	case nil:
+		switch bv := b.(type) {
+		case bool, int, int64:
+			return false
+		case string:
+			if utf8.ValidString(bv) {
+				return false
+			}
+		case json.Number:
+			if isSimpleJSONInt(string(bv)) {
+				return false
+			}
+		}
+	case bool:
+		switch bv := b.(type) {
+		case nil, bool, int, int64:
+			return false
+		case string:
+			if utf8.ValidString(bv) {
+				return false
+			}
+		case json.Number:
+			if isSimpleJSONInt(string(bv)) {
+				return false
+			}
+		}
+	case string:
+		if utf8.ValidString(av) {
+			switch bv := b.(type) {
+			case nil, bool, int, int64:
+				return false
+			case string:
+				if utf8.ValidString(bv) {
+					return false
+				}
+			case json.Number:
+				if isSimpleJSONInt(string(bv)) {
+					return false
+				}
+			}
+		}
+	case int:
+		switch bv := b.(type) {
+		case nil, bool:
+			return false
+		case int64:
+			return int64(av) == bv
+		case string:
+			if utf8.ValidString(bv) {
+				return false
+			}
+		case json.Number:
+			if isSimpleJSONInt(string(bv)) {
+				var buf [24]byte
+				return string(strconv.AppendInt(buf[:0], int64(av), 10)) == string(bv)
+			}
+		}
+	case int64:
+		switch bv := b.(type) {
+		case nil, bool:
+			return false
+		case int:
+			return av == int64(bv)
+		case int64:
+			return av == bv
+		case string:
+			if utf8.ValidString(bv) {
+				return false
+			}
+		case json.Number:
+			if isSimpleJSONInt(string(bv)) {
+				var buf [24]byte
+				return string(strconv.AppendInt(buf[:0], av, 10)) == string(bv)
+			}
+		}
+	case json.Number:
+		if isSimpleJSONInt(string(av)) {
+			switch bv := b.(type) {
+			case nil, bool:
+				return false
+			case string:
+				if utf8.ValidString(bv) {
+					return false
+				}
+			case json.Number:
+				if isSimpleJSONInt(string(bv)) {
+					return false
+				}
+			case int:
+				var buf [24]byte
+				return string(strconv.AppendInt(buf[:0], int64(bv), 10)) == string(av)
+			case int64:
+				var buf [24]byte
+				return string(strconv.AppendInt(buf[:0], bv, 10)) == string(av)
+			}
+		}
+	}
+	return canonical(a) == canonical(b)
+}
+
+var canonicalHashSeed = maphash.MakeSeed()
+
+func mix64(x uint64) uint64 {
+	x ^= x >> 30
+	x *= 0xbf58476d1ce4e5b9
+	x ^= x >> 27
+	x *= 0x94d049bb133111eb
+	return x ^ (x >> 31)
+}
+
+func hashTagString(tag byte, s string) uint64 {
+	return mix64(maphash.String(canonicalHashSeed, s) ^ uint64(tag)*0x9e3779b97f4a7c15)
+}
+
+func hashTagBytes(tag byte, b []byte) uint64 {
+	return mix64(maphash.Bytes(canonicalHashSeed, b) ^ uint64(tag)*0x9e3779b97f4a7c15)
+}
+
+func normalizeInvalidUTF8(s string) string {
+	var b strings.Builder
+	b.Grow(len(s) + 8)
+	for i := 0; i < len(s); {
+		r, size := utf8.DecodeRuneInString(s[i:])
+		if r == utf8.RuneError && size == 1 {
+			b.WriteString("\ufffd")
+			i++
+			continue
+		}
+		b.WriteString(s[i : i+size])
+		i += size
+	}
+	return b.String()
+}
+
+func hashStringCanonical(s string) uint64 {
+	if !utf8.ValidString(s) {
+		s = normalizeInvalidUTF8(s)
+	}
+	return hashTagString('S', s)
+}
+
+func hashCanonical(v any) uint64 {
+	switch v := v.(type) {
+	case nil:
+		return hashTagString('N', "null")
+	case bool:
+		if v {
+			return hashTagString('B', "true")
+		}
+		return hashTagString('B', "false")
+	case int:
+		var buf [24]byte
+		return hashTagBytes('#', strconv.AppendInt(buf[:0], int64(v), 10))
+	case int64:
+		var buf [24]byte
+		return hashTagBytes('#', strconv.AppendInt(buf[:0], v, 10))
+	case string:
+		return hashStringCanonical(v)
+	case json.Number:
+		if isSimpleJSONInt(string(v)) {
+			return hashTagString('#', string(v))
+		}
+		b, err := json.Marshal(v)
+		if err == nil {
+			return hashTagBytes('#', b)
+		}
+		s := fmt.Sprintf("%#v", v)
+		if u, uerr := strconv.Unquote(s); uerr == nil {
+			return hashStringCanonical(u)
+		}
+		return hashTagString('?', s)
+	case float64:
+		b, err := json.Marshal(v)
+		if err == nil {
+			return hashTagBytes('#', b)
+		}
+		return hashTagString('?', fmt.Sprintf("%#v", v))
+	case []any:
+		if v == nil {
+			return hashTagString('N', "null")
+		}
+		h := uint64(len(v))*0x517cc1b727220a95 ^ 0x243f6a8885a308d3
+		for _, elem := range v {
+			h = mix64(h*0x9e3779b97f4a7c15 ^ hashCanonical(elem))
+		}
+		return h
+	case map[string]any:
+		return hashCanonicalMap(v)
+	case state.Row:
+		return hashCanonicalMap(map[string]any(v))
+	default:
+		c := canonical(v)
+		if len(c) >= 2 && c[0] == '"' && c[len(c)-1] == '"' {
+			var s string
+			if err := json.Unmarshal([]byte(c), &s); err == nil {
+				return hashStringCanonical(s)
+			}
+		}
+		return hashTagString('?', c)
+	}
+}
+
+func hashCanonicalMap(m map[string]any) uint64 {
+	if m == nil {
+		return hashTagString('N', "null")
+	}
+	if len(m) == 0 {
+		return hashTagString('{', "")
+	}
+	var sum uint64
+	for k, val := range m {
+		kh := hashStringCanonical(k)
+		vh := hashCanonical(val)
+		sum += mix64(kh ^ mix64(vh))
+	}
+	return mix64(sum ^ uint64(len(m))*0x517cc1b727220a95 ^ 0x13198a2e03707344)
 }
 
 func rowKey(key []string, row state.Row) string {

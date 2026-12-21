@@ -4,11 +4,20 @@ import (
 	"encoding/json"
 	"io/fs"
 	"os"
+	"path/filepath"
+	"runtime"
+	"sync"
+	"sync/atomic"
 )
 
 const ManifestName = "files.manifest.json"
 
 const manifestVersion = 1
+
+const (
+	parallelMatchMinFiles = 256
+	filesPerMatchWorker   = 64
+)
 
 type manifest struct {
 	Version int                      `json:"version"`
@@ -24,7 +33,7 @@ type manifestEntry struct {
 }
 
 func WriteManifest(root, path string) (*Tree, error) {
-	t, times, err := scan(root)
+	t, times, err := scan(root, true)
 	if err != nil {
 		return nil, err
 	}
@@ -48,14 +57,20 @@ func ReadManifest(root, path string) (*Tree, bool) {
 	if json.Unmarshal(b, &m) != nil || m.Version != manifestVersion || m.Files == nil {
 		return nil, false
 	}
+	if !matches(root, m.Files) {
+		return nil, false
+	}
 	t := &Tree{Root: root, Files: make(map[string]File, len(m.Files))}
 	for name, e := range m.Files {
 		t.Files[name] = File{Size: e.Size, SHA256: e.SHA256, Symlink: e.Symlink, Text: e.Text}
 	}
-	if !matches(root, m.Files) {
-		return nil, false
-	}
 	return t, true
+}
+
+type matchCheck struct {
+	name    string
+	size    int64
+	modTime int64
 }
 
 func matches(root string, recorded map[string]manifestEntry) bool {
@@ -68,6 +83,12 @@ func matches(root string, recorded map[string]manifestEntry) bool {
 	}
 	defer r.Close()
 	fsys := r.FS()
+	workers := min(runtime.GOMAXPROCS(0), maxScanWorkers, len(recorded)/filesPerMatchWorker)
+	parallel := len(recorded) >= parallelMatchMinFiles && workers > 1
+	var pending []matchCheck
+	if parallel {
+		pending = make([]matchCheck, 0, len(recorded))
+	}
 	n := 0
 	err = fs.WalkDir(fsys, ".", func(name string, d fs.DirEntry, err error) error {
 		if err != nil {
@@ -92,6 +113,10 @@ func matches(root string, recorded map[string]manifestEntry) bool {
 			}
 			return nil
 		}
+		if parallel {
+			pending = append(pending, matchCheck{name: name, size: e.Size, modTime: e.ModTime})
+			return nil
+		}
 		info, err := d.Info()
 		if err != nil {
 			return err
@@ -101,5 +126,43 @@ func matches(root string, recorded map[string]manifestEntry) bool {
 		}
 		return nil
 	})
-	return err == nil && n == len(recorded)
+	if err != nil || n != len(recorded) {
+		return false
+	}
+	if len(pending) == 0 {
+		return true
+	}
+	workers = min(workers, len(pending)/filesPerMatchWorker)
+	if workers < 2 {
+		for _, c := range pending {
+			info, err := r.Lstat(filepath.FromSlash(c.name))
+			if err != nil || !info.Mode().IsRegular() || info.Size() != c.size || info.ModTime().UnixNano() != c.modTime {
+				return false
+			}
+		}
+		return true
+	}
+	var next atomic.Int64
+	var mismatch atomic.Bool
+	runWorker := func() {
+		for !mismatch.Load() {
+			i := int(next.Add(1) - 1)
+			if i >= len(pending) {
+				return
+			}
+			c := pending[i]
+			info, err := r.Lstat(filepath.FromSlash(c.name))
+			if err != nil || !info.Mode().IsRegular() || info.Size() != c.size || info.ModTime().UnixNano() != c.modTime {
+				mismatch.Store(true)
+				return
+			}
+		}
+	}
+	var wg sync.WaitGroup
+	for range workers - 1 {
+		wg.Go(runWorker)
+	}
+	runWorker()
+	wg.Wait()
+	return !mismatch.Load()
 }

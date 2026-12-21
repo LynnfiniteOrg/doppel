@@ -1,11 +1,12 @@
 package diff
 
 import (
-	"encoding/json"
 	"fmt"
 	"io/fs"
 	"maps"
+	"runtime"
 	"strings"
+	"sync"
 	"unicode"
 	"unicode/utf8"
 
@@ -145,34 +146,99 @@ func (r *Report) compareFiles(a, b, control *Side) {
 	for p := range cb {
 		paths[p] = true
 	}
-	for _, p := range sortedKeys(paths) {
+	sortedPaths := sortedKeys(paths)
+	type fileWork struct {
+		p    string
+		x, y *FileView
+	}
+	var work []fileWork
+	for _, p := range sortedPaths {
 		x, y := ca[p], cb[p]
 		if sameChange(x, y) {
 			continue
 		}
-		if noisy[p] && y != nil && x.Change == y.Change && sameKind(x, y) && attributesExplained(x, y, cc[p]) && fileNoiseExplains(a, b, control, p, x) {
-			continue
+		work = append(work, fileWork{p: p, x: x, y: y})
+	}
+	evalFile := func(w fileWork) (FileDiff, bool) {
+		var cachedA, cachedB string
+		var haveCached bool
+		if noisy[w.p] && w.y != nil && w.x.Change == w.y.Change && sameKind(w.x, w.y) && attributesExplained(w.x, w.y, cc[w.p]) {
+			explained, at, bt, cached := fileNoiseExplainsCached(a, b, control, w.p, w.x)
+			if explained {
+				return FileDiff{}, false
+			}
+			cachedA, cachedB, haveCached = at, bt, cached
 		}
-		r.Files = append(r.Files, FileDiff{Path: p, A: x, B: y, Text: textDiff(a, b, p)})
+		var text string
+		if haveCached {
+			if cachedA != cachedB {
+				text = unified("a/"+w.p, "b/"+w.p, cachedA, cachedB)
+			}
+		} else {
+			text = textDiff(a, b, w.p)
+		}
+		return FileDiff{Path: w.p, A: w.x, B: w.y, Text: text}, true
+	}
+	if len(work) < 4 {
+		for _, w := range work {
+			if fd, ok := evalFile(w); ok {
+				r.Files = append(r.Files, fd)
+			}
+		}
+		return
+	}
+	results := make([]FileDiff, len(work))
+	keep := make([]bool, len(work))
+	workers := min(runtime.GOMAXPROCS(0), len(work))
+	ch := make(chan int, len(work))
+	for i := range work {
+		ch <- i
+	}
+	close(ch)
+	var wg sync.WaitGroup
+	wg.Add(workers)
+	for range workers {
+		go func() {
+			defer wg.Done()
+			for i := range ch {
+				results[i], keep[i] = evalFile(work[i])
+			}
+		}()
+	}
+	wg.Wait()
+	for i := range work {
+		if keep[i] {
+			r.Files = append(r.Files, results[i])
+		}
 	}
 }
 
 func fileNoiseExplains(a, b, control *Side, p string, x *FileView) bool {
+	explained, _, _, _ := fileNoiseExplainsCached(a, b, control, p, x)
+	return explained
+}
+
+func fileNoiseExplainsCached(a, b, control *Side, p string, x *FileView) (explained bool, at, bt string, cachedText bool) {
 	if x.Change == "removed" {
-		return true
+		return true, "", "", false
 	}
 	if !comparableText(a, p) || !comparableText(control, p) {
-		return true
+		return true, "", "", false
 	}
-	at, aErr := contentText(a, p)
-	ct, cErr := contentText(control, p)
-	bt, bErr := contentText(b, p)
+	var aErr, cErr, bErr error
+	var ct string
+	at, aErr = contentText(a, p)
+	ct, cErr = contentText(control, p)
+	bt, bErr = contentText(b, p)
 	if aErr != nil || cErr != nil || bErr != nil {
-		return false
+		return false, "", "", false
 	}
-	structured := json.Valid([]byte(at)) && json.Valid([]byte(ct))
-	t := templateFromTokens(fileTokens(at, structured), fileTokens(ct, structured), structured)
-	return t.accepts(bt)
+	t := newFileTemplate(at, ct)
+	if t.accepts(bt) {
+		return true, "", "", false
+	}
+	isSymlink := x.Symlink != ""
+	return false, at, bt, !isSymlink && files.NoiseLimit <= files.TextLimit
 }
 
 func isASCII(s string) bool {
@@ -212,10 +278,23 @@ func fileTokens(s string, structured bool) []string {
 }
 
 func fileWildChars(s string) bool {
-	for _, r := range s {
-		if !(unicode.IsLetter(r) || unicode.IsNumber(r) || unicode.IsMark(r) || isWildChars(string(r))) {
+	return fileWildCharsAllowSpace(s, false)
+}
+
+func fileWildCharsAllowSpace(s string, allowSpace bool) bool {
+	for i := 0; i < len(s); {
+		if b := s[i]; b < utf8.RuneSelf {
+			if !(isWildByte(b) || (allowSpace && b == ' ')) {
+				return false
+			}
+			i++
+			continue
+		}
+		r, size := utf8.DecodeRuneInString(s[i:])
+		if !(unicode.IsLetter(r) || unicode.IsNumber(r) || unicode.IsMark(r)) {
 			return false
 		}
+		i += size
 	}
 	return true
 }
@@ -268,64 +347,78 @@ func finalText(s *Side, p, prefix string) (string, string, bool) {
 
 func unified(aName, bName, a, b string) string {
 	const context = 3
-	type op struct {
-		kind byte
-		line string
-	}
-	var ops []op
-	for _, p := range alignTokensWithin(splitLines(a), splitLines(b)) {
-		if !p.gap {
-			ops = append(ops, op{' ', p.lit})
-			continue
-		}
-		for _, l := range p.x {
-			ops = append(ops, op{'-', l})
-		}
-		for _, l := range p.y {
-			ops = append(ops, op{'+', l})
-		}
-	}
-	aAt, bAt := make([]int, len(ops)+1), make([]int, len(ops)+1)
-	for i, o := range ops {
-		aAt[i+1], bAt[i+1] = aAt[i], bAt[i]
-		if o.kind != '+' {
-			aAt[i+1]++
-		}
-		if o.kind != '-' {
-			bAt[i+1]++
+	aLines, bLines := splitLines(a), splitLines(b)
+	chunks := alignChunksWithin(aLines, bLines)
+	est := len(aName) + len(bName) + 16
+	for _, c := range chunks {
+		if c.gap {
+			for _, l := range aLines[c.a0:c.a1] {
+				est += len(l) + 1
+			}
+			for _, l := range bLines[c.b0:c.b1] {
+				est += len(l) + 1
+			}
+			est += 64
 		}
 	}
 	var out strings.Builder
+	out.Grow(est)
 	fmt.Fprintf(&out, "--- %s\n+++ %s\n", aName, bName)
-	for i := 0; i < len(ops); {
-		if ops[i].kind == ' ' {
-			i++
+	writeLine := func(kind byte, line string) {
+		out.WriteByte(kind)
+		out.WriteString(line)
+		if !strings.HasSuffix(line, "\n") {
+			out.WriteString("\n\\ No newline at end of file\n")
+		}
+	}
+	for g := 0; g < len(chunks); {
+		if !chunks[g].gap {
+			g++
 			continue
 		}
-		end := i
-		for {
-			for end < len(ops) && ops[end].kind != ' ' {
-				end++
-			}
-			next := end
-			for next < len(ops) && ops[next].kind == ' ' {
-				next++
-			}
-			if next == len(ops) || next-end > 2*context {
-				break
-			}
-			end = next
+		end := g
+		for end+2 < len(chunks) && chunks[end+1].a1-chunks[end+1].a0 <= 2*context {
+			end += 2
 		}
-		start, stop := max(0, i-context), min(len(ops), end+context)
-		fmt.Fprintf(&out, "@@ -%s +%s @@\n", hunkRange(aAt[start], aAt[stop]-aAt[start]), hunkRange(bAt[start], bAt[stop]-bAt[start]))
-		for _, o := range ops[start:stop] {
-			out.WriteByte(o.kind)
-			out.WriteString(o.line)
-			if !strings.HasSuffix(o.line, "\n") {
-				out.WriteString("\n\\ No newline at end of file\n")
+		lead := 0
+		if g > 0 {
+			lead = min(context, chunks[g-1].a1-chunks[g-1].a0)
+		}
+		trail := 0
+		if end+1 < len(chunks) {
+			trail = min(context, chunks[end+1].a1-chunks[end+1].a0)
+		}
+		aStart := chunks[g].a0 - lead
+		aStop := chunks[end].a1 + trail
+		bStart := chunks[g].b0 - lead
+		bStop := chunks[end].b1 + trail
+		fmt.Fprintf(&out, "@@ -%s +%s @@\n", hunkRange(aStart, aStop-aStart), hunkRange(bStart, bStop-bStart))
+		if lead > 0 {
+			for _, l := range aLines[aStart:chunks[g].a0] {
+				writeLine(' ', l)
 			}
 		}
-		i = stop
+		for k := g; k <= end; k++ {
+			c := chunks[k]
+			if !c.gap {
+				for _, l := range aLines[c.a0:c.a1] {
+					writeLine(' ', l)
+				}
+				continue
+			}
+			for _, l := range aLines[c.a0:c.a1] {
+				writeLine('-', l)
+			}
+			for _, l := range bLines[c.b0:c.b1] {
+				writeLine('+', l)
+			}
+		}
+		if trail > 0 {
+			for _, l := range aLines[chunks[end].a1:aStop] {
+				writeLine(' ', l)
+			}
+		}
+		g = end + 2
 	}
 	return out.String()
 }
@@ -341,7 +434,10 @@ func hunkRange(before, count int) string {
 }
 
 func splitLines(s string) []string {
-	var out []string
+	if s == "" {
+		return nil
+	}
+	out := make([]string, 0, strings.Count(s, "\n")+1)
 	for s != "" {
 		i := strings.IndexByte(s, '\n')
 		if i < 0 {

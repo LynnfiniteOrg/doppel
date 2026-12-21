@@ -411,6 +411,7 @@ var userOrInternalDoppelEnv = map[string]bool{
 	"DOPPEL_SQLITE_WRITEBACK":       true,
 	"DOPPEL_NODE_COMPILE_CACHE":     true,
 	"DOPPEL_EPHEMERAL_DIR":          true,
+	"DOPPEL_RUNTIME_SESSION":        true,
 	"DOPPEL_PG_SLOTS":               true,
 	"DOPPEL_REQUIRE_POSTGRES":       true,
 	"DOPPEL_REQUIRE_CONTAINER":      true,

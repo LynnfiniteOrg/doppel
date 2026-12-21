@@ -669,7 +669,6 @@ func (p *Project) runSession(ctx context.Context, c *config.Config, fork *ForkMe
 	}
 	defer cleanup()
 	transport := appTransport(url, socket)
-	defer transport.CloseIdleConnections()
 	appVars, toApp := connectAppHost(c, out, vars, transport)
 	mon, appVars, err := controlSocket(appVars, c.App.Idle.Waits())
 	if err != nil {
@@ -716,6 +715,7 @@ func (p *Project) runSession(ctx context.Context, c *config.Config, fork *ForkMe
 	}
 	if err == nil {
 		defer a.stop()
+		defer transport.CloseIdleConnections()
 		err = startup.wait()
 		if err == nil {
 			err = context.Cause(ctx)

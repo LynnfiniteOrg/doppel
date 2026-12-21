@@ -9,9 +9,12 @@ import (
 	"reflect"
 	"regexp"
 	"slices"
+	"strconv"
 	"strings"
+	"unicode/utf8"
 
 	"github.com/LynnfiniteOrg/doppel/internal/fakes"
+	"github.com/LynnfiniteOrg/doppel/internal/state"
 )
 
 type Expectation struct {
@@ -668,10 +671,383 @@ func validFileSide(v map[string]any) error {
 }
 
 func jsonObject(v any) map[string]any {
+	if m, ok := fastJSONObject(v); ok {
+		return m
+	}
 	b, _ := json.Marshal(v)
 	var m map[string]any
 	_ = expectDecode(b, &m)
 	return m
+}
+
+func fastJSONObject(v any) (map[string]any, bool) {
+	switch v := v.(type) {
+	case SetupDiff:
+		var a, b any
+		if v.A != nil {
+			a = setupSummaryToMap(v.A)
+		}
+		if v.B != nil {
+			b = setupSummaryToMap(v.B)
+		}
+		return map[string]any{"table": v.Table, "a": a, "b": b}, true
+	case RowDiff:
+		m := make(map[string]any, 6)
+		m["table"] = v.Table
+		if len(v.Key) > 0 {
+			km, ok := normalizeJSONMap(v.Key)
+			if !ok {
+				return nil, false
+			}
+			m["key"] = km
+		}
+		if v.A != nil {
+			am, ok := changeViewToMap(v.A)
+			if !ok {
+				return nil, false
+			}
+			m["a"] = am
+		} else {
+			m["a"] = nil
+		}
+		if v.B != nil {
+			bm, ok := changeViewToMap(v.B)
+			if !ok {
+				return nil, false
+			}
+			m["b"] = bm
+		} else {
+			m["b"] = nil
+		}
+		if len(v.Fields) > 0 {
+			fs, ok := fieldsToSlice(v.Fields)
+			if !ok {
+				return nil, false
+			}
+			m["fields"] = fs
+		}
+		if len(v.References) > 0 {
+			rs, ok := fieldsToSlice(v.References)
+			if !ok {
+				return nil, false
+			}
+			m["references"] = rs
+		}
+		return m, true
+	case FileDiff:
+		m := make(map[string]any, 4)
+		m["path"] = v.Path
+		if v.A != nil {
+			am, ok := fileViewToMap(v.A)
+			if !ok {
+				return nil, false
+			}
+			m["a"] = am
+		} else {
+			m["a"] = nil
+		}
+		if v.B != nil {
+			bm, ok := fileViewToMap(v.B)
+			if !ok {
+				return nil, false
+			}
+			m["b"] = bm
+		} else {
+			m["b"] = nil
+		}
+		if v.Text != "" {
+			if !utf8.ValidString(v.Text) {
+				return nil, false
+			}
+			m["text"] = v.Text
+		}
+		return m, true
+	case ItemDiff:
+		m := make(map[string]any, 4)
+		m["change"] = v.Change
+		if v.A != nil {
+			av, empty, ok := normalizeJSONOmitEmpty(v.A)
+			if !ok {
+				return nil, false
+			}
+			if !empty {
+				m["a"] = av
+			}
+		}
+		if v.B != nil {
+			bv, empty, ok := normalizeJSONOmitEmpty(v.B)
+			if !ok {
+				return nil, false
+			}
+			if !empty {
+				m["b"] = bv
+			}
+		}
+		if len(v.Fields) > 0 {
+			fs, ok := fieldsToSlice(v.Fields)
+			if !ok {
+				return nil, false
+			}
+			m["fields"] = fs
+		}
+		return m, true
+	case map[string]any:
+		return normalizeJSONMap(v)
+	}
+	return nil, false
+}
+
+func setupSummaryToMap(s *SetupSummary) map[string]any {
+	m := map[string]any{}
+	if s.TableAdded {
+		m["table_added"] = true
+	}
+	if s.TableRemoved {
+		m["table_removed"] = true
+	}
+	if len(s.ColumnsAdded) > 0 {
+		arr := make([]any, len(s.ColumnsAdded))
+		for i, c := range s.ColumnsAdded {
+			arr[i] = c
+		}
+		m["columns_added"] = arr
+	}
+	if len(s.ColumnsRemoved) > 0 {
+		arr := make([]any, len(s.ColumnsRemoved))
+		for i, c := range s.ColumnsRemoved {
+			arr[i] = c
+		}
+		m["columns_removed"] = arr
+	}
+	if s.Inserted != 0 {
+		m["inserted"] = json.Number(strconv.Itoa(s.Inserted))
+	}
+	if s.Updated != 0 {
+		m["updated"] = json.Number(strconv.Itoa(s.Updated))
+	}
+	if s.Deleted != 0 {
+		m["deleted"] = json.Number(strconv.Itoa(s.Deleted))
+	}
+	return m
+}
+
+func changeViewToMap(cv *ChangeView) (map[string]any, bool) {
+	m := make(map[string]any, 3)
+	m["kind"] = cv.Kind
+	if len(cv.Row) > 0 {
+		rm, ok := normalizeJSONMap(cv.Row)
+		if !ok {
+			return nil, false
+		}
+		m["row"] = rm
+	}
+	if len(cv.Columns) > 0 {
+		cols := make(map[string]any, len(cv.Columns))
+		for k, ft := range cv.Columns {
+			if !utf8.ValidString(k) {
+				return nil, false
+			}
+			ftm, ok := fromToToMap(ft)
+			if !ok {
+				return nil, false
+			}
+			cols[k] = ftm
+		}
+		m["columns"] = cols
+	}
+	return m, true
+}
+
+func fromToToMap(ft FromTo) (map[string]any, bool) {
+	from, ok := normalizeJSONValue(ft.From)
+	if !ok {
+		return nil, false
+	}
+	to, ok := normalizeJSONValue(ft.To)
+	if !ok {
+		return nil, false
+	}
+	return map[string]any{"from": from, "to": to}, true
+}
+
+func fileViewToMap(fv *FileView) (map[string]any, bool) {
+	m := make(map[string]any, 8)
+	m["change"] = fv.Change
+	m["size"] = json.Number(strconv.FormatInt(fv.Size, 10))
+	m["sha256"] = fv.SHA256
+	if fv.Symlink != "" {
+		if !utf8.ValidString(fv.Symlink) {
+			return nil, false
+		}
+		m["symlink"] = fv.Symlink
+	}
+	if fv.ContentType != "" {
+		m["content_type"] = fv.ContentType
+	}
+	if fv.ETag != "" {
+		m["etag"] = fv.ETag
+	}
+	if fv.Checksum != "" {
+		m["checksum"] = fv.Checksum
+	}
+	if len(fv.Metadata) > 0 {
+		meta := make(map[string]any, len(fv.Metadata))
+		for k, v := range fv.Metadata {
+			if !utf8.ValidString(k) || !utf8.ValidString(v) {
+				return nil, false
+			}
+			meta[k] = v
+		}
+		m["metadata"] = meta
+	}
+	return m, true
+}
+
+func fieldsToSlice(fields []Field) ([]any, bool) {
+	out := make([]any, len(fields))
+	for i, f := range fields {
+		if !utf8.ValidString(f.Path) || (f.Text != "" && !utf8.ValidString(f.Text)) {
+			return nil, false
+		}
+		if f.Omitted != nil {
+			m := make(map[string]any, 3)
+			m["path"] = f.Path
+			if f.Text != "" {
+				m["text"] = f.Text
+			}
+			m["omitted"] = map[string]any{
+				"a": map[string]any{"bytes": json.Number(strconv.Itoa(f.Omitted.A.Bytes)), "sha256": f.Omitted.A.SHA256},
+				"b": map[string]any{"bytes": json.Number(strconv.Itoa(f.Omitted.B.Bytes)), "sha256": f.Omitted.B.SHA256},
+			}
+			out[i] = m
+		} else {
+			a, ok := normalizeJSONValue(f.A)
+			if !ok {
+				return nil, false
+			}
+			b, ok := normalizeJSONValue(f.B)
+			if !ok {
+				return nil, false
+			}
+			m := make(map[string]any, 4)
+			m["path"] = f.Path
+			m["a"] = a
+			m["b"] = b
+			if f.Text != "" {
+				m["text"] = f.Text
+			}
+			out[i] = m
+		}
+	}
+	return out, true
+}
+
+func normalizeJSONMap(in map[string]any) (map[string]any, bool) {
+	if in == nil {
+		return nil, true
+	}
+	out := make(map[string]any, len(in))
+	for k, v := range in {
+		if !utf8.ValidString(k) {
+			return nil, false
+		}
+		nv, ok := normalizeJSONValue(v)
+		if !ok {
+			return nil, false
+		}
+		out[k] = nv
+	}
+	return out, true
+}
+
+func normalizeJSONOmitEmpty(v any) (any, bool, bool) {
+	switch v := v.(type) {
+	case nil:
+		return nil, true, true
+	case bool:
+		return v, !v, true
+	case int:
+		return json.Number(strconv.Itoa(v)), v == 0, true
+	case int64:
+		return json.Number(strconv.FormatInt(v, 10)), v == 0, true
+	case string:
+		if !utf8.ValidString(v) {
+			return nil, false, false
+		}
+		return v, v == "", true
+	case json.Number:
+		if !isSimpleJSONInt(string(v)) {
+			return nil, false, false
+		}
+		return v, false, true
+	case []any:
+		if len(v) == 0 {
+			return nil, true, true
+		}
+		nv, ok := normalizeJSONValue(v)
+		return nv, false, ok
+	case map[string]any:
+		if len(v) == 0 {
+			return nil, true, true
+		}
+		nv, ok := normalizeJSONMap(v)
+		return nv, false, ok
+	case state.Row:
+		if len(v) == 0 {
+			return nil, true, true
+		}
+		nv, ok := normalizeJSONMap(map[string]any(v))
+		return nv, false, ok
+	default:
+		return nil, false, false
+	}
+}
+
+func normalizeJSONValue(v any) (any, bool) {
+	switch v := v.(type) {
+	case nil, bool:
+		return v, true
+	case int:
+		return json.Number(strconv.Itoa(v)), true
+	case int64:
+		return json.Number(strconv.FormatInt(v, 10)), true
+	case string:
+		if !utf8.ValidString(v) {
+			return nil, false
+		}
+		return v, true
+	case json.Number:
+		if !isSimpleJSONInt(string(v)) {
+			return nil, false
+		}
+		return v, true
+	case []any:
+		if v == nil {
+			return nil, true
+		}
+		out := make([]any, len(v))
+		for i, elem := range v {
+			nv, ok := normalizeJSONValue(elem)
+			if !ok {
+				return nil, false
+			}
+			out[i] = nv
+		}
+		return out, true
+	case map[string]any:
+		return normalizeJSONMap(v)
+	case state.Row:
+		return normalizeJSONMap(map[string]any(v))
+	case FromTo:
+		return fromToToMap(v)
+	case []Field:
+		if v == nil {
+			return nil, true
+		}
+		return fieldsToSlice(v)
+	default:
+		return nil, false
+	}
 }
 
 func (r *Report) Findings() []Finding {
@@ -962,8 +1338,7 @@ func (e *Expectations) MatchScenarios(scenarios []ScenarioReport) (*ExpectationR
 	}
 	for _, rule := range e.rules {
 		var fits, free []int
-		distinct := map[string]bool{}
-		spans := map[string]bool{}
+		var distinct, spans map[string]bool
 		candidates := indices
 		if rule.exact {
 			candidates = exact[rule.key]
@@ -977,8 +1352,14 @@ func (e *Expectations) MatchScenarios(scenarios []ScenarioReport) (*ExpectationR
 			}
 			if rule.matches(f, keys[i]) {
 				fits = append(fits, i)
-				distinct[f.Scenario+"\x00"+canonical(f.Difference)] = true
-				spans[f.Scenario] = true
+				if !rule.exact {
+					if distinct == nil {
+						distinct = map[string]bool{}
+						spans = map[string]bool{}
+					}
+					distinct[f.Scenario+"\x00"+canonical(f.Difference)] = true
+					spans[f.Scenario] = true
+				}
 				if owner[i] == "" {
 					free = append(free, i)
 				}
