@@ -1,20 +1,21 @@
-"""doppel's Python runtime shim, loaded via PYTHONPATH as sitecustomize."""
+"""doppel's Python runtime shim, loaded via PYTHONPATH as sitecustomize.
 
-import collections
-import contextvars
-import copyreg
+Every Python process that doppel starts imports this file, so it loads only
+what it needs straight away. Patches for other standard library modules are
+applied when the program first imports them (see _on_import), or at once for
+modules that are already loaded.
+"""
+
+import _collections
+import _thread
+import _weakref
 import errno
-import hashlib
-import importlib.machinery
-import importlib.util
 import os
-import re
 import stat
-import struct
 import sys
-import threading
 import time as _time_mod
-import weakref
+
+_allocate_lock = _thread.allocate_lock
 
 _SYS_PREFIX_ATTR = "_doppel_shim_installed"
 
@@ -24,10 +25,18 @@ def _chain_other_sitecustomize(here):
     others = [p for p in sys.path if os.path.normcase(os.path.realpath(p or ".")) != here_norm]
     if not others:
         return
-    spec = importlib.machinery.PathFinder.find_spec("sitecustomize", others)
+    try:
+        # The objects behind importlib.machinery.PathFinder and
+        # importlib.util.module_from_spec, without importing those modules.
+        from _frozen_importlib import module_from_spec
+        from _frozen_importlib_external import PathFinder
+    except ImportError:
+        from importlib.machinery import PathFinder
+        from importlib.util import module_from_spec
+    spec = PathFinder.find_spec("sitecustomize", others)
     if spec is None or spec.loader is None:
         return
-    mod = importlib.util.module_from_spec(spec)
+    mod = module_from_spec(spec)
     try:
         spec.loader.exec_module(mod)
     except ImportError:
@@ -54,26 +63,58 @@ def _days_from_civil(y, m, d):
     return era * 146097 + doe - 719468
 
 
-_RFC3339_RE = re.compile(
+_RFC3339_PATTERN = (
     r"^(\d{4})-(\d{2})-(\d{2})[Tt ](\d{2}):(\d{2}):(\d{2})(?:\.(\d+))?(?:[Zz]|([+-])(\d{2}):(\d{2}))$"
 )
+_rfc3339_re = None
+
+
+def _rfc3339_fields(s):
+    # The timestamps doppel writes are plain UTC, such as
+    # 2026-01-05T09:00:00Z or 2026-01-05T09:00:00.000Z. Read those without
+    # the re module, which most short scripts never load. Any other spelling
+    # goes through the full pattern.
+    n = len(s)
+    if (
+        n >= 20
+        and s.isascii()
+        and s[4] == "-"
+        and s[7] == "-"
+        and s[10] == "T"
+        and s[13] == ":"
+        and s[16] == ":"
+        and s[n - 1] == "Z"
+        and (s[0:4] + s[5:7] + s[8:10] + s[11:13] + s[14:16] + s[17:19]).isdigit()
+    ):
+        if n == 20:
+            return s[0:4], s[5:7], s[8:10], s[11:13], s[14:16], s[17:19], None, None, None, None
+        frac = s[20 : n - 1]
+        if s[19] == "." and frac.isdigit():
+            return s[0:4], s[5:7], s[8:10], s[11:13], s[14:16], s[17:19], frac, None, None, None
+    global _rfc3339_re
+    if _rfc3339_re is None:
+        import re
+
+        _rfc3339_re = re.compile(_RFC3339_PATTERN)
+    m = _rfc3339_re.match(s)
+    return m.groups() if m else None
 
 
 def _parse_rfc3339_ns(s):
     if not s:
         return None
-    m = _RFC3339_RE.match(s)
-    if not m:
+    g = _rfc3339_fields(s)
+    if g is None:
         return None
-    y, mo, d, h, mi, sec = (int(m.group(i)) for i in range(1, 7))
+    y, mo, d, h, mi, sec = (int(v) for v in g[:6])
     if mo < 1 or mo > 12 or d < 1 or d > 31 or h > 23 or mi > 59 or sec > 60:
         return None
-    frac = m.group(7) or ""
+    frac = g[6] or ""
     nsec = int((frac + "000000000")[:9])
     offset = 0
-    if m.group(8):
-        sign = -1 if m.group(8) == "+" else 1
-        offset = sign * (int(m.group(9)) * 3600 + int(m.group(10)) * 60)
+    if g[7]:
+        sign = -1 if g[7] == "+" else 1
+        offset = sign * (int(g[8]) * 3600 + int(g[9]) * 60)
     total_sec = _days_from_civil(y, mo, d) * 86400 + h * 3600 + mi * 60 + sec + offset
     return total_sec * 1_000_000_000 + nsec
 
@@ -91,6 +132,25 @@ def _fixed_pid_for(key):
     return 4194304 + 4 * (n // 3) + (n % 3) + 1
 
 
+_sha256 = None
+
+
+def _sha256_digest(data):
+    global _sha256
+    if _sha256 is None:
+        # The interpreter's built-in SHA-256 gives the same digest as hashlib
+        # without loading OpenSSL into processes that only need a few bytes.
+        try:
+            from _sha2 import sha256
+        except ImportError:
+            try:
+                from _sha256 import sha256
+            except ImportError:
+                from hashlib import sha256
+        _sha256 = sha256
+    return _sha256(data).digest()
+
+
 class _Stream:
     __slots__ = ("_prefix", "_counter", "_buf", "_pos", "_lock", "_mt")
 
@@ -99,7 +159,7 @@ class _Stream:
         self._counter = 0
         self._buf = b""
         self._pos = 0
-        self._lock = threading.Lock()
+        self._lock = _allocate_lock()
         self._mt = None
 
     def _read_unlocked(self, n):
@@ -109,7 +169,7 @@ class _Stream:
         while len(out) < n:
             avail = len(self._buf) - self._pos
             if avail == 0:
-                digest = hashlib.sha256(self._prefix + struct.pack("<Q", self._counter)).digest()
+                digest = _sha256_digest(self._prefix + self._counter.to_bytes(8, "little"))
                 self._counter += 1
                 self._buf = digest
                 self._pos = 0
@@ -127,7 +187,7 @@ class _Stream:
 
     def _mt_unlocked(self, cls):
         if self._mt is None:
-            self._mt = cls(hashlib.sha256(self._prefix + b"random\x00").digest())
+            self._mt = cls(_sha256_digest(self._prefix + b"random\x00"))
         return self._mt
 
 
@@ -139,7 +199,7 @@ class _RequestState:
         self.stream = _Stream(key)
         self.sites = {}
         self.counts = {}
-        self.lock = threading.Lock()
+        self.lock = _allocate_lock()
 
 
 def _install():
@@ -152,9 +212,112 @@ def _install():
         _chain_other_sitecustomize(here)
         return
 
+    # ------------------------------------------------ patches applied on import
+    # "eager" loads and patches every module at startup, as the shim always
+    # did before. It stays the default on Windows.
+    _mode = os.environ.get("DOPPEL_INTERNAL_PYTHON_SHIM", "")
+    _eager = _mode == "eager" or (os.name == "nt" and _mode != "lazy")
+    _pending = {}
+
+    def _initializing(mod):
+        return bool(getattr(getattr(mod, "__spec__", None), "_initializing", False))
+
+    class _PatchLoader:
+        """Stands in for a module's loader until the module has run."""
+
+        def __init__(self, loader, name):
+            self._doppel_loader = loader
+            self._doppel_name = name
+
+        def __getattr__(self, attr):
+            return getattr(self._doppel_loader, attr)
+
+        def create_module(self, spec):
+            create = getattr(self._doppel_loader, "create_module", None)
+            return create(spec) if create is not None else None
+
+        def exec_module(self, module):
+            loader = self._doppel_loader
+            spec = getattr(module, "__spec__", None)
+            if spec is not None and getattr(spec, "loader", None) is self:
+                spec.loader = loader
+            if getattr(module, "__loader__", None) is self:
+                module.__loader__ = loader
+            name = self._doppel_name
+            entry = _pending.get(name)
+            if entry is None or sys.modules.get(name) is not module:
+                # Not the import of the module itself, for example runpy or a
+                # caller running a private copy from the spec.
+                return loader.exec_module(module)
+            if entry[1] is None:
+                loader.exec_module(module)
+            else:
+                entry[1](loader.exec_module, module)
+            entry = _pending.pop(name, None)
+            if entry is not None:
+                entry[0](module)
+
+    def _patch_loaded():
+        # A module that reached sys.modules some other way, for example
+        # through a finder placed ahead of this one, is patched on the next
+        # import.
+        for name in list(_pending):
+            mod = sys.modules.get(name)
+            if mod is None or _initializing(mod) or getattr(getattr(mod, "__spec__", None), "name", None) != name:
+                continue
+            entry = _pending.pop(name, None)
+            if entry is not None:
+                entry[0](mod)
+
+    class _PatchFinder:
+        def find_spec(self, fullname, path=None, target=None):
+            if fullname not in _pending:
+                if _pending:
+                    _patch_loaded()
+                return None
+            spec = None
+            for finder in list(sys.meta_path):
+                if finder is self:
+                    continue
+                find_spec = getattr(finder, "find_spec", None)
+                if find_spec is None:
+                    continue
+                spec = find_spec(fullname, path, target)
+                if spec is not None:
+                    break
+            if spec is not None and fullname in _pending:
+                loader = spec.loader
+                if loader is not None and hasattr(loader, "exec_module") and not isinstance(loader, _PatchLoader):
+                    spec.loader = _PatchLoader(loader, fullname)
+            return spec
+
+    _finder = _PatchFinder()
+
+    def _preload(*names):
+        if _eager:
+            for name in names:
+                __import__(name)
+
+    def _on_import(name, patch, around=None):
+        """Call patch(module) once the named module has been imported.
+
+        A module that is already loaded is patched now and the result is
+        True. Otherwise the patch runs as part of the import, before the
+        importing code can use the module. around(exec_module, module), when
+        given, runs the module in place of its loader.
+        """
+        mod = sys.modules.get(name)
+        if mod is not None and not _initializing(mod):
+            patch(mod)
+            return True
+        _pending[name] = (patch, around)
+        if _finder not in sys.meta_path:
+            sys.meta_path.insert(0, _finder)
+        return False
+
     # ------------------------------------------------------------------ clock
     _clock_ns = _parse_rfc3339_ns(os.environ.get("DOPPEL_CLOCK", ""))
-    _clock_lock = threading.Lock()
+    _clock_lock = _allocate_lock()
     _clock_fd = None
     _clock_base_ns = _parse_rfc3339_ns(os.environ.get("DOPPEL_CLOCK_BASE", ""))
     try:
@@ -188,7 +351,7 @@ def _install():
                 if len(a) != 8 or len(b) != 8:
                     return
                 if a == b:
-                    ns = struct.unpack("<q", a)[0]
+                    ns = int.from_bytes(a, "little", signed=True)
                     if ns > _clock_ns:
                         _clock_ns = ns
                     return
@@ -271,204 +434,191 @@ def _install():
         _time_mod.asctime = _asctime
         _time_mod.strftime = _strftime
 
-        import datetime as _datetime_mod
+        _sqlite3_sync = None
 
-        _RealDate = _datetime_mod.date
-        _RealDatetime = _datetime_mod.datetime
-        _utc_tz = _datetime_mod.timezone.utc
+        def _patch_datetime(_datetime_mod):
+            nonlocal _sqlite3_sync
+            _RealDate = _datetime_mod.date
+            _RealDatetime = _datetime_mod.datetime
+            _utc_tz = _datetime_mod.timezone.utc
 
-        def _wrap_date(d):
-            if type(d) is _RealDate:
-                return _DoppelDate(d.year, d.month, d.day)
-            return d
+            def _wrap_date(d):
+                if type(d) is _RealDate:
+                    return _DoppelDate(d.year, d.month, d.day)
+                return d
 
-        def _wrap_datetime(dt):
-            if type(dt) is _RealDatetime:
-                return _DoppelDatetime(
-                    dt.year,
-                    dt.month,
-                    dt.day,
-                    dt.hour,
-                    dt.minute,
-                    dt.second,
-                    dt.microsecond,
-                    dt.tzinfo,
-                    fold=dt.fold,
-                )
-            return dt
+            def _wrap_datetime(dt):
+                if type(dt) is _RealDatetime:
+                    return _DoppelDatetime(
+                        dt.year,
+                        dt.month,
+                        dt.day,
+                        dt.hour,
+                        dt.minute,
+                        dt.second,
+                        dt.microsecond,
+                        dt.tzinfo,
+                        fold=dt.fold,
+                    )
+                return dt
 
-        def _dt_from_ns(ns, tz=None):
-            sec, rem = divmod(ns, 1_000_000_000)
-            return _RealDatetime.fromtimestamp(sec, tz=tz).replace(microsecond=rem // 1000)
+            def _dt_from_ns(ns, tz=None):
+                sec, rem = divmod(ns, 1_000_000_000)
+                return _RealDatetime.fromtimestamp(sec, tz=tz).replace(microsecond=rem // 1000)
 
-        class _DateMeta(type):
-            def __instancecheck__(cls, inst):
-                return isinstance(inst, _RealDate) if cls is _DoppelDate else super().__instancecheck__(inst)
+            class _DateMeta(type):
+                def __instancecheck__(cls, inst):
+                    return isinstance(inst, _RealDate) if cls is _DoppelDate else super().__instancecheck__(inst)
 
-            def __subclasscheck__(cls, sub):
-                return issubclass(sub, _RealDate) if cls is _DoppelDate else super().__subclasscheck__(sub)
+                def __subclasscheck__(cls, sub):
+                    return issubclass(sub, _RealDate) if cls is _DoppelDate else super().__subclasscheck__(sub)
 
-        class _DatetimeMeta(type):
-            def __instancecheck__(cls, inst):
-                return isinstance(inst, _RealDatetime) if cls is _DoppelDatetime else super().__instancecheck__(inst)
+            class _DatetimeMeta(type):
+                def __instancecheck__(cls, inst):
+                    return isinstance(inst, _RealDatetime) if cls is _DoppelDatetime else super().__instancecheck__(inst)
 
-            def __subclasscheck__(cls, sub):
-                return issubclass(sub, _RealDatetime) if cls is _DoppelDatetime else super().__subclasscheck__(sub)
+                def __subclasscheck__(cls, sub):
+                    return issubclass(sub, _RealDatetime) if cls is _DoppelDatetime else super().__subclasscheck__(sub)
 
-        class _DoppelDate(_RealDate, metaclass=_DateMeta):
-            @classmethod
-            def today(cls):
-                d = _dt_from_ns(_now_ns()).date()
-                return cls(d.year, d.month, d.day)
+            class _DoppelDate(_RealDate, metaclass=_DateMeta):
+                @classmethod
+                def today(cls):
+                    d = _dt_from_ns(_now_ns()).date()
+                    return cls(d.year, d.month, d.day)
 
-            def __add__(self, other):
-                r = super().__add__(other)
-                return _wrap_date(r) if type(self) is _DoppelDate else r
+                def __add__(self, other):
+                    r = super().__add__(other)
+                    return _wrap_date(r) if type(self) is _DoppelDate else r
 
-            def __radd__(self, other):
-                r = super().__radd__(other)
-                return _wrap_date(r) if type(self) is _DoppelDate else r
+                def __radd__(self, other):
+                    r = super().__radd__(other)
+                    return _wrap_date(r) if type(self) is _DoppelDate else r
 
-            def __sub__(self, other):
-                r = super().__sub__(other)
-                return _wrap_date(r) if type(self) is _DoppelDate else r
+                def __sub__(self, other):
+                    r = super().__sub__(other)
+                    return _wrap_date(r) if type(self) is _DoppelDate else r
 
-            def replace(self, *args, **kwargs):
-                r = super().replace(*args, **kwargs)
-                return _wrap_date(r) if type(self) is _DoppelDate else r
+                def replace(self, *args, **kwargs):
+                    r = super().replace(*args, **kwargs)
+                    return _wrap_date(r) if type(self) is _DoppelDate else r
 
-        _DoppelDate.__module__ = "datetime"
-        _DoppelDate.__name__ = "date"
-        _DoppelDate.__qualname__ = "date"
+            _DoppelDate.__module__ = "datetime"
+            _DoppelDate.__name__ = "date"
+            _DoppelDate.__qualname__ = "date"
 
-        class _DoppelDatetime(_RealDatetime, metaclass=_DatetimeMeta):
-            @classmethod
-            def now(cls, tz=None):
-                dt = _dt_from_ns(_now_ns(), tz=tz)
-                return cls(dt.year, dt.month, dt.day, dt.hour, dt.minute, dt.second, dt.microsecond, dt.tzinfo, fold=dt.fold)
+            class _DoppelDatetime(_RealDatetime, metaclass=_DatetimeMeta):
+                @classmethod
+                def now(cls, tz=None):
+                    dt = _dt_from_ns(_now_ns(), tz=tz)
+                    return cls(dt.year, dt.month, dt.day, dt.hour, dt.minute, dt.second, dt.microsecond, dt.tzinfo, fold=dt.fold)
 
-            @classmethod
-            def utcnow(cls):
-                dt = _dt_from_ns(_now_ns(), tz=_utc_tz).replace(tzinfo=None)
-                return cls(dt.year, dt.month, dt.day, dt.hour, dt.minute, dt.second, dt.microsecond)
+                @classmethod
+                def utcnow(cls):
+                    dt = _dt_from_ns(_now_ns(), tz=_utc_tz).replace(tzinfo=None)
+                    return cls(dt.year, dt.month, dt.day, dt.hour, dt.minute, dt.second, dt.microsecond)
 
-            @classmethod
-            def today(cls):
-                dt = _dt_from_ns(_now_ns(), tz=None)
-                return cls(dt.year, dt.month, dt.day, dt.hour, dt.minute, dt.second, dt.microsecond, fold=dt.fold)
+                @classmethod
+                def today(cls):
+                    dt = _dt_from_ns(_now_ns(), tz=None)
+                    return cls(dt.year, dt.month, dt.day, dt.hour, dt.minute, dt.second, dt.microsecond, fold=dt.fold)
 
-            def __add__(self, other):
-                r = super().__add__(other)
-                return _wrap_datetime(r) if type(self) is _DoppelDatetime else r
+                def __add__(self, other):
+                    r = super().__add__(other)
+                    return _wrap_datetime(r) if type(self) is _DoppelDatetime else r
 
-            def __radd__(self, other):
-                r = super().__radd__(other)
-                return _wrap_datetime(r) if type(self) is _DoppelDatetime else r
+                def __radd__(self, other):
+                    r = super().__radd__(other)
+                    return _wrap_datetime(r) if type(self) is _DoppelDatetime else r
 
-            def __sub__(self, other):
-                r = super().__sub__(other)
-                return _wrap_datetime(r) if type(self) is _DoppelDatetime else r
+                def __sub__(self, other):
+                    r = super().__sub__(other)
+                    return _wrap_datetime(r) if type(self) is _DoppelDatetime else r
 
-            def replace(self, *args, **kwargs):
-                r = super().replace(*args, **kwargs)
-                return _wrap_datetime(r) if type(self) is _DoppelDatetime else r
+                def replace(self, *args, **kwargs):
+                    r = super().replace(*args, **kwargs)
+                    return _wrap_datetime(r) if type(self) is _DoppelDatetime else r
 
-            def astimezone(self, tz=None):
-                r = super().astimezone(tz)
-                return _wrap_datetime(r) if type(self) is _DoppelDatetime else r
+                def astimezone(self, tz=None):
+                    r = super().astimezone(tz)
+                    return _wrap_datetime(r) if type(self) is _DoppelDatetime else r
 
-            def date(self):
-                return _wrap_date(super().date())
+                def date(self):
+                    return _wrap_date(super().date())
 
-        _DoppelDatetime.__module__ = "datetime"
-        _DoppelDatetime.__name__ = "datetime"
-        _DoppelDatetime.__qualname__ = "datetime"
+            _DoppelDatetime.__module__ = "datetime"
+            _DoppelDatetime.__name__ = "datetime"
+            _DoppelDatetime.__qualname__ = "datetime"
 
-        def _reduce_real_date(obj):
-            r = _RealDate.__reduce_ex__(obj, 4)
-            return (_DoppelDate,) + r[1:]
+            def _reduce_real_date(obj):
+                r = _RealDate.__reduce_ex__(obj, 4)
+                return (_DoppelDate,) + r[1:]
 
-        def _reduce_real_datetime(obj):
-            r = _RealDatetime.__reduce_ex__(obj, 4)
-            return (_DoppelDatetime,) + r[1:]
+            def _reduce_real_datetime(obj):
+                r = _RealDatetime.__reduce_ex__(obj, 4)
+                return (_DoppelDatetime,) + r[1:]
 
-        copyreg.pickle(_RealDate, _reduce_real_date)
-        copyreg.pickle(_RealDatetime, _reduce_real_datetime)
+            import copyreg
 
-        def _sync_sqlite3_adapters(mod):
-            if not (hasattr(mod, "adapters") and hasattr(mod, "register_adapter") and hasattr(mod, "PrepareProtocol")):
-                return
-            proto = mod.PrepareProtocol
-            pairs = ((_RealDate, _DoppelDate), (_RealDatetime, _DoppelDatetime))
-            for a_cls, b_cls in pairs:
-                adp_a = mod.adapters.get((a_cls, proto))
-                adp_b = mod.adapters.get((b_cls, proto))
-                if adp_a is not None and adp_b is None:
-                    mod.adapters[(b_cls, proto)] = adp_a
-                elif adp_b is not None and adp_a is None:
-                    mod.adapters[(a_cls, proto)] = adp_b
-            if not hasattr(mod, "_doppel_real_register_adapter"):
-                orig_reg = mod.register_adapter
-                mod._doppel_real_register_adapter = orig_reg
+            copyreg.pickle(_RealDate, _reduce_real_date)
+            copyreg.pickle(_RealDatetime, _reduce_real_datetime)
 
-                def _doppel_register_adapter(type_, converter):
-                    orig_reg(type_, converter)
-                    for a_cls, b_cls in pairs:
-                        if type_ is a_cls:
-                            orig_reg(b_cls, converter)
-                        elif type_ is b_cls:
-                            orig_reg(a_cls, converter)
+            def _sync_sqlite3_adapters(mod):
+                if not (hasattr(mod, "adapters") and hasattr(mod, "register_adapter") and hasattr(mod, "PrepareProtocol")):
+                    return
+                proto = mod.PrepareProtocol
+                pairs = ((_RealDate, _DoppelDate), (_RealDatetime, _DoppelDatetime))
+                for a_cls, b_cls in pairs:
+                    adp_a = mod.adapters.get((a_cls, proto))
+                    adp_b = mod.adapters.get((b_cls, proto))
+                    if adp_a is not None and adp_b is None:
+                        mod.adapters[(b_cls, proto)] = adp_a
+                    elif adp_b is not None and adp_a is None:
+                        mod.adapters[(a_cls, proto)] = adp_b
+                if not hasattr(mod, "_doppel_real_register_adapter"):
+                    orig_reg = mod.register_adapter
+                    mod._doppel_real_register_adapter = orig_reg
 
-                mod.register_adapter = _doppel_register_adapter
-                pkg = sys.modules.get("sqlite3")
-                if pkg is not None and pkg is not mod and getattr(pkg, "register_adapter", None) is orig_reg:
-                    pkg._doppel_real_register_adapter = orig_reg
-                    pkg.register_adapter = _doppel_register_adapter
+                    def _doppel_register_adapter(type_, converter):
+                        orig_reg(type_, converter)
+                        for a_cls, b_cls in pairs:
+                            if type_ is a_cls:
+                                orig_reg(b_cls, converter)
+                            elif type_ is b_cls:
+                                orig_reg(a_cls, converter)
 
-        class _Sqlite3ImportHook:
-            def find_spec(self, fullname, path, target=None):
-                if fullname != "sqlite3.dbapi2":
-                    return None
-                if self in sys.meta_path:
-                    sys.meta_path.remove(self)
-                spec = None
-                for finder in list(sys.meta_path):
-                    find_spec = getattr(finder, "find_spec", None)
-                    if find_spec is not None:
-                        spec = find_spec(fullname, path, target)
-                        if spec is not None:
-                            break
-                if spec is not None and spec.loader is not None and hasattr(spec.loader, "exec_module"):
-                    orig_exec = spec.loader.exec_module
+                    mod.register_adapter = _doppel_register_adapter
+                    pkg = sys.modules.get("sqlite3")
+                    if pkg is not None and pkg is not mod and getattr(pkg, "register_adapter", None) is orig_reg:
+                        pkg._doppel_real_register_adapter = orig_reg
+                        pkg.register_adapter = _doppel_register_adapter
 
-                    def _exec_module(mod):
-                        orig_exec(mod)
-                        _sync_sqlite3_adapters(mod)
+            _sqlite3_sync = _sync_sqlite3_adapters
+            _datetime_mod.date = _DoppelDate
+            _datetime_mod.datetime = _DoppelDatetime
 
-                    spec.loader.exec_module = _exec_module
-                return spec
+        def _patch_sqlite3(mod):
+            if _sqlite3_sync is None:
+                __import__("datetime")
+            if _sqlite3_sync is not None:
+                _sqlite3_sync(mod)
 
-        _synced_sqlite3 = False
-        for _mname in ("sqlite3.dbapi2", "sqlite3"):
-            _sqlite3_mod = sys.modules.get(_mname)
-            if _sqlite3_mod is not None:
-                _sync_sqlite3_adapters(_sqlite3_mod)
-                _synced_sqlite3 = True
-        if not _synced_sqlite3:
-            sys.meta_path.insert(0, _Sqlite3ImportHook())
-
-        _datetime_mod.date = _DoppelDate
-        _datetime_mod.datetime = _DoppelDatetime
+        # sqlite3.dbapi2 imports datetime itself, so it is watched from the
+        # start rather than from the datetime patch.
+        _preload("datetime")
+        _on_import("datetime", _patch_datetime)
+        if _on_import("sqlite3.dbapi2", _patch_sqlite3):
+            _sqlite3_pkg = sys.modules.get("sqlite3")
+            if _sqlite3_pkg is not None:
+                _patch_sqlite3(_sqlite3_pkg)
 
     # ------------------------------------------------------------- randomness
-    import sysconfig
-
     _initial_process_key = os.environ.get("DOPPEL_SEED")
     _current_process_key = _initial_process_key
     _initial_hashseed = os.environ.get("PYTHONHASHSEED")
     _current_hashseed = _initial_hashseed
     _streams_setting = os.environ.get("DOPPEL_STREAMS") or "file"
-    _request_var = contextvars.ContextVar("_doppel_request", default=None)
+    # Created with the http.server patch, the only code that sets it.
+    _request_var = None
     _request_streams_enabled = _initial_process_key is not None and _streams_setting != "process"
     _by_site = _initial_process_key is not None and _streams_setting == "file"
 
@@ -477,19 +627,34 @@ def _install():
     except OSError:
         _start_cwd = ""
 
-    _stdlib_dirs = []
-    for _d in (
-        os.path.dirname(os.path.abspath(os.__file__)),
-        sysconfig.get_path("stdlib"),
-        sysconfig.get_path("platstdlib"),
-    ):
-        if _d:
-            _nd = os.path.normcase(os.path.abspath(_d))
-            if _nd not in _stdlib_dirs:
-                _stdlib_dirs.append(_nd)
+    _stdlib_dirs = None
+
+    def _get_stdlib_dirs():
+        nonlocal _stdlib_dirs
+        dirs = _stdlib_dirs
+        if dirs is None:
+            import sysconfig
+
+            dirs = []
+            for _d in (
+                os.path.dirname(os.__file__),
+                sysconfig.get_path("stdlib"),
+                sysconfig.get_path("platstdlib"),
+            ):
+                if _d:
+                    # Relative paths resolve against the starting directory,
+                    # as they did when this list was built at startup.
+                    if not os.path.isabs(_d) and _start_cwd:
+                        _d = os.path.join(_start_cwd, _d)
+                    _nd = os.path.normcase(os.path.abspath(_d))
+                    if _nd not in dirs:
+                        dirs.append(_nd)
+            _stdlib_dirs = dirs
+        return dirs
+
     _self_norm = os.path.normcase(os.path.abspath(__file__))
     _site_cache = {}
-    _site_cache_lock = threading.Lock()
+    _site_cache_lock = _allocate_lock()
 
     def _is_stdlib_file(filename):
         if filename.startswith("<frozen"):
@@ -501,7 +666,7 @@ def _install():
             return False
         if "site-packages" in norm or "dist-packages" in norm:
             return False
-        for sdir in _stdlib_dirs:
+        for sdir in _get_stdlib_dirs():
             if norm == sdir or norm.startswith(sdir + os.sep):
                 return True
         return False
@@ -545,10 +710,10 @@ def _install():
 
     _process_stream = _Stream(_current_process_key) if _current_process_key is not None else None
     _process_sites = {}
-    _process_sites_lock = threading.Lock()
+    _process_sites_lock = _allocate_lock()
 
     def _current_stream():
-        req = _request_var.get() if _request_streams_enabled else None
+        req = _request_var.get() if _request_streams_enabled and _request_var is not None else None
         site = _caller_site() if _by_site else ""
         if req is not None:
             if not site:
@@ -578,150 +743,156 @@ def _install():
 
         os.urandom = _urandom
 
-        import random as _random_mod
-        _random_mod._urandom = _urandom
-        _RealRandom = _random_mod.Random
-        _inst = None
-        _stream_state_lock = threading.Lock()
-        _stream_state_hashes = collections.deque(maxlen=256)
+        _stream_state_lock = _allocate_lock()
+        _stream_state_hashes = _collections.deque(maxlen=256)
 
-        class _StreamState(tuple):
-            def __new__(cls, items, owner=None):
-                obj = super().__new__(cls, items)
-                obj._owner = owner
-                return obj
+        def _patch_random(_random_mod):
+            _random_mod._urandom = _urandom
+            _RealRandom = _random_mod.Random
+            _inst = None
 
-            def __reduce__(self):
-                return (tuple, (tuple(self),))
+            class _StreamState(tuple):
+                def __new__(cls, items, owner=None):
+                    obj = super().__new__(cls, items)
+                    obj._owner = owner
+                    return obj
 
-        def _random_uid(obj):
-            uid = getattr(obj, "_doppel_uid", None)
-            if uid is None:
-                uid = object()
-                obj._doppel_uid = uid
-            return uid
+                def __reduce__(self):
+                    return (tuple, (tuple(self),))
 
-        def _state_digest(state):
-            if isinstance(state, tuple) and len(state) == 3:
-                try:
-                    return hashlib.sha256(repr(tuple(state)).encode("ascii")).digest()
-                except Exception:
-                    return None
-            return None
+            def _random_uid(obj):
+                uid = getattr(obj, "_doppel_uid", None)
+                if uid is None:
+                    uid = object()
+                    obj._doppel_uid = uid
+                return uid
 
-        def _is_own_stream_state(owner, state):
-            if isinstance(state, _StreamState):
-                return state._owner is owner
-            d = _state_digest(state)
-            if d is None:
-                return False
-            with _stream_state_lock:
-                return (owner, d) in _stream_state_hashes
+            def _state_digest(state):
+                if isinstance(state, tuple) and len(state) == 3:
+                    try:
+                        return _sha256_digest(repr(tuple(state)).encode("ascii"))
+                    except Exception:
+                        return None
+                return None
 
-        class _DoppelRandom(_RealRandom):
-            def __init__(self, x=None):
-                super().__init__(x)
+            def _is_own_stream_state(owner, state):
+                if isinstance(state, _StreamState):
+                    return state._owner is owner
+                d = _state_digest(state)
+                if d is None:
+                    return False
+                with _stream_state_lock:
+                    return (owner, d) in _stream_state_hashes
 
-            def _use_stream(self):
-                return not getattr(self, "_doppel_explicit", False)
+            class _DoppelRandom(_RealRandom):
+                def __init__(self, x=None):
+                    super().__init__(x)
 
-            def seed(self, a=None, version=2):
-                initializing = not hasattr(self, "_doppel_explicit")
-                if a is None:
-                    was_explicit = getattr(self, "_doppel_explicit", False)
-                    self._doppel_explicit = False
-                    self.gauss_next = None
-                    if initializing:
-                        _RealRandom.seed(self, 0)
+                def _use_stream(self):
+                    return not getattr(self, "_doppel_explicit", False)
+
+                def seed(self, a=None, version=2):
+                    initializing = not hasattr(self, "_doppel_explicit")
+                    if a is None:
+                        was_explicit = getattr(self, "_doppel_explicit", False)
+                        self._doppel_explicit = False
+                        self.gauss_next = None
+                        if initializing:
+                            _RealRandom.seed(self, 0)
+                            return
+                        if not was_explicit:
+                            st = _current_stream()
+                            with st._lock:
+                                st._mt_unlocked(_RealRandom).seed(st._read_unlocked(32))
                         return
-                    if not was_explicit:
+                    res = super().seed(a, version)
+                    self._doppel_explicit = True
+                    return res
+
+                def random(self):
+                    if not self._use_stream():
+                        return super().random()
+                    st = _current_stream()
+                    with st._lock:
+                        return st._mt_unlocked(_RealRandom).random()
+
+                def gauss(self, *args, **kwargs):
+                    if not self._use_stream():
+                        return super().gauss(*args, **kwargs)
+                    st = _current_stream()
+                    with st._lock:
+                        return st._mt_unlocked(_RealRandom).gauss(*args, **kwargs)
+
+                def getrandbits(self, k):
+                    if not self._use_stream():
+                        return super().getrandbits(k)
+                    st = _current_stream()
+                    with st._lock:
+                        return st._mt_unlocked(_RealRandom).getrandbits(k)
+
+                def randbytes(self, n):
+                    if not self._use_stream():
+                        return super().randbytes(n)
+                    st = _current_stream()
+                    with st._lock:
+                        return st._mt_unlocked(_RealRandom).randbytes(n)
+
+                def getstate(self):
+                    if not self._use_stream():
+                        return super().getstate()
+                    st = _current_stream()
+                    with st._lock:
+                        res = st._mt_unlocked(_RealRandom).getstate()
+                    owner = _random_uid(self)
+                    d = _state_digest(res)
+                    if d is not None:
+                        with _stream_state_lock:
+                            _stream_state_hashes.append((owner, d))
+                    return _StreamState(res, owner)
+
+                def setstate(self, state):
+                    own_stream = _is_own_stream_state(_random_uid(self), state)
+                    if self._use_stream():
+                        if own_stream:
+                            st = _current_stream()
+                            with st._lock:
+                                return st._mt_unlocked(_RealRandom).setstate(state)
+                        res = super().setstate(state)
+                        self._doppel_explicit = True
+                        return res
+                    if self is _inst and own_stream:
                         st = _current_stream()
                         with st._lock:
-                            st._mt_unlocked(_RealRandom).seed(st._read_unlocked(32))
-                    return
-                res = super().seed(a, version)
-                self._doppel_explicit = True
-                return res
+                            res = st._mt_unlocked(_RealRandom).setstate(state)
+                        self._doppel_explicit = False
+                        self.gauss_next = None
+                        return res
+                    return super().setstate(state)
 
-            def random(self):
-                if not self._use_stream():
-                    return super().random()
-                st = _current_stream()
-                with st._lock:
-                    return st._mt_unlocked(_RealRandom).random()
-
-            def gauss(self, *args, **kwargs):
-                if not self._use_stream():
-                    return super().gauss(*args, **kwargs)
-                st = _current_stream()
-                with st._lock:
-                    return st._mt_unlocked(_RealRandom).gauss(*args, **kwargs)
-
-            def getrandbits(self, k):
-                if not self._use_stream():
-                    return super().getrandbits(k)
-                st = _current_stream()
-                with st._lock:
-                    return st._mt_unlocked(_RealRandom).getrandbits(k)
-
-            def randbytes(self, n):
-                if not self._use_stream():
-                    return super().randbytes(n)
-                st = _current_stream()
-                with st._lock:
-                    return st._mt_unlocked(_RealRandom).randbytes(n)
-
-            def getstate(self):
-                if not self._use_stream():
-                    return super().getstate()
-                st = _current_stream()
-                with st._lock:
-                    res = st._mt_unlocked(_RealRandom).getstate()
-                owner = _random_uid(self)
-                d = _state_digest(res)
-                if d is not None:
-                    with _stream_state_lock:
-                        _stream_state_hashes.append((owner, d))
-                return _StreamState(res, owner)
-
-            def setstate(self, state):
-                own_stream = _is_own_stream_state(_random_uid(self), state)
-                if self._use_stream():
-                    if own_stream:
-                        st = _current_stream()
-                        with st._lock:
-                            return st._mt_unlocked(_RealRandom).setstate(state)
+                def __setstate__(self, state):
                     res = super().setstate(state)
                     self._doppel_explicit = True
                     return res
-                if self is _inst and own_stream:
-                    st = _current_stream()
-                    with st._lock:
-                        res = st._mt_unlocked(_RealRandom).setstate(state)
-                    self._doppel_explicit = False
-                    self.gauss_next = None
-                    return res
-                return super().setstate(state)
 
-            def __setstate__(self, state):
-                res = super().setstate(state)
-                self._doppel_explicit = True
-                return res
+                def __reduce__(self):
+                    return (self.__class__, (), tuple(self.getstate()))
 
-            def __reduce__(self):
-                return (self.__class__, (), tuple(self.getstate()))
+            _DoppelRandom.__module__ = "random"
+            _DoppelRandom.__name__ = "Random"
+            _DoppelRandom.__qualname__ = "Random"
+            import copyreg
 
-        _DoppelRandom.__module__ = "random"
-        _DoppelRandom.__name__ = "Random"
-        _DoppelRandom.__qualname__ = "Random"
-        copyreg.pickle(_RealRandom, lambda obj: (_DoppelRandom, (), tuple(_RealRandom.getstate(obj))))
+            copyreg.pickle(_RealRandom, lambda obj: (_DoppelRandom, (), tuple(_RealRandom.getstate(obj))))
 
-        _inst = _DoppelRandom()
-        _random_mod._inst = _inst
-        for _attr in getattr(_random_mod, "__all__", ()):
-            if _attr not in ("Random", "SystemRandom") and hasattr(_inst, _attr):
-                setattr(_random_mod, _attr, getattr(_inst, _attr))
-        _random_mod.Random = _DoppelRandom
+            _inst = _DoppelRandom()
+            _random_mod._inst = _inst
+            for _attr in getattr(_random_mod, "__all__", ()):
+                if _attr not in ("Random", "SystemRandom") and hasattr(_inst, _attr):
+                    setattr(_random_mod, _attr, getattr(_inst, _attr))
+            _random_mod.Random = _DoppelRandom
+
+        _preload("random")
+        _on_import("random", _patch_random)
 
     # -------------------------------------------------------------- fixed pid
     _real_getpid = os.getpid
@@ -734,9 +905,9 @@ def _install():
     _fixed_ppid = None
     _parent_var = "DOPPEL_INTERNAL_PARENT_PID"
     _child_refs = []
-    _child_refs_lock = threading.Lock()
+    _child_refs_lock = _allocate_lock()
     _child_counts = {}
-    _child_counts_lock = threading.Lock()
+    _child_counts_lock = _allocate_lock()
 
     if _initial_process_key is not None:
         _fixed_pid = _fixed_pid_for(_initial_process_key)
@@ -814,8 +985,6 @@ def _install():
             os.setpgid = _setpgid
 
         # -------------------------------------------- child processes & fork
-        import subprocess as _subprocess_mod
-
         def _program_name(prog):
             name = os.path.basename(os.fspath(prog))
             if isinstance(name, bytes):
@@ -828,7 +997,7 @@ def _install():
             return low or "program"
 
         def _derive_child_env(prog_name, caller_env):
-            req = _request_var.get() if _request_streams_enabled else None
+            req = _request_var.get() if _request_streams_enabled and _request_var is not None else None
             if req is not None:
                 base_key = req.key
                 with req.lock:
@@ -853,50 +1022,58 @@ def _install():
             out_env[_parent_var] = f"{_fixed_pid}:{_real_pid}"
             return out_env
 
-        _in_popen_local = threading.local()
-        _real_popen_init = _subprocess_mod.Popen.__init__
+        _in_popen_local = _thread._local()
+        _real_fork_exec = None
+        _doppel_fork_exec = None
 
-        def _doppel_popen_init(self, args, *rest, **kwargs):
-            executable = rest[1] if len(rest) > 1 else kwargs.get("executable")
-            shell = bool(rest[7] if len(rest) > 7 else kwargs.get("shell", False))
-            if len(rest) > 9:
-                caller_env = rest[9]
-            else:
-                caller_env = kwargs.get("env")
+        def _patch_subprocess(_subprocess_mod):
+            _real_popen_init = _subprocess_mod.Popen.__init__
 
-            if not isinstance(args, (str, bytes, os.PathLike, list, tuple)):
-                args = list(args)
+            def _doppel_popen_init(self, args, *rest, **kwargs):
+                executable = rest[1] if len(rest) > 1 else kwargs.get("executable")
+                shell = bool(rest[7] if len(rest) > 7 else kwargs.get("shell", False))
+                if len(rest) > 9:
+                    caller_env = rest[9]
+                else:
+                    caller_env = kwargs.get("env")
 
-            if shell:
-                prog_name = "cmd" if os.name == "nt" else "sh"
-            elif executable is not None:
-                prog_name = _program_name(executable)
-            elif isinstance(args, (str, bytes, os.PathLike)):
-                prog_name = _program_name(args)
-            elif args:
-                prog_name = _program_name(args[0])
-            else:
-                prog_name = "program"
+                if not isinstance(args, (str, bytes, os.PathLike, list, tuple)):
+                    args = list(args)
 
-            out_env = _derive_child_env(prog_name, caller_env)
+                if shell:
+                    prog_name = "cmd" if os.name == "nt" else "sh"
+                elif executable is not None:
+                    prog_name = _program_name(executable)
+                elif isinstance(args, (str, bytes, os.PathLike)):
+                    prog_name = _program_name(args)
+                elif args:
+                    prog_name = _program_name(args[0])
+                else:
+                    prog_name = "program"
 
-            if len(rest) > 9:
-                rest_list = list(rest)
-                rest_list[9] = out_env
-                rest = tuple(rest_list)
-            else:
-                kwargs["env"] = out_env
+                out_env = _derive_child_env(prog_name, caller_env)
 
-            _in_popen_local.depth = getattr(_in_popen_local, "depth", 0) + 1
-            try:
-                _real_popen_init(self, args, *rest, **kwargs)
-            finally:
-                _in_popen_local.depth -= 1
-            if isinstance(getattr(self, "pid", None), int):
-                with _child_refs_lock:
-                    _child_refs.append(weakref.ref(self))
+                if len(rest) > 9:
+                    rest_list = list(rest)
+                    rest_list[9] = out_env
+                    rest = tuple(rest_list)
+                else:
+                    kwargs["env"] = out_env
 
-        _subprocess_mod.Popen.__init__ = _doppel_popen_init
+                _in_popen_local.depth = getattr(_in_popen_local, "depth", 0) + 1
+                try:
+                    _real_popen_init(self, args, *rest, **kwargs)
+                finally:
+                    _in_popen_local.depth -= 1
+                if isinstance(getattr(self, "pid", None), int):
+                    with _child_refs_lock:
+                        _child_refs.append(_weakref.ref(self))
+
+            _subprocess_mod.Popen.__init__ = _doppel_popen_init
+            # subprocess binds fork_exec when it is imported. It keeps the
+            # original, as it did when the shim imported subprocess first.
+            if _doppel_fork_exec is not None and getattr(_subprocess_mod, "_fork_exec", None) is _doppel_fork_exec:
+                _subprocess_mod._fork_exec = _real_fork_exec
 
         if os.name == "nt":
             try:
@@ -948,11 +1125,10 @@ def _install():
                 _winapi_mod.OpenProcess = _doppel_open_process
                 _winapi_mod.CreateProcess = _doppel_create_process
         else:
-            try:
-                import _posixsubprocess as _posixsub_mod
-            except ImportError:
-                _posixsub_mod = None
-            if _posixsub_mod is not None and hasattr(_posixsub_mod, "fork_exec"):
+            def _patch_posixsubprocess(_posixsub_mod):
+                nonlocal _real_fork_exec, _doppel_fork_exec
+                if not hasattr(_posixsub_mod, "fork_exec"):
+                    return
                 _real_fork_exec = _posixsub_mod.fork_exec
 
                 def _doppel_fork_exec(*fe_args):
@@ -982,6 +1158,13 @@ def _install():
 
                 _posixsub_mod.fork_exec = _doppel_fork_exec
 
+            if _eager:
+                try:
+                    __import__("_posixsubprocess")
+                except ImportError:
+                    pass
+            _on_import("_posixsubprocess", _patch_posixsubprocess)
+
             def _make_posix_spawn(real_fn):
                 def _doppel_posix_spawn(path, argv, env, *rest, **kwargs):
                     if getattr(_in_popen_local, "depth", 0) == 0:
@@ -996,67 +1179,88 @@ def _install():
                 if _real_spawn is not None:
                     setattr(os, _spawn_name, _make_posix_spawn(_real_spawn))
 
+        _preload("subprocess")
+        _on_import("subprocess", _patch_subprocess)
+
     # ---------------------------------------------- per-request HTTP tracking
-    import http.server as _http_server
+    def _patch_http_server(_http_server):
+        nonlocal _request_var
+        import contextvars
+        import re
 
-    _REQ_NUM_RE = re.compile(r"^\d+(?:\.w\d+)?$")
-    _real_parse_request = _http_server.BaseHTTPRequestHandler.parse_request
-    _real_handle_one_request = _http_server.BaseHTTPRequestHandler.handle_one_request
-    _real_handle = _http_server.BaseHTTPRequestHandler.handle
-    _real_finish = _http_server.BaseHTTPRequestHandler.finish
+        _request_var = contextvars.ContextVar("_doppel_request", default=None)
 
-    def _reset_req_token(handler):
-        tok = getattr(handler, "_doppel_ctx_token", None)
-        if tok is not None:
-            handler._doppel_ctx_token = None
+        _REQ_NUM_RE = re.compile(r"^\d+(?:\.w\d+)?$")
+        _real_parse_request = _http_server.BaseHTTPRequestHandler.parse_request
+        _real_handle_one_request = _http_server.BaseHTTPRequestHandler.handle_one_request
+        _real_handle = _http_server.BaseHTTPRequestHandler.handle
+        _real_finish = _http_server.BaseHTTPRequestHandler.finish
+
+        def _reset_req_token(handler):
+            tok = getattr(handler, "_doppel_ctx_token", None)
+            if tok is not None:
+                handler._doppel_ctx_token = None
+                try:
+                    _request_var.reset(tok)
+                except ValueError:
+                    pass
+
+        def _doppel_parse_request(self):
+            _reset_req_token(self)
+            ok = _real_parse_request(self)
+            if not ok:
+                return False
+            headers = getattr(self, "headers", None)
+            if headers is not None:
+                req_num = headers.get("Doppel-Request")
+                while "Doppel-Request" in headers:
+                    del headers["Doppel-Request"]
+                if req_num and _REQ_NUM_RE.match(req_num):
+                    _clock_request(req_num)
+                    if _request_streams_enabled:
+                        state = _RequestState(f"{_current_process_key}/request/{req_num}")
+                        self._doppel_ctx_token = _request_var.set(state)
+            return True
+
+        def _doppel_handle_one_request(self):
             try:
-                _request_var.reset(tok)
-            except ValueError:
-                pass
+                return _real_handle_one_request(self)
+            finally:
+                _reset_req_token(self)
 
-    def _doppel_parse_request(self):
-        _reset_req_token(self)
-        ok = _real_parse_request(self)
-        if not ok:
-            return False
-        headers = getattr(self, "headers", None)
-        if headers is not None:
-            req_num = headers.get("Doppel-Request")
-            while "Doppel-Request" in headers:
-                del headers["Doppel-Request"]
-            if req_num and _REQ_NUM_RE.match(req_num):
-                _clock_request(req_num)
-                if _request_streams_enabled:
-                    state = _RequestState(f"{_current_process_key}/request/{req_num}")
-                    self._doppel_ctx_token = _request_var.set(state)
-        return True
+        def _doppel_handle(self):
+            try:
+                return _real_handle(self)
+            finally:
+                _reset_req_token(self)
 
-    def _doppel_handle_one_request(self):
-        try:
-            return _real_handle_one_request(self)
-        finally:
-            _reset_req_token(self)
+        def _doppel_finish(self):
+            try:
+                return _real_finish(self)
+            finally:
+                _reset_req_token(self)
 
-    def _doppel_handle(self):
-        try:
-            return _real_handle(self)
-        finally:
-            _reset_req_token(self)
+        _http_server.BaseHTTPRequestHandler.parse_request = _doppel_parse_request
+        _http_server.BaseHTTPRequestHandler.handle_one_request = _doppel_handle_one_request
+        _http_server.BaseHTTPRequestHandler.handle = _doppel_handle
+        _http_server.BaseHTTPRequestHandler.finish = _doppel_finish
 
-    def _doppel_finish(self):
-        try:
-            return _real_finish(self)
-        finally:
-            _reset_req_token(self)
-
-    _http_server.BaseHTTPRequestHandler.parse_request = _doppel_parse_request
-    _http_server.BaseHTTPRequestHandler.handle_one_request = _doppel_handle_one_request
-    _http_server.BaseHTTPRequestHandler.handle = _doppel_handle
-    _http_server.BaseHTTPRequestHandler.finish = _doppel_finish
+    _preload("http.server")
+    _on_import("http.server", _patch_http_server)
 
     # --------------------------- outbound routing, real hosts & app socket
-    import socket as _socket_mod
-    import ssl as _ssl_mod
+    _socket_mod = None
+    _ssl_mod = None
+    _RealSocket = None
+    _DoppelSocket = None
+    _real_getaddrinfo = None
+    _real_socket_close = None
+    _real_wrap_socket = None
+    _real_load_default_certs = None
+    _real_set_default_verify_paths = None
+    _real_wrap_bio = None
+    _real_ssl_connect = None
+    _real_ssl_connect_ex = None
 
     _outbound_proxy = os.environ.get("DOPPEL_OUTBOUND_PROXY", "")
     _app_socket = os.environ.get("DOPPEL_APP_SOCKET", "")
@@ -1170,22 +1374,19 @@ def _install():
             return True
         return False
 
-    _RealSocket = _socket_mod.socket
-    _real_getaddrinfo = _socket_mod.getaddrinfo
-    _real_wrap_socket = _ssl_mod.SSLContext.wrap_socket
-    _real_load_default_certs = _ssl_mod.SSLContext.load_default_certs
-    _real_set_default_verify_paths = _ssl_mod.SSLContext.set_default_verify_paths
-    _real_wrap_bio = getattr(_ssl_mod.SSLContext, "wrap_bio", None)
-    _real_ssl_connect = _ssl_mod.SSLSocket.connect
-    _real_ssl_connect_ex = _ssl_mod.SSLSocket.connect_ex
-    _ssl_ca_lock = threading.Lock()
-    _ssl_ca_loaded = weakref.WeakKeyDictionary()
+    _ssl_ca_lock = _allocate_lock()
+    _ssl_ca_loaded = None
 
     def _ensure_doppel_ca(ctx):
+        nonlocal _ssl_ca_loaded
         ca = os.environ.get("SSL_CERT_FILE") or ""
         if not ca:
             return
         with _ssl_ca_lock:
+            if _ssl_ca_loaded is None:
+                import weakref
+
+                _ssl_ca_loaded = weakref.WeakKeyDictionary()
             try:
                 if _ssl_ca_loaded.get(ctx) == ca:
                     return
@@ -1202,11 +1403,6 @@ def _install():
                 _ssl_ca_loaded[ctx] = ca
             except TypeError:
                 pass
-
-    def _doppel_load_default_certs(self, purpose=_ssl_mod.Purpose.SERVER_AUTH):
-        _real_load_default_certs(self, purpose)
-        if purpose == _ssl_mod.Purpose.SERVER_AUTH:
-            _ensure_doppel_ca(self)
 
     def _doppel_set_default_verify_paths(self):
         _real_set_default_verify_paths(self)
@@ -1257,7 +1453,7 @@ def _install():
             return errno.ECONNREFUSED
         return _real_ssl_connect_ex(self, rewritten)
 
-    _synth_lock = threading.Lock()
+    _synth_lock = _allocate_lock()
     _synth_next = 0
     _SYNTH_MAX = 2 * 256 * 254
     _synth_fwd = {}
@@ -1357,8 +1553,7 @@ def _install():
             ls.close()
 
     _real_os_close = os.close
-    _real_socket_close = getattr(_socket_mod, "close", None)
-    _app_bind_lock = threading.RLock()
+    _app_bind_lock = _thread.RLock()
     _app_listener_owner = [None, None]
     _detached_win_listeners = {}
     _detached_unix_listeners = {}
@@ -1519,8 +1714,10 @@ def _install():
 
     # ---------------------------------------------- Windows named pipe bridge
     if os.name == "nt":
+        import collections
         import ctypes
         import ctypes.wintypes as _wt
+        import threading
 
         _k32 = ctypes.WinDLL("kernel32", use_last_error=True)
         _ULONG_PTR = ctypes.c_size_t
@@ -2088,572 +2285,624 @@ def _install():
                 return None, _report_blocked(host, port)
         return address, None
 
-    class _DoppelSocket(_RealSocket):
-        def __init__(self, family=-1, type=-1, proto=-1, fileno=None):
-            if fileno is not None and _WinNamedPipeServer is not None and _detached_win_listeners:
-                adopt_win = None
-                stale_win = None
-                with _app_bind_lock:
-                    entry = _detached_win_listeners.get(fileno)
-                    if entry is not None:
-                        srv, bound_addr, owns, token = entry
-                        del _detached_win_listeners[fileno]
-                        srv._detached_info = None
-                        if srv.reattach(fileno):
-                            adopt_win = (srv, bound_addr, owns, token)
-                        else:
-                            stale_win = (srv, owns, token)
-                if stale_win is not None:
-                    s_srv, s_owns, s_token = stale_win
-                    try:
-                        s_srv.close()
-                    except Exception:
-                        pass
-                    _release_listener_owner(s_owns, s_token)
-                if adopt_win is not None:
-                    srv, bound_addr, owns, token = adopt_win
+    def _patch_socket(mod):
+        nonlocal _socket_mod, _RealSocket, _DoppelSocket, _real_getaddrinfo, _real_socket_close
+        _socket_mod = mod
+        _RealSocket = mod.socket
+        _real_getaddrinfo = mod.getaddrinfo
+        _real_socket_close = getattr(mod, "close", None)
+
+        _real_getfqdn = getattr(mod, "getfqdn", None)
+        if _real_getfqdn is not None:
+            def _doppel_getfqdn(name=""):
+                raw = str(name or "").strip()
+                if raw == "" or _is_loopback_host(raw):
+                    return "localhost"
+                return _real_getfqdn(name)
+
+            mod.getfqdn = _doppel_getfqdn
+
+        if not (_outbound_proxy or _app_socket):
+            return
+
+        class _DoppelSocket(_RealSocket):
+            def __init__(self, family=-1, type=-1, proto=-1, fileno=None):
+                if fileno is not None and _WinNamedPipeServer is not None and _detached_win_listeners:
+                    adopt_win = None
+                    stale_win = None
                     with _app_bind_lock:
-                        orig_family = _app_listener_owner[0] if _app_listener_owner[1] is token else _socket_mod.AF_INET
-                    f_arg = orig_family if family == -1 else family
-                    t_arg = _socket_mod.SOCK_STREAM if type == -1 else type
-                    p_arg = 0 if proto == -1 else proto
-                    try:
-                        super().__init__(f_arg, t_arg, p_arg)
-                    except Exception:
-                        try:
-                            srv.detach(bound_addr, owns, token)
-                        except OSError:
-                            pass
-                        raise
-                    self._doppel_listener = None
-                    self._doppel_unix_lock_fd = None
-                    self._doppel_owns_listener = owns
-                    self._doppel_listener_token = token
-                    self._doppel_pipe_server = srv
-                    self._doppel_delegate = None
-                    self._doppel_detach_hook = None
-                    self._doppel_addr = bound_addr
-                    self._doppel_is_unix_conn = False
-                    self._doppel_pending_timeout = None
-                    self._doppel_has_pending_timeout = False
-                    self._doppel_listener_state = None
-                    self._doppel_finalizer = None
-                    self._doppel_delegate_state = None
-                    self._doppel_delegate_finalizer = None
-                    self._arm_listener_finalizer()
-                    return
-            if fileno is not None and _WinNamedPipeServer is None and _detached_unix_listeners:
-                adopt_unix = None
-                stale_unix = None
-                with _app_bind_lock:
-                    entry = _detached_unix_listeners.get(fileno)
-                    if entry is not None:
-                        lfd, bound_addr, owns, token, dev_ino = entry
-                        matched = False
-                        try:
-                            st = os.fstat(fileno)
-                            matched = (st.st_dev, st.st_ino) == dev_ino and _unix_fd_is_app_socket(fileno)
-                        except OSError:
-                            matched = False
-                        del _detached_unix_listeners[fileno]
-                        if matched:
-                            adopt_unix = (entry, lfd, bound_addr, owns, token)
-                        else:
-                            stale_unix = (lfd, owns, token)
-                if stale_unix is not None:
-                    s_lfd, s_owns, s_token = stale_unix
-                    try:
-                        _real_os_close(s_lfd)
-                    except OSError:
-                        pass
-                    _release_listener_owner(s_owns, s_token)
-                if adopt_unix is not None:
-                    entry, lfd, bound_addr, owns, token = adopt_unix
-                    with _app_bind_lock:
-                        orig_family = _app_listener_owner[0] if _app_listener_owner[1] is token else _socket_mod.AF_INET
-                    f_arg = orig_family if family == -1 else family
-                    t_arg = _socket_mod.SOCK_STREAM if type == -1 else type
-                    p_arg = 0 if proto == -1 else proto
-                    inited = False
-                    try:
-                        super().__init__(f_arg, t_arg, p_arg)
-                        inited = True
-                        u = _RealSocket(_socket_mod.AF_UNIX, _socket_mod.SOCK_STREAM, fileno=fileno)
-                    except Exception:
-                        if inited:
-                            try:
-                                super().close()
-                            except OSError:
-                                pass
-                        with _app_bind_lock:
-                            _detached_unix_listeners[fileno] = entry
-                        raise
-                    self._doppel_listener = u
-                    self._doppel_unix_lock_fd = lfd
-                    self._doppel_owns_listener = owns
-                    self._doppel_listener_token = token
-                    self._doppel_pipe_server = None
-                    self._doppel_delegate = None
-                    self._doppel_detach_hook = None
-                    self._doppel_addr = bound_addr
-                    self._doppel_is_unix_conn = False
-                    self._doppel_pending_timeout = None
-                    self._doppel_has_pending_timeout = False
-                    self._doppel_listener_state = None
-                    self._doppel_finalizer = None
-                    self._doppel_delegate_state = None
-                    self._doppel_delegate_finalizer = None
-                    self._arm_listener_finalizer()
-                    return
-            super().__init__(family, type, proto, fileno)
-            self._doppel_listener = None
-            self._doppel_unix_lock_fd = None
-            self._doppel_owns_listener = False
-            self._doppel_listener_token = None
-            self._doppel_pipe_server = None
-            self._doppel_delegate = None
-            self._doppel_detach_hook = None
-            self._doppel_addr = None
-            self._doppel_is_unix_conn = False
-            self._doppel_pending_timeout = None
-            self._doppel_has_pending_timeout = False
-            self._doppel_listener_state = None
-            self._doppel_finalizer = None
-            self._doppel_delegate_state = None
-            self._doppel_delegate_finalizer = None
-
-        def _arm_listener_finalizer(self):
-            self._disarm_listener_finalizer()
-            state = [
-                self._doppel_pipe_server,
-                self._doppel_listener,
-                self._doppel_unix_lock_fd,
-                self._doppel_owns_listener,
-                self._doppel_listener_token,
-            ]
-            fin = weakref.finalize(self, _cleanup_listener_state, state)
-            fin.atexit = False
-            self._doppel_listener_state = state
-            self._doppel_finalizer = fin
-
-        def _disarm_listener_finalizer(self):
-            state, self._doppel_listener_state = self._doppel_listener_state, None
-            fin, self._doppel_finalizer = self._doppel_finalizer, None
-            if state is not None:
-                state[:] = [None, None, None, False, None]
-            if fin is not None:
-                fin.detach()
-
-        def _arm_delegate_finalizer(self):
-            self._disarm_delegate_finalizer()
-            if self._doppel_delegate is not None and self._doppel_detach_hook is not None:
-                state = [self._doppel_delegate, self._doppel_detach_hook]
-                fin = weakref.finalize(self, _cleanup_delegate_state, state)
-                fin.atexit = False
-                self._doppel_delegate_state = state
-                self._doppel_delegate_finalizer = fin
-
-        def _disarm_delegate_finalizer(self):
-            state, self._doppel_delegate_state = self._doppel_delegate_state, None
-            fin, self._doppel_delegate_finalizer = self._doppel_delegate_finalizer, None
-            if state is not None:
-                state[:] = [None, None]
-            if fin is not None:
-                fin.detach()
-
-        def _apply_pending_timeout(self, target):
-            if self._doppel_has_pending_timeout:
-                target.settimeout(self._doppel_pending_timeout)
-
-        def fileno(self):
-            if self._doppel_pipe_server is not None:
-                return self._doppel_pipe_server.fileno()
-            if self._doppel_listener is not None:
-                return self._doppel_listener.fileno()
-            if self._doppel_delegate is not None:
-                return self._doppel_delegate.fileno()
-            return super().fileno()
-
-        def detach(self):
-            if self._doppel_pipe_server is not None:
-                self._disarm_listener_finalizer()
-                srv, self._doppel_pipe_server = self._doppel_pipe_server, None
-                owns = self._doppel_owns_listener
-                self._doppel_owns_listener = False
-                token, self._doppel_listener_token = self._doppel_listener_token, None
-                bound_addr, self._doppel_addr = self._doppel_addr, None
-                try:
-                    super().close()
-                except OSError:
-                    pass
-                return srv.detach(bound_addr, owns, token)
-            if self._doppel_delegate is not None:
-                self._disarm_delegate_finalizer()
-                d, self._doppel_delegate = self._doppel_delegate, None
-                detach_hook, self._doppel_detach_hook = self._doppel_detach_hook, None
-                if detach_hook is not None:
-                    detach_hook()
-                try:
-                    super().close()
-                except OSError:
-                    pass
-                return d.detach()
-            if self._doppel_listener is not None:
-                self._disarm_listener_finalizer()
-                u, self._doppel_listener = self._doppel_listener, None
-                lfd, self._doppel_unix_lock_fd = self._doppel_unix_lock_fd, None
-                owns = self._doppel_owns_listener
-                self._doppel_owns_listener = False
-                token, self._doppel_listener_token = self._doppel_listener_token, None
-                bound_addr, self._doppel_addr = self._doppel_addr, None
-                fd = u.detach()
-                dev_ino = None
-                try:
-                    st = os.fstat(fd)
-                    dev_ino = (st.st_dev, st.st_ino)
-                except OSError:
-                    dev_ino = None
-                if lfd is not None and dev_ino is not None:
-                    with _app_bind_lock:
-                        _detached_unix_listeners[fd] = (lfd, bound_addr, owns, token, dev_ino)
-                else:
-                    if lfd is not None:
-                        try:
-                            _real_os_close(lfd)
-                        except OSError:
-                            pass
-                    _release_listener_owner(owns, token)
-                try:
-                    super().close()
-                except OSError:
-                    pass
-                return fd
-            return super().detach()
-
-        def settimeout(self, value):
-            self._doppel_pending_timeout = value
-            self._doppel_has_pending_timeout = True
-            if self._doppel_pipe_server is not None:
-                self._doppel_pipe_server.settimeout(value)
-                return
-            if self._doppel_listener is not None:
-                self._doppel_listener.settimeout(value)
-                return
-            if self._doppel_delegate is not None:
-                self._doppel_delegate.settimeout(value)
-                return
-            super().settimeout(value)
-
-        def gettimeout(self):
-            if self._doppel_pipe_server is not None:
-                return self._doppel_pipe_server.gettimeout()
-            if self._doppel_listener is not None:
-                return self._doppel_listener.gettimeout()
-            if self._doppel_delegate is not None:
-                return self._doppel_delegate.gettimeout()
-            return super().gettimeout()
-
-        def setblocking(self, flag):
-            self._doppel_pending_timeout = None if flag else 0.0
-            self._doppel_has_pending_timeout = True
-            if self._doppel_pipe_server is not None:
-                self._doppel_pipe_server.setblocking(flag)
-                return
-            if self._doppel_listener is not None:
-                self._doppel_listener.setblocking(flag)
-                return
-            if self._doppel_delegate is not None:
-                self._doppel_delegate.setblocking(flag)
-                return
-            super().setblocking(flag)
-
-        def setsockopt(self, level, optname, value, *args):
-            if level == _socket_mod.IPPROTO_TCP and (
-                self._doppel_pipe_server is not None
-                or self._doppel_listener is not None
-                or self._doppel_is_unix_conn
-                or self._doppel_delegate is not None
-            ):
-                return None
-            if self._doppel_pipe_server is not None:
-                return None
-            if self._doppel_listener is not None:
-                try:
-                    return self._doppel_listener.setsockopt(level, optname, value, *args)
-                except OSError:
-                    return None
-            if self._doppel_delegate is not None:
-                try:
-                    return self._doppel_delegate.setsockopt(level, optname, value, *args)
-                except OSError:
-                    return None
-            if self._doppel_is_unix_conn:
-                try:
-                    return super().setsockopt(level, optname, value, *args)
-                except OSError:
-                    return None
-            return super().setsockopt(level, optname, value, *args)
-
-        def getsockopt(self, level, optname, *args):
-            if self._doppel_delegate is not None:
-                try:
-                    return self._doppel_delegate.getsockopt(level, optname, *args)
-                except OSError:
-                    if level == _socket_mod.IPPROTO_TCP:
-                        return super().getsockopt(level, optname, *args)
-                    raise
-            if self._doppel_listener is not None:
-                try:
-                    return self._doppel_listener.getsockopt(level, optname, *args)
-                except OSError:
-                    if level == _socket_mod.IPPROTO_TCP:
-                        return super().getsockopt(level, optname, *args)
-                    raise
-            if self._doppel_is_unix_conn:
-                try:
-                    return super().getsockopt(level, optname, *args)
-                except OSError:
-                    if level == _socket_mod.IPPROTO_TCP:
-                        if args:
-                            if args[0] < 0 or args[0] > 1024:
-                                raise OSError(errno.EINVAL, "getsockopt buflen out of range")
-                            if args[0] > 0:
-                                return bytes(args[0])
-                        return 0
-                    raise
-            return super().getsockopt(level, optname, *args)
-
-        def getsockname(self):
-            if self._doppel_addr is not None:
-                return self._doppel_addr
-            if self._doppel_delegate is not None:
-                return self._doppel_delegate.getsockname()
-            return super().getsockname()
-
-        def getpeername(self):
-            if self._doppel_is_unix_conn:
-                return ("127.0.0.1", 0)
-            if self._doppel_delegate is not None:
-                return ("127.0.0.1", 0)
-            return super().getpeername()
-
-        def bind(self, address):
-            sock_type = self.type & ~getattr(_socket_mod, "SOCK_NONBLOCK", 0) & ~getattr(_socket_mod, "SOCK_CLOEXEC", 0)
-            if (
-                _app_socket
-                and not _in_container
-                and _app_port is not None
-                and self.family in (_socket_mod.AF_INET, _socket_mod.AF_INET6)
-                and sock_type == _socket_mod.SOCK_STREAM
-                and isinstance(address, tuple)
-                and len(address) >= 2
-                and address[1] == _app_port
-                and _is_loopback_host(address[0])
-            ):
-                host = address[0] or ("127.0.0.1" if self.family == _socket_mod.AF_INET else "::1")
-                bound_addr = (host, _app_port) if self.family == _socket_mod.AF_INET else (host, _app_port, 0, 0)
-                with _app_bind_lock:
-                    if _WinNamedPipeServer is None:
-                        _reap_detached_unix_listeners_unlocked()
-                    if _app_listener_owner[0] is not None:
-                        if _app_listener_owner[0] != self.family:
-                            raise OSError(errno.EADDRNOTAVAIL, "Address already bound on another address family")
-                        raise OSError(errno.EADDRINUSE, "Address already in use")
-                    if _WinNamedPipeServer is not None:
-                        srv = _WinNamedPipeServer(_app_socket)
-                        self._apply_pending_timeout(srv)
-                        self._doppel_pipe_server = srv
-                    else:
-                        import fcntl as _fcntl_mod
-                        lock_fd = os.open(_app_socket + ".lock", os.O_CREAT | os.O_RDWR | getattr(os, "O_CLOEXEC", 0), 0o600)
-                        try:
-                            try:
-                                _fcntl_mod.flock(lock_fd, _fcntl_mod.LOCK_EX | _fcntl_mod.LOCK_NB)
-                            except OSError as exc:
-                                if exc.errno in (errno.EAGAIN, errno.EWOULDBLOCK, errno.EACCES):
-                                    raise OSError(errno.EADDRINUSE, "Address already in use")
-                                raise
-                            probe = _RealSocket(_socket_mod.AF_UNIX, _socket_mod.SOCK_STREAM)
-                            try:
-                                probe.settimeout(0.2)
-                                probe.connect(_app_socket)
-                            except FileNotFoundError:
-                                pass
-                            except ConnectionRefusedError:
-                                try:
-                                    os.unlink(_app_socket)
-                                except OSError:
-                                    pass
-                            except (OSError, BlockingIOError):
-                                raise OSError(errno.EADDRINUSE, "Address already in use")
+                        entry = _detached_win_listeners.get(fileno)
+                        if entry is not None:
+                            srv, bound_addr, owns, token = entry
+                            del _detached_win_listeners[fileno]
+                            srv._detached_info = None
+                            if srv.reattach(fileno):
+                                adopt_win = (srv, bound_addr, owns, token)
                             else:
-                                raise OSError(errno.EADDRINUSE, "Address already in use")
-                            finally:
-                                probe.close()
-                            u = _RealSocket(_socket_mod.AF_UNIX, _socket_mod.SOCK_STREAM)
-                            try:
-                                u.bind(_app_socket)
-                            except Exception:
-                                u.close()
-                                raise
-                            self._apply_pending_timeout(u)
-                            self._doppel_listener = u
-                            self._doppel_unix_lock_fd = lock_fd
+                                stale_win = (srv, owns, token)
+                    if stale_win is not None:
+                        s_srv, s_owns, s_token = stale_win
+                        try:
+                            s_srv.close()
+                        except Exception:
+                            pass
+                        _release_listener_owner(s_owns, s_token)
+                    if adopt_win is not None:
+                        srv, bound_addr, owns, token = adopt_win
+                        with _app_bind_lock:
+                            orig_family = _app_listener_owner[0] if _app_listener_owner[1] is token else _socket_mod.AF_INET
+                        f_arg = orig_family if family == -1 else family
+                        t_arg = _socket_mod.SOCK_STREAM if type == -1 else type
+                        p_arg = 0 if proto == -1 else proto
+                        try:
+                            super().__init__(f_arg, t_arg, p_arg)
                         except Exception:
                             try:
-                                _real_os_close(lock_fd)
+                                srv.detach(bound_addr, owns, token)
                             except OSError:
                                 pass
                             raise
-                    token = object()
-                    self._doppel_addr = bound_addr
-                    self._doppel_owns_listener = True
-                    self._doppel_listener_token = token
-                    _app_listener_owner[0] = self.family
-                    _app_listener_owner[1] = token
-                    self._arm_listener_finalizer()
-                return None
-            return super().bind(address)
-
-        def listen(self, backlog=128):
-            if self._doppel_pipe_server is not None:
-                self._doppel_pipe_server.listen()
-                return None
-            if self._doppel_listener is not None:
-                return self._doppel_listener.listen(backlog)
-            return super().listen(backlog)
-
-        def accept(self):
-            if self._doppel_pipe_server is not None:
-                sock, detach_hook = self._doppel_pipe_server.accept()
-                try:
-                    conn = _DoppelSocket(self.family, _socket_mod.SOCK_STREAM)
-                except Exception:
-                    try:
-                        sock.close()
-                    except OSError:
-                        pass
-                    try:
-                        detach_hook()
-                    except Exception:
-                        pass
-                    raise
-                conn._doppel_delegate = sock
-                conn._doppel_detach_hook = detach_hook
-                conn._doppel_addr = self._doppel_addr
-                conn._arm_delegate_finalizer()
-                return conn, ("127.0.0.1", 0)
-            if self._doppel_listener is not None:
-                raw, _ = self._doppel_listener.accept()
-                conn = _DoppelSocket(_socket_mod.AF_UNIX, _socket_mod.SOCK_STREAM, fileno=raw.detach())
-                conn._doppel_is_unix_conn = True
-                conn._doppel_addr = self._doppel_addr
-                return conn, ("127.0.0.1", 0)
-            return super().accept()
-
-        def _connect_app_socket(self):
-            if _win_dial_pipe_socket is not None:
-                sock, detach_hook = _win_dial_pipe_socket(_app_socket)
-                self._apply_pending_timeout(sock)
-                self._doppel_delegate = sock
-                self._doppel_detach_hook = detach_hook
-                self._arm_delegate_finalizer()
-            else:
-                u = _RealSocket(_socket_mod.AF_UNIX, _socket_mod.SOCK_STREAM)
-                self._apply_pending_timeout(u)
-                self._doppel_delegate = u
-                try:
-                    u.connect(_app_socket)
-                except BlockingIOError:
-                    raise
-                except Exception:
-                    self._doppel_delegate = None
-                    u.close()
-                    raise
-
-        def _rewrite_connect(self, address):
-            return _rewrite_connect_addr(self.family, address)
-
-        def connect(self, address):
-            rewritten, action = self._rewrite_connect(address)
-            if action == "app":
-                self._connect_app_socket()
-                return None
-            if isinstance(action, Exception):
-                raise action
-            return super().connect(rewritten)
-
-        def connect_ex(self, address):
-            try:
-                self.connect(address)
-                return 0
-            except OSError as exc:
-                return exc.errno or errno.ECONNREFUSED
-
-        def send(self, data, flags=0):
-            if self._doppel_delegate is not None:
-                return self._doppel_delegate.send(data, flags)
-            return super().send(data, flags)
-
-        def sendall(self, data, flags=0):
-            if self._doppel_delegate is not None:
-                return self._doppel_delegate.sendall(data, flags)
-            return super().sendall(data, flags)
-
-        def recv(self, bufsize, flags=0):
-            if self._doppel_delegate is not None:
-                return self._doppel_delegate.recv(bufsize, flags)
-            return super().recv(bufsize, flags)
-
-        def recv_into(self, buffer, nbytes=0, flags=0):
-            if self._doppel_delegate is not None:
-                return self._doppel_delegate.recv_into(buffer, nbytes, flags)
-            return super().recv_into(buffer, nbytes, flags)
-
-        def shutdown(self, how):
-            if self._doppel_delegate is not None:
-                return self._doppel_delegate.shutdown(how)
-            return super().shutdown(how)
-
-        def _real_close(self):
-            self._disarm_listener_finalizer()
-            self._disarm_delegate_finalizer()
-            detach_hook, self._doppel_detach_hook = self._doppel_detach_hook, None
-            if self._doppel_pipe_server is not None:
-                srv, self._doppel_pipe_server = self._doppel_pipe_server, None
-                owns = self._doppel_owns_listener
-                self._doppel_owns_listener = False
-                token, self._doppel_listener_token = self._doppel_listener_token, None
-                try:
-                    srv.close()
-                finally:
-                    _release_listener_owner(owns, token)
-            if self._doppel_listener is not None:
-                u, self._doppel_listener = self._doppel_listener, None
-                lfd, self._doppel_unix_lock_fd = self._doppel_unix_lock_fd, None
-                owns = self._doppel_owns_listener
-                self._doppel_owns_listener = False
-                token, self._doppel_listener_token = self._doppel_listener_token, None
-                try:
-                    u.close()
-                finally:
-                    if lfd is not None:
+                        self._doppel_listener = None
+                        self._doppel_unix_lock_fd = None
+                        self._doppel_owns_listener = owns
+                        self._doppel_listener_token = token
+                        self._doppel_pipe_server = srv
+                        self._doppel_delegate = None
+                        self._doppel_detach_hook = None
+                        self._doppel_addr = bound_addr
+                        self._doppel_is_unix_conn = False
+                        self._doppel_pending_timeout = None
+                        self._doppel_has_pending_timeout = False
+                        self._doppel_listener_state = None
+                        self._doppel_finalizer = None
+                        self._doppel_delegate_state = None
+                        self._doppel_delegate_finalizer = None
+                        self._arm_listener_finalizer()
+                        return
+                if fileno is not None and _WinNamedPipeServer is None and _detached_unix_listeners:
+                    adopt_unix = None
+                    stale_unix = None
+                    with _app_bind_lock:
+                        entry = _detached_unix_listeners.get(fileno)
+                        if entry is not None:
+                            lfd, bound_addr, owns, token, dev_ino = entry
+                            matched = False
+                            try:
+                                st = os.fstat(fileno)
+                                matched = (st.st_dev, st.st_ino) == dev_ino and _unix_fd_is_app_socket(fileno)
+                            except OSError:
+                                matched = False
+                            del _detached_unix_listeners[fileno]
+                            if matched:
+                                adopt_unix = (entry, lfd, bound_addr, owns, token)
+                            else:
+                                stale_unix = (lfd, owns, token)
+                    if stale_unix is not None:
+                        s_lfd, s_owns, s_token = stale_unix
                         try:
-                            _real_os_close(lfd)
+                            _real_os_close(s_lfd)
                         except OSError:
                             pass
-                    _release_listener_owner(owns, token)
-            if self._doppel_delegate is not None:
-                d, self._doppel_delegate = self._doppel_delegate, None
-                try:
-                    d.close()
-                finally:
+                        _release_listener_owner(s_owns, s_token)
+                    if adopt_unix is not None:
+                        entry, lfd, bound_addr, owns, token = adopt_unix
+                        with _app_bind_lock:
+                            orig_family = _app_listener_owner[0] if _app_listener_owner[1] is token else _socket_mod.AF_INET
+                        f_arg = orig_family if family == -1 else family
+                        t_arg = _socket_mod.SOCK_STREAM if type == -1 else type
+                        p_arg = 0 if proto == -1 else proto
+                        inited = False
+                        try:
+                            super().__init__(f_arg, t_arg, p_arg)
+                            inited = True
+                            u = _RealSocket(_socket_mod.AF_UNIX, _socket_mod.SOCK_STREAM, fileno=fileno)
+                        except Exception:
+                            if inited:
+                                try:
+                                    super().close()
+                                except OSError:
+                                    pass
+                            with _app_bind_lock:
+                                _detached_unix_listeners[fileno] = entry
+                            raise
+                        self._doppel_listener = u
+                        self._doppel_unix_lock_fd = lfd
+                        self._doppel_owns_listener = owns
+                        self._doppel_listener_token = token
+                        self._doppel_pipe_server = None
+                        self._doppel_delegate = None
+                        self._doppel_detach_hook = None
+                        self._doppel_addr = bound_addr
+                        self._doppel_is_unix_conn = False
+                        self._doppel_pending_timeout = None
+                        self._doppel_has_pending_timeout = False
+                        self._doppel_listener_state = None
+                        self._doppel_finalizer = None
+                        self._doppel_delegate_state = None
+                        self._doppel_delegate_finalizer = None
+                        self._arm_listener_finalizer()
+                        return
+                super().__init__(family, type, proto, fileno)
+                self._doppel_listener = None
+                self._doppel_unix_lock_fd = None
+                self._doppel_owns_listener = False
+                self._doppel_listener_token = None
+                self._doppel_pipe_server = None
+                self._doppel_delegate = None
+                self._doppel_detach_hook = None
+                self._doppel_addr = None
+                self._doppel_is_unix_conn = False
+                self._doppel_pending_timeout = None
+                self._doppel_has_pending_timeout = False
+                self._doppel_listener_state = None
+                self._doppel_finalizer = None
+                self._doppel_delegate_state = None
+                self._doppel_delegate_finalizer = None
+
+            def _arm_listener_finalizer(self):
+                self._disarm_listener_finalizer()
+                state = [
+                    self._doppel_pipe_server,
+                    self._doppel_listener,
+                    self._doppel_unix_lock_fd,
+                    self._doppel_owns_listener,
+                    self._doppel_listener_token,
+                ]
+                import weakref
+
+                fin = weakref.finalize(self, _cleanup_listener_state, state)
+                fin.atexit = False
+                self._doppel_listener_state = state
+                self._doppel_finalizer = fin
+
+            def _disarm_listener_finalizer(self):
+                state, self._doppel_listener_state = self._doppel_listener_state, None
+                fin, self._doppel_finalizer = self._doppel_finalizer, None
+                if state is not None:
+                    state[:] = [None, None, None, False, None]
+                if fin is not None:
+                    fin.detach()
+
+            def _arm_delegate_finalizer(self):
+                self._disarm_delegate_finalizer()
+                if self._doppel_delegate is not None and self._doppel_detach_hook is not None:
+                    import weakref
+
+                    state = [self._doppel_delegate, self._doppel_detach_hook]
+                    fin = weakref.finalize(self, _cleanup_delegate_state, state)
+                    fin.atexit = False
+                    self._doppel_delegate_state = state
+                    self._doppel_delegate_finalizer = fin
+
+            def _disarm_delegate_finalizer(self):
+                state, self._doppel_delegate_state = self._doppel_delegate_state, None
+                fin, self._doppel_delegate_finalizer = self._doppel_delegate_finalizer, None
+                if state is not None:
+                    state[:] = [None, None]
+                if fin is not None:
+                    fin.detach()
+
+            def _apply_pending_timeout(self, target):
+                if self._doppel_has_pending_timeout:
+                    target.settimeout(self._doppel_pending_timeout)
+
+            def fileno(self):
+                if self._doppel_pipe_server is not None:
+                    return self._doppel_pipe_server.fileno()
+                if self._doppel_listener is not None:
+                    return self._doppel_listener.fileno()
+                if self._doppel_delegate is not None:
+                    return self._doppel_delegate.fileno()
+                return super().fileno()
+
+            def detach(self):
+                if self._doppel_pipe_server is not None:
+                    self._disarm_listener_finalizer()
+                    srv, self._doppel_pipe_server = self._doppel_pipe_server, None
+                    owns = self._doppel_owns_listener
+                    self._doppel_owns_listener = False
+                    token, self._doppel_listener_token = self._doppel_listener_token, None
+                    bound_addr, self._doppel_addr = self._doppel_addr, None
+                    try:
+                        super().close()
+                    except OSError:
+                        pass
+                    return srv.detach(bound_addr, owns, token)
+                if self._doppel_delegate is not None:
+                    self._disarm_delegate_finalizer()
+                    d, self._doppel_delegate = self._doppel_delegate, None
+                    detach_hook, self._doppel_detach_hook = self._doppel_detach_hook, None
                     if detach_hook is not None:
+                        detach_hook()
+                    try:
+                        super().close()
+                    except OSError:
+                        pass
+                    return d.detach()
+                if self._doppel_listener is not None:
+                    self._disarm_listener_finalizer()
+                    u, self._doppel_listener = self._doppel_listener, None
+                    lfd, self._doppel_unix_lock_fd = self._doppel_unix_lock_fd, None
+                    owns = self._doppel_owns_listener
+                    self._doppel_owns_listener = False
+                    token, self._doppel_listener_token = self._doppel_listener_token, None
+                    bound_addr, self._doppel_addr = self._doppel_addr, None
+                    fd = u.detach()
+                    dev_ino = None
+                    try:
+                        st = os.fstat(fd)
+                        dev_ino = (st.st_dev, st.st_ino)
+                    except OSError:
+                        dev_ino = None
+                    if lfd is not None and dev_ino is not None:
+                        with _app_bind_lock:
+                            _detached_unix_listeners[fd] = (lfd, bound_addr, owns, token, dev_ino)
+                    else:
+                        if lfd is not None:
+                            try:
+                                _real_os_close(lfd)
+                            except OSError:
+                                pass
+                        _release_listener_owner(owns, token)
+                    try:
+                        super().close()
+                    except OSError:
+                        pass
+                    return fd
+                return super().detach()
+
+            def settimeout(self, value):
+                self._doppel_pending_timeout = value
+                self._doppel_has_pending_timeout = True
+                if self._doppel_pipe_server is not None:
+                    self._doppel_pipe_server.settimeout(value)
+                    return
+                if self._doppel_listener is not None:
+                    self._doppel_listener.settimeout(value)
+                    return
+                if self._doppel_delegate is not None:
+                    self._doppel_delegate.settimeout(value)
+                    return
+                super().settimeout(value)
+
+            def gettimeout(self):
+                if self._doppel_pipe_server is not None:
+                    return self._doppel_pipe_server.gettimeout()
+                if self._doppel_listener is not None:
+                    return self._doppel_listener.gettimeout()
+                if self._doppel_delegate is not None:
+                    return self._doppel_delegate.gettimeout()
+                return super().gettimeout()
+
+            def setblocking(self, flag):
+                self._doppel_pending_timeout = None if flag else 0.0
+                self._doppel_has_pending_timeout = True
+                if self._doppel_pipe_server is not None:
+                    self._doppel_pipe_server.setblocking(flag)
+                    return
+                if self._doppel_listener is not None:
+                    self._doppel_listener.setblocking(flag)
+                    return
+                if self._doppel_delegate is not None:
+                    self._doppel_delegate.setblocking(flag)
+                    return
+                super().setblocking(flag)
+
+            def setsockopt(self, level, optname, value, *args):
+                if level == _socket_mod.IPPROTO_TCP and (
+                    self._doppel_pipe_server is not None
+                    or self._doppel_listener is not None
+                    or self._doppel_is_unix_conn
+                    or self._doppel_delegate is not None
+                ):
+                    return None
+                if self._doppel_pipe_server is not None:
+                    return None
+                if self._doppel_listener is not None:
+                    try:
+                        return self._doppel_listener.setsockopt(level, optname, value, *args)
+                    except OSError:
+                        return None
+                if self._doppel_delegate is not None:
+                    try:
+                        return self._doppel_delegate.setsockopt(level, optname, value, *args)
+                    except OSError:
+                        return None
+                if self._doppel_is_unix_conn:
+                    try:
+                        return super().setsockopt(level, optname, value, *args)
+                    except OSError:
+                        return None
+                return super().setsockopt(level, optname, value, *args)
+
+            def getsockopt(self, level, optname, *args):
+                if self._doppel_delegate is not None:
+                    try:
+                        return self._doppel_delegate.getsockopt(level, optname, *args)
+                    except OSError:
+                        if level == _socket_mod.IPPROTO_TCP:
+                            return super().getsockopt(level, optname, *args)
+                        raise
+                if self._doppel_listener is not None:
+                    try:
+                        return self._doppel_listener.getsockopt(level, optname, *args)
+                    except OSError:
+                        if level == _socket_mod.IPPROTO_TCP:
+                            return super().getsockopt(level, optname, *args)
+                        raise
+                if self._doppel_is_unix_conn:
+                    try:
+                        return super().getsockopt(level, optname, *args)
+                    except OSError:
+                        if level == _socket_mod.IPPROTO_TCP:
+                            if args:
+                                if args[0] < 0 or args[0] > 1024:
+                                    raise OSError(errno.EINVAL, "getsockopt buflen out of range")
+                                if args[0] > 0:
+                                    return bytes(args[0])
+                            return 0
+                        raise
+                return super().getsockopt(level, optname, *args)
+
+            def getsockname(self):
+                if self._doppel_addr is not None:
+                    return self._doppel_addr
+                if self._doppel_delegate is not None:
+                    return self._doppel_delegate.getsockname()
+                return super().getsockname()
+
+            def getpeername(self):
+                if self._doppel_is_unix_conn:
+                    return ("127.0.0.1", 0)
+                if self._doppel_delegate is not None:
+                    return ("127.0.0.1", 0)
+                return super().getpeername()
+
+            def bind(self, address):
+                sock_type = self.type & ~getattr(_socket_mod, "SOCK_NONBLOCK", 0) & ~getattr(_socket_mod, "SOCK_CLOEXEC", 0)
+                if (
+                    _app_socket
+                    and not _in_container
+                    and _app_port is not None
+                    and self.family in (_socket_mod.AF_INET, _socket_mod.AF_INET6)
+                    and sock_type == _socket_mod.SOCK_STREAM
+                    and isinstance(address, tuple)
+                    and len(address) >= 2
+                    and address[1] == _app_port
+                    and _is_loopback_host(address[0])
+                ):
+                    host = address[0] or ("127.0.0.1" if self.family == _socket_mod.AF_INET else "::1")
+                    bound_addr = (host, _app_port) if self.family == _socket_mod.AF_INET else (host, _app_port, 0, 0)
+                    with _app_bind_lock:
+                        if _WinNamedPipeServer is None:
+                            _reap_detached_unix_listeners_unlocked()
+                        if _app_listener_owner[0] is not None:
+                            if _app_listener_owner[0] != self.family:
+                                raise OSError(errno.EADDRNOTAVAIL, "Address already bound on another address family")
+                            raise OSError(errno.EADDRINUSE, "Address already in use")
+                        if _WinNamedPipeServer is not None:
+                            srv = _WinNamedPipeServer(_app_socket)
+                            self._apply_pending_timeout(srv)
+                            self._doppel_pipe_server = srv
+                        else:
+                            import fcntl as _fcntl_mod
+                            lock_fd = os.open(_app_socket + ".lock", os.O_CREAT | os.O_RDWR | getattr(os, "O_CLOEXEC", 0), 0o600)
+                            try:
+                                try:
+                                    _fcntl_mod.flock(lock_fd, _fcntl_mod.LOCK_EX | _fcntl_mod.LOCK_NB)
+                                except OSError as exc:
+                                    if exc.errno in (errno.EAGAIN, errno.EWOULDBLOCK, errno.EACCES):
+                                        raise OSError(errno.EADDRINUSE, "Address already in use")
+                                    raise
+                                probe = _RealSocket(_socket_mod.AF_UNIX, _socket_mod.SOCK_STREAM)
+                                try:
+                                    probe.settimeout(0.2)
+                                    probe.connect(_app_socket)
+                                except FileNotFoundError:
+                                    pass
+                                except ConnectionRefusedError:
+                                    try:
+                                        os.unlink(_app_socket)
+                                    except OSError:
+                                        pass
+                                except (OSError, BlockingIOError):
+                                    raise OSError(errno.EADDRINUSE, "Address already in use")
+                                else:
+                                    raise OSError(errno.EADDRINUSE, "Address already in use")
+                                finally:
+                                    probe.close()
+                                u = _RealSocket(_socket_mod.AF_UNIX, _socket_mod.SOCK_STREAM)
+                                try:
+                                    u.bind(_app_socket)
+                                except Exception:
+                                    u.close()
+                                    raise
+                                self._apply_pending_timeout(u)
+                                self._doppel_listener = u
+                                self._doppel_unix_lock_fd = lock_fd
+                            except Exception:
+                                try:
+                                    _real_os_close(lock_fd)
+                                except OSError:
+                                    pass
+                                raise
+                        token = object()
+                        self._doppel_addr = bound_addr
+                        self._doppel_owns_listener = True
+                        self._doppel_listener_token = token
+                        _app_listener_owner[0] = self.family
+                        _app_listener_owner[1] = token
+                        self._arm_listener_finalizer()
+                    return None
+                return super().bind(address)
+
+            def listen(self, backlog=128):
+                if self._doppel_pipe_server is not None:
+                    self._doppel_pipe_server.listen()
+                    return None
+                if self._doppel_listener is not None:
+                    return self._doppel_listener.listen(backlog)
+                return super().listen(backlog)
+
+            def accept(self):
+                if self._doppel_pipe_server is not None:
+                    sock, detach_hook = self._doppel_pipe_server.accept()
+                    try:
+                        conn = _DoppelSocket(self.family, _socket_mod.SOCK_STREAM)
+                    except Exception:
+                        try:
+                            sock.close()
+                        except OSError:
+                            pass
                         try:
                             detach_hook()
                         except Exception:
                             pass
-            super()._real_close()
+                        raise
+                    conn._doppel_delegate = sock
+                    conn._doppel_detach_hook = detach_hook
+                    conn._doppel_addr = self._doppel_addr
+                    conn._arm_delegate_finalizer()
+                    return conn, ("127.0.0.1", 0)
+                if self._doppel_listener is not None:
+                    raw, _ = self._doppel_listener.accept()
+                    conn = _DoppelSocket(_socket_mod.AF_UNIX, _socket_mod.SOCK_STREAM, fileno=raw.detach())
+                    conn._doppel_is_unix_conn = True
+                    conn._doppel_addr = self._doppel_addr
+                    return conn, ("127.0.0.1", 0)
+                return super().accept()
+
+            def _connect_app_socket(self):
+                if _win_dial_pipe_socket is not None:
+                    sock, detach_hook = _win_dial_pipe_socket(_app_socket)
+                    self._apply_pending_timeout(sock)
+                    self._doppel_delegate = sock
+                    self._doppel_detach_hook = detach_hook
+                    self._arm_delegate_finalizer()
+                else:
+                    u = _RealSocket(_socket_mod.AF_UNIX, _socket_mod.SOCK_STREAM)
+                    self._apply_pending_timeout(u)
+                    self._doppel_delegate = u
+                    try:
+                        u.connect(_app_socket)
+                    except BlockingIOError:
+                        raise
+                    except Exception:
+                        self._doppel_delegate = None
+                        u.close()
+                        raise
+
+            def _rewrite_connect(self, address):
+                return _rewrite_connect_addr(self.family, address)
+
+            def connect(self, address):
+                rewritten, action = self._rewrite_connect(address)
+                if action == "app":
+                    self._connect_app_socket()
+                    return None
+                if isinstance(action, Exception):
+                    raise action
+                return super().connect(rewritten)
+
+            def connect_ex(self, address):
+                try:
+                    self.connect(address)
+                    return 0
+                except OSError as exc:
+                    return exc.errno or errno.ECONNREFUSED
+
+            def send(self, data, flags=0):
+                if self._doppel_delegate is not None:
+                    return self._doppel_delegate.send(data, flags)
+                return super().send(data, flags)
+
+            def sendall(self, data, flags=0):
+                if self._doppel_delegate is not None:
+                    return self._doppel_delegate.sendall(data, flags)
+                return super().sendall(data, flags)
+
+            def recv(self, bufsize, flags=0):
+                if self._doppel_delegate is not None:
+                    return self._doppel_delegate.recv(bufsize, flags)
+                return super().recv(bufsize, flags)
+
+            def recv_into(self, buffer, nbytes=0, flags=0):
+                if self._doppel_delegate is not None:
+                    return self._doppel_delegate.recv_into(buffer, nbytes, flags)
+                return super().recv_into(buffer, nbytes, flags)
+
+            def shutdown(self, how):
+                if self._doppel_delegate is not None:
+                    return self._doppel_delegate.shutdown(how)
+                return super().shutdown(how)
+
+            def _real_close(self):
+                self._disarm_listener_finalizer()
+                self._disarm_delegate_finalizer()
+                detach_hook, self._doppel_detach_hook = self._doppel_detach_hook, None
+                if self._doppel_pipe_server is not None:
+                    srv, self._doppel_pipe_server = self._doppel_pipe_server, None
+                    owns = self._doppel_owns_listener
+                    self._doppel_owns_listener = False
+                    token, self._doppel_listener_token = self._doppel_listener_token, None
+                    try:
+                        srv.close()
+                    finally:
+                        _release_listener_owner(owns, token)
+                if self._doppel_listener is not None:
+                    u, self._doppel_listener = self._doppel_listener, None
+                    lfd, self._doppel_unix_lock_fd = self._doppel_unix_lock_fd, None
+                    owns = self._doppel_owns_listener
+                    self._doppel_owns_listener = False
+                    token, self._doppel_listener_token = self._doppel_listener_token, None
+                    try:
+                        u.close()
+                    finally:
+                        if lfd is not None:
+                            try:
+                                _real_os_close(lfd)
+                            except OSError:
+                                pass
+                        _release_listener_owner(owns, token)
+                if self._doppel_delegate is not None:
+                    d, self._doppel_delegate = self._doppel_delegate, None
+                    try:
+                        d.close()
+                    finally:
+                        if detach_hook is not None:
+                            try:
+                                detach_hook()
+                            except Exception:
+                                pass
+                super()._real_close()
+
+        mod.socket = _DoppelSocket
+        mod.getaddrinfo = _doppel_getaddrinfo
+        if _app_socket and not _in_container:
+            if _WinNamedPipeServer is not None:
+                def _patch_proactor(_windows_events):
+                    IocpProactor = _windows_events.IocpProactor
+                    _real_accept = IocpProactor.accept
+
+                    async def _accept_pipe(proactor, listener):
+                        # The listener fd is the connected wake socket, so AcceptEx
+                        # cannot accept on it. Leave the byte queued for accept().
+                        await proactor.recv(listener, 1, _socket_mod.MSG_PEEK)
+                        conn, addr = listener.accept()
+                        conn.settimeout(listener.gettimeout())
+                        return conn, addr
+
+                    def _proactor_accept(proactor, listener):
+                        if getattr(listener, "_doppel_pipe_server", None) is not None:
+                            return proactor._loop.create_task(_accept_pipe(proactor, listener))
+                        return _real_accept(proactor, listener)
+
+                    IocpProactor.accept = _proactor_accept
+
+                _preload("asyncio.windows_events")
+                _on_import("asyncio.windows_events", _patch_proactor)
+            if _real_socket_close is not None:
+                mod.close = _doppel_socket_close
 
     def _doppel_getaddrinfo(host, port, family=0, type=0, proto=0, flags=0):
         port_num = None
@@ -2713,54 +2962,78 @@ def _install():
                     return [(_socket_mod.AF_INET, stype, sproto, "", (ip, port_num))]
         return _real_getaddrinfo(host, port, family, type, proto, flags)
 
-    _real_getfqdn = getattr(_socket_mod, "getfqdn", None)
-    if _real_getfqdn is not None:
-        def _doppel_getfqdn(name=""):
-            raw = str(name or "").strip()
-            if raw == "" or _is_loopback_host(raw):
-                return "localhost"
-            return _real_getfqdn(name)
+    def _patch_ssl(mod):
+        nonlocal _ssl_mod, _real_wrap_socket, _real_load_default_certs, _real_set_default_verify_paths
+        nonlocal _real_wrap_bio, _real_ssl_connect, _real_ssl_connect_ex
+        _ssl_mod = mod
+        _real_wrap_socket = mod.SSLContext.wrap_socket
+        _real_load_default_certs = mod.SSLContext.load_default_certs
+        _real_set_default_verify_paths = mod.SSLContext.set_default_verify_paths
+        _real_wrap_bio = getattr(mod.SSLContext, "wrap_bio", None)
+        _real_ssl_connect = mod.SSLSocket.connect
+        _real_ssl_connect_ex = mod.SSLSocket.connect_ex
 
-        _socket_mod.getfqdn = _doppel_getfqdn
+        def _doppel_load_default_certs(self, purpose=mod.Purpose.SERVER_AUTH):
+            _real_load_default_certs(self, purpose)
+            if purpose == mod.Purpose.SERVER_AUTH:
+                _ensure_doppel_ca(self)
 
-    if _outbound_proxy or _app_socket:
-        _ssl_mod.SSLContext.load_default_certs = _doppel_load_default_certs
-        _ssl_mod.SSLContext.set_default_verify_paths = _doppel_set_default_verify_paths
-        _ssl_mod.SSLContext.wrap_socket = _doppel_wrap_socket
+        mod.SSLContext.load_default_certs = _doppel_load_default_certs
+        mod.SSLContext.set_default_verify_paths = _doppel_set_default_verify_paths
+        mod.SSLContext.wrap_socket = _doppel_wrap_socket
         if _real_wrap_bio is not None:
-            _ssl_mod.SSLContext.wrap_bio = _doppel_wrap_bio
-        _ssl_mod.SSLSocket.connect = _doppel_ssl_connect
-        _ssl_mod.SSLSocket.connect_ex = _doppel_ssl_connect_ex
-        _socket_mod.socket = _DoppelSocket
-        _socket_mod.getaddrinfo = _doppel_getaddrinfo
-        if _app_socket and not _in_container:
-            if _WinNamedPipeServer is None:
-                os.close = _doppel_os_close
-            else:
-                from asyncio.windows_events import IocpProactor
+            mod.SSLContext.wrap_bio = _doppel_wrap_bio
+        mod.SSLSocket.connect = _doppel_ssl_connect
+        mod.SSLSocket.connect_ex = _doppel_ssl_connect_ex
 
-                _real_accept = IocpProactor.accept
+    def _exec_ssl(exec_module, mod):
+        # ssl binds socket.socket while it is imported and derives SSLSocket
+        # from it. That must be the original class, as it was when the shim
+        # loaded ssl before replacing socket.socket: SSLSocket has its own
+        # connect patches. Only the import statement in ssl's own namespace
+        # sees the original. Every other module and thread keeps the patched
+        # socket module throughout.
+        import socket as _sm
 
-                async def _accept_pipe(proactor, listener):
-                    # The listener fd is the connected wake socket, so AcceptEx
-                    # cannot accept on it. Leave the byte queued for accept().
-                    await proactor.recv(listener, 1, _socket_mod.MSG_PEEK)
-                    conn, addr = listener.accept()
-                    conn.settimeout(listener.gettimeout())
-                    return conn, addr
+        real_socket = _RealSocket
+        if real_socket is None or _sm.socket is real_socket:
+            return exec_module(mod)
 
-                def _proactor_accept(proactor, listener):
-                    if getattr(listener, "_doppel_pipe_server", None) is not None:
-                        return proactor._loop.create_task(_accept_pipe(proactor, listener))
-                    return _real_accept(proactor, listener)
+        import builtins
 
-                IocpProactor.accept = _proactor_accept
-            if _real_socket_close is not None:
-                _socket_mod.close = _doppel_socket_close
+        class _SocketNames:
+            socket = real_socket
+
+            def __getattr__(self, attr):
+                return getattr(_sm, attr)
+
+        names = _SocketNames()
+        ssl_globals = mod.__dict__
+        outer_import = builtins.__import__
+
+        def _import(name, globals=None, locals=None, fromlist=(), level=0):
+            found = outer_import(name, globals, locals, fromlist, level)
+            if found is _sm and globals is ssl_globals and fromlist and "socket" in fromlist:
+                return names
+            return found
+
+        builtins.__import__ = _import
+        try:
+            exec_module(mod)
+        finally:
+            if builtins.__import__ is _import:
+                builtins.__import__ = outer_import
+
+    _preload("socket", "ssl")
+    _on_import("socket", _patch_socket)
+    if _outbound_proxy or _app_socket:
+        _on_import("ssl", _patch_ssl, _exec_ssl)
+        if _app_socket and not _in_container and _WinNamedPipeServer is None:
+            os.close = _doppel_os_close
 
     if hasattr(os, "register_at_fork"):
         _fork_count = 0
-        _fork_lock = threading.Lock()
+        _fork_lock = _allocate_lock()
         _all_fork_locks = (_fork_lock, _clock_lock, _site_cache_lock, _process_sites_lock, _synth_lock, _app_bind_lock, _ssl_ca_lock)
         if _initial_process_key is not None:
             _all_fork_locks = _all_fork_locks + (_child_counts_lock, _child_refs_lock, _stream_state_lock)
@@ -2810,7 +3083,8 @@ def _install():
             _child_counts.clear()
             _child_refs.clear()
             _stream_state_hashes.clear()
-            _request_var.set(None)
+            if _request_var is not None:
+                _request_var.set(None)
 
         os.register_at_fork(
             before=_fork_before,
