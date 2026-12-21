@@ -392,3 +392,83 @@ func TestWaitDeadlineConcurrentBlockedWriteDoesNotOverrun(t *testing.T) {
 	}
 	<-longDone
 }
+
+func TestQuestionsAreTheJSONTheyWere(t *testing.T) {
+	m := listenT(t)
+	c, err := dial(m.Addr())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer c.Close()
+	if _, err := c.Write([]byte("{\"hello\":\"100\"}\n")); err != nil {
+		t.Fatal(err)
+	}
+	waitConnected(t, m, 1)
+	lines := make(chan string, 4)
+	go func() {
+		sc := bufio.NewScanner(c)
+		for sc.Scan() {
+			lines <- sc.Text()
+		}
+	}()
+	if r := m.Wait(50 * time.Millisecond); r.Idle {
+		t.Fatalf("%+v", r)
+	}
+	for _, op := range []string{"wait", "status"} {
+		select {
+		case got := <-lines:
+			var q struct {
+				ID int64 `json:"id"`
+			}
+			if err := json.Unmarshal([]byte(got), &q); err != nil || q.ID == 0 {
+				t.Fatalf("%q: %v", got, err)
+			}
+			want, _ := json.Marshal(map[string]any{"op": op, "id": q.ID})
+			if got != string(want) {
+				t.Fatalf("asked %s, want %s", got, want)
+			}
+		case <-time.After(5 * time.Second):
+			t.Fatalf("no %s question", op)
+		}
+	}
+}
+
+func TestOneThreadThatGoesWhileAskedIsIdle(t *testing.T) {
+	m := listenT(t)
+	var th *thread
+	th = connect(t, m, "100", func(op string, id int64, reply func(any)) {
+		if op == "wait" {
+			th.c.Close()
+		}
+	})
+	waitConnected(t, m, 1)
+	start := time.Now()
+	if r := m.Wait(5 * time.Second); !r.Idle || time.Since(start) > 2*time.Second {
+		t.Fatalf("%+v after %s", r, time.Since(start))
+	}
+}
+
+func TestOneThreadThatHasNotSaidHelloIsWaitedFor(t *testing.T) {
+	m := listenT(t)
+	c, err := dial(m.Addr())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer c.Close()
+	for deadline := time.Now().Add(5 * time.Second); ; time.Sleep(time.Millisecond) {
+		if conns, _, _ := m.snapshot(); len(conns) == 1 {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatal("never connected")
+		}
+	}
+	start := time.Now()
+	r := m.Wait(100 * time.Millisecond)
+	if took := time.Since(start); r.Idle || took < 100*time.Millisecond || took > 2*time.Second {
+		t.Fatalf("%+v after %s", r, took)
+	}
+	if strings.Join(r.Pending, "; ") != "a process that was starting and hadn't said what it is doing" {
+		t.Fatalf("%+v", r)
+	}
+}

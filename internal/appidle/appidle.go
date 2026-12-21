@@ -252,8 +252,13 @@ func isWriteTimeout(err error) bool {
 	return errors.As(err, &ne) && ne.Timeout()
 }
 
-func (c *conn) send(msg any, deadline time.Time) error {
-	b, _ := json.Marshal(msg)
+func (c *conn) send(op string, id int64, deadline time.Time) error {
+	frame := make([]byte, 0, 48)
+	frame = append(frame, `{"id":`...)
+	frame = strconv.AppendInt(frame, id, 10)
+	frame = append(frame, `,"op":`...)
+	frame = strconv.AppendQuote(frame, op)
+	frame = append(frame, '}', '\n')
 	if deadline.IsZero() {
 		select {
 		case <-c.wsem:
@@ -286,7 +291,6 @@ func (c *conn) send(msg any, deadline time.Time) error {
 		writeDeadline = deadline
 	}
 	_ = c.c.SetWriteDeadline(writeDeadline)
-	frame := append(b, '\n')
 	n, err := c.c.Write(frame)
 	if err != nil && n > 0 && n < len(frame) {
 		_ = c.c.Close()
@@ -326,7 +330,7 @@ func (m *Monitor) ask(c *conn, op string, deadline time.Time) (chan reply, func(
 	c.mu.Lock()
 	c.replies[id] = ch
 	c.mu.Unlock()
-	if err := c.send(map[string]any{"op": op, "id": id}, deadline); err != nil {
+	if err := c.send(op, id, deadline); err != nil {
 		c.mu.Lock()
 		delete(c.replies, id)
 		c.mu.Unlock()
@@ -506,9 +510,30 @@ func (m *Monitor) round(conns []*conn, op string, deadline time.Time) ([]reply, 
 		r  reply
 		ok bool
 	}
-	results := make(chan result, len(conns))
 	timeout := time.NewTimer(max(time.Until(deadline), 0))
 	defer timeout.Stop()
+	if len(conns) == 1 {
+		c := conns[0]
+		ch, cleanup := m.ask(c, op, deadline)
+		if ch == nil {
+			select {
+			case <-c.gone:
+				return []reply{{}}, true
+			default:
+				return nil, false
+			}
+		}
+		defer cleanup()
+		select {
+		case r := <-ch:
+			return []reply{r}, true
+		case <-c.gone:
+			return []reply{{}}, true
+		case <-timeout.C:
+			return nil, false
+		}
+	}
+	results := make(chan result, len(conns))
 	stop := make(chan struct{})
 	defer close(stop)
 	for _, c := range conns {
