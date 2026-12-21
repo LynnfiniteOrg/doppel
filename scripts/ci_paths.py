@@ -7,7 +7,7 @@ LINUX_DIRS = ("cmd/", "internal/", "e2e/", "tools/", "examples/booking/", "examp
 LINUX_FILES = {
     "go.mod", "go.sum", "scripts/bench-booking.mjs", "scripts/report-slow-tests.py",
     ".github/workflows/ci.yml", "scripts/ci_paths.py", "scripts/ci_go_test.py", "scripts/test_ci_go_test.py",
-    "scripts/ci_verify_shards.py",
+    "scripts/ci_verify_shards.py", "scripts/test_ci_paths.py",
 }
 MAC_PREFIXES = ("internal/clone/", "internal/shim/preload", "internal/state/postgres/rename",
                 "internal/testutil/space/")
