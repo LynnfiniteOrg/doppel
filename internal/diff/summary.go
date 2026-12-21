@@ -389,6 +389,9 @@ func formatFieldsSuffix(fields []string) string {
 }
 
 func summarizeBlocked(blocked []ItemDiff, scenario string) []SummaryItem {
+	if len(blocked) == 0 {
+		return nil
+	}
 	groups := map[string]*summaryGroup{}
 	for _, it := range blocked {
 		m := itemSideMap(it)
@@ -477,6 +480,9 @@ func compactSetupSummary(s *SetupSummary) string {
 }
 
 func summarizeCalls(calls []ItemDiff, scenario string) []SummaryItem {
+	if len(calls) == 0 {
+		return nil
+	}
 	groups := map[string]*summaryGroup{}
 	for _, it := range calls {
 		m := itemSideMap(it)
@@ -526,6 +532,9 @@ func summarizeCalls(calls []ItemDiff, scenario string) []SummaryItem {
 }
 
 func summarizeEmails(emails []ItemDiff, scenario string) []SummaryItem {
+	if len(emails) == 0 {
+		return nil
+	}
 	groups := map[string]*summaryGroup{}
 	for _, it := range emails {
 		m := itemSideMap(it)
@@ -611,6 +620,9 @@ func formatRecipients(v any) string {
 }
 
 func summarizeSMS(sms []ItemDiff, scenario string) []SummaryItem {
+	if len(sms) == 0 {
+		return nil
+	}
 	groups := map[string]*summaryGroup{}
 	for _, it := range sms {
 		m := itemSideMap(it)
@@ -648,6 +660,9 @@ func summarizeSMS(sms []ItemDiff, scenario string) []SummaryItem {
 }
 
 func summarizeExtra(section string, labelFields []string, items []ItemDiff, scenario string) []SummaryItem {
+	if len(items) == 0 {
+		return nil
+	}
 	groups := map[string]*summaryGroup{}
 	for _, it := range items {
 		m := itemSideMap(it)
@@ -695,6 +710,9 @@ func summarizeExtra(section string, labelFields []string, items []ItemDiff, scen
 }
 
 func summarizeResponses(responses []ItemDiff, scenario string) []SummaryItem {
+	if len(responses) == 0 {
+		return nil
+	}
 	groups := map[string]*summaryGroup{}
 	for _, it := range responses {
 		m := itemSideMap(it)
@@ -751,64 +769,89 @@ func summarizeResponses(responses []ItemDiff, scenario string) []SummaryItem {
 }
 
 func summarizeDatabase(rows []RowDiff, scenario string) []SummaryItem {
-	byTable := map[string][]RowDiff{}
-	for _, r := range rows {
-		byTable[r.Table] = append(byTable[r.Table], r)
+	if len(rows) == 0 {
+		return nil
 	}
-	out := make([]SummaryItem, 0, len(byTable))
-	for _, table := range sortedKeys(byTable) {
-		tRows := byTable[table]
-		inserts, updates, deletes, refs := 0, 0, 0, 0
-		cols := map[string]bool{}
-		for _, row := range tRows {
-			if len(row.References) > 0 {
-				refs++
+	type tableStats struct {
+		count   int
+		inserts int
+		updates int
+		deletes int
+		refs    int
+		cols    map[string]bool
+	}
+	byTable := map[string]*tableStats{}
+	for i := range rows {
+		row := &rows[i]
+		st := byTable[row.Table]
+		if st == nil {
+			st = &tableStats{}
+			byTable[row.Table] = st
+		}
+		st.count++
+		if len(row.References) > 0 {
+			st.refs++
+		}
+		side := row.B
+		if side == nil {
+			side = row.A
+		}
+		if side != nil {
+			switch side.Kind {
+			case "insert":
+				st.inserts++
+			case "update":
+				st.updates++
+			case "delete":
+				st.deletes++
 			}
-			side := row.B
-			if side == nil {
-				side = row.A
-			}
-			if side != nil {
-				switch side.Kind {
-				case "insert":
-					inserts++
-				case "update":
-					updates++
-				case "delete":
-					deletes++
+		}
+		for _, f := range row.Fields {
+			if rest, ok := strings.CutPrefix(f.Path, "after."); ok {
+				col := rest
+				if idx := strings.IndexAny(rest, ".["); idx >= 0 {
+					col = rest[:idx]
 				}
-			}
-			for _, f := range row.Fields {
-				if rest, ok := strings.CutPrefix(f.Path, "after."); ok {
-					col := rest
-					if idx := strings.IndexAny(rest, ".["); idx >= 0 {
-						col = rest[:idx]
+				if col != "" {
+					if st.cols == nil {
+						st.cols = map[string]bool{}
 					}
-					if col != "" {
-						cols[col] = true
-					}
-				}
-			}
-			if row.A == nil || row.B == nil || len(row.Fields) == 0 {
-				for _, cv := range []*ChangeView{row.A, row.B} {
-					if cv != nil {
-						for col := range cv.Columns {
-							cols[col] = true
-						}
-					}
+					st.cols[col] = true
 				}
 			}
 		}
+		if row.A == nil || row.B == nil || len(row.Fields) == 0 {
+			if row.A != nil {
+				for col := range row.A.Columns {
+					if st.cols == nil {
+						st.cols = map[string]bool{}
+					}
+					st.cols[col] = true
+				}
+			}
+			if row.B != nil {
+				for col := range row.B.Columns {
+					if st.cols == nil {
+						st.cols = map[string]bool{}
+					}
+					st.cols[col] = true
+				}
+			}
+		}
+	}
+	out := make([]SummaryItem, 0, len(byTable))
+	for _, table := range sortedKeys(byTable) {
+		st := byTable[table]
 		noun := "rows"
 		verb := "differ"
-		if len(tRows) == 1 {
+		if st.count == 1 {
 			noun = "row"
 			verb = "differs"
 		}
 		detail := ""
 		switch {
-		case inserts == 0 && deletes == 0 && refs == 0 && updates == len(tRows) && len(cols) > 0:
-			colNames := slices.Sorted(maps.Keys(cols))
+		case st.inserts == 0 && st.deletes == 0 && st.refs == 0 && st.updates == st.count && len(st.cols) > 0:
+			colNames := slices.Sorted(maps.Keys(st.cols))
 			if len(colNames) <= 3 {
 				detail = strings.Join(colNames, ", ")
 			} else {
@@ -821,10 +864,10 @@ func summarizeDatabase(rows []RowDiff, scenario string) []SummaryItem {
 				single string
 				plural string
 			}{
-				{updates, "update", "updates"},
-				{inserts, "insert", "inserts"},
-				{deletes, "delete", "deletes"},
-				{refs, "ref mismatch", "ref mismatches"},
+				{st.updates, "update", "updates"},
+				{st.inserts, "insert", "inserts"},
+				{st.deletes, "delete", "deletes"},
+				{st.refs, "ref mismatch", "ref mismatches"},
 			} {
 				if p.n > 0 {
 					w := p.single
@@ -836,7 +879,7 @@ func summarizeDatabase(rows []RowDiff, scenario string) []SummaryItem {
 			}
 			detail = strings.Join(parts, ", ")
 		}
-		text := fmt.Sprintf("%d %s in %s %s", len(tRows), noun, table, verb)
+		text := fmt.Sprintf("%d %s in %s %s", st.count, noun, table, verb)
 		if detail != "" {
 			text += " (" + detail + ")"
 		}
@@ -845,7 +888,7 @@ func summarizeDatabase(rows []RowDiff, scenario string) []SummaryItem {
 			Section:  "database",
 			Kind:     "rows_differ",
 			Target:   table,
-			Count:    len(tRows),
+			Count:    st.count,
 			Text:     text,
 			Scenario: scenario,
 		})
