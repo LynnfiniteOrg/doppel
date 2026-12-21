@@ -697,10 +697,11 @@ type activeRunPaths struct {
 }
 
 type diskTracker struct {
-	mu     sync.Mutex
-	live   map[string]int64
-	active map[string]activeRunPaths
-	peak   int64
+	mu        sync.Mutex
+	live      map[string]int64
+	active    map[string]activeRunPaths
+	peak      int64
+	coalescer pathCoalescer
 }
 
 func newDiskTracker() *diskTracker {
@@ -730,6 +731,7 @@ func (d *diskTracker) set(name string, bytes int64) {
 		return
 	}
 	d.mu.Lock()
+	prev, had := d.live[name]
 	d.live[name] = bytes
 	if len(d.active) == 0 {
 		var cur int64
@@ -742,10 +744,16 @@ func (d *diskTracker) set(name string, bytes int64) {
 		d.mu.Unlock()
 		return
 	}
+	if had && prev == bytes {
+		if _, isActive := d.active[name]; !isActive {
+			d.mu.Unlock()
+			return
+		}
+	}
 	liveSnap := maps.Clone(d.live)
 	activeSnap := maps.Clone(d.active)
 	d.mu.Unlock()
-	d.updatePeakFromSnapshot(name, bytes, 0, liveSnap, activeSnap, dirBytes)
+	d.updatePeakFromSnapshot(name, bytes, 0, liveSnap, activeSnap, d.coalescer.measure)
 }
 
 func (d *diskTracker) sample(name string, forkBytes, tempBytes int64, measure func(string) int64) {
@@ -762,6 +770,7 @@ func (d *diskTracker) sample(name string, forkBytes, tempBytes int64, measure fu
 
 func (d *diskTracker) updatePeakFromSnapshot(name string, forkBytes, tempBytes int64, liveSnap map[string]int64, activeSnap map[string]activeRunPaths, measure func(string) int64) {
 	var total int64
+	var paths []string
 	for k, cached := range liveSnap {
 		if k == name {
 			total += forkBytes + tempBytes
@@ -769,17 +778,18 @@ func (d *diskTracker) updatePeakFromSnapshot(name string, forkBytes, tempBytes i
 		}
 		if ap, ok := activeSnap[k]; ok {
 			if ap.forkPath != "" {
-				total += measure(ap.forkPath)
+				paths = append(paths, ap.forkPath)
 			} else {
 				total += cached
 			}
 			if ap.tempDir != "" {
-				total += measure(ap.tempDir)
+				paths = append(paths, ap.tempDir)
 			}
 		} else {
 			total += cached
 		}
 	}
+	total += measureDiskPaths(paths, measure)
 
 	d.mu.Lock()
 	if total > d.peak {
@@ -893,7 +903,7 @@ func (p *Project) checkScenario(ctx context.Context, cr *checkRun, i int, s *Sce
 			cr.disks.leaveRun(fork)
 		},
 		sample: func(fork string, b, tempBytes int64) {
-			measure := newDiskSample()
+			measure := newDiskSampleWith(cr.disks.coalescer.measure)
 			scenarioDisks.sample(fork, b, tempBytes, measure)
 			cr.disks.sample(fork, b, tempBytes, measure)
 		},

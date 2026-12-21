@@ -4,26 +4,15 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
+	"sync"
+	"sync/atomic"
 
 	"github.com/LynnfiniteOrg/doppel/internal/clone"
 	"github.com/LynnfiniteOrg/doppel/internal/files"
 	"github.com/LynnfiniteOrg/doppel/internal/state"
 )
-
-func dirBytes(root string) int64 {
-	info, err := os.Lstat(root)
-	if err != nil {
-		return 0
-	}
-	if info.Mode().IsRegular() {
-		return info.Size()
-	}
-	if !info.IsDir() {
-		return 0
-	}
-	return dirContentsBytes(root)
-}
 
 func walkDirBytes(root string) int64 {
 	var total int64
@@ -38,16 +27,102 @@ func walkDirBytes(root string) int64 {
 	return total
 }
 
+type sampleEntry struct {
+	done chan struct{}
+	size int64
+}
+
 func newDiskSample() func(string) int64 {
-	sizes := make(map[string]int64)
+	return newDiskSampleWith(dirBytes)
+}
+
+func newDiskSampleWith(measure func(string) int64) func(string) int64 {
+	var mu sync.Mutex
+	entries := make(map[string]*sampleEntry)
 	return func(path string) int64 {
-		if size, ok := sizes[path]; ok {
-			return size
+		mu.Lock()
+		if e, ok := entries[path]; ok {
+			mu.Unlock()
+			<-e.done
+			return e.size
 		}
-		size := dirBytes(path)
-		sizes[path] = size
-		return size
+		e := &sampleEntry{done: make(chan struct{})}
+		entries[path] = e
+		mu.Unlock()
+		e.size = measure(path)
+		close(e.done)
+		return e.size
 	}
+}
+
+type pathCoalescer struct {
+	mu       sync.Mutex
+	inFlight map[string]*sampleEntry
+}
+
+func (c *pathCoalescer) measure(path string) int64 {
+	if c == nil {
+		return dirBytes(path)
+	}
+	c.mu.Lock()
+	if e, ok := c.inFlight[path]; ok {
+		c.mu.Unlock()
+		<-e.done
+		return e.size
+	}
+	if c.inFlight == nil {
+		c.inFlight = make(map[string]*sampleEntry)
+	}
+	e := &sampleEntry{done: make(chan struct{})}
+	c.inFlight[path] = e
+	c.mu.Unlock()
+
+	size := dirBytes(path)
+	e.size = size
+	c.mu.Lock()
+	delete(c.inFlight, path)
+	c.mu.Unlock()
+	close(e.done)
+	return size
+}
+
+const (
+	parallelDiskMinPaths  = 4
+	maxDiskMeasureWorkers = 4
+)
+
+func measureDiskPaths(paths []string, measure func(string) int64) int64 {
+	if len(paths) == 0 {
+		return 0
+	}
+	workers := min(runtime.GOMAXPROCS(0), maxDiskMeasureWorkers, len(paths))
+	if len(paths) < parallelDiskMinPaths || workers <= 1 {
+		var total int64
+		for _, p := range paths {
+			total += measure(p)
+		}
+		return total
+	}
+	var next atomic.Int64
+	var total atomic.Int64
+	runWorker := func() {
+		var local int64
+		for {
+			i := int(next.Add(1) - 1)
+			if i >= len(paths) {
+				break
+			}
+			local += measure(paths[i])
+		}
+		total.Add(local)
+	}
+	var wg sync.WaitGroup
+	for range workers - 1 {
+		wg.Go(runWorker)
+	}
+	runWorker()
+	wg.Wait()
+	return total.Load()
 }
 
 func forkCloneOptions(stateType string) clone.Options {
