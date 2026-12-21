@@ -33,8 +33,12 @@ func TestConcurrentNodeOptionsInstall(t *testing.T) {
 	}
 	wg.Wait()
 	entries, err := os.ReadDir(dir)
-	if err != nil || len(entries) != 1 {
+	if err != nil || len(entries) != 2 || entries[0].Name() != NodeCacheDir || !entries[0].IsDir() || entries[1].Name() != "node.cjs" {
 		t.Fatalf("unexpected install files: %v, %v", entries, err)
+	}
+	cache, err := os.ReadDir(filepath.Join(dir, NodeCacheDir))
+	if err != nil || len(cache) > 1 || len(cache) == 1 && cache[0].Name() != nodeCacheStamp {
+		t.Fatalf("unexpected cache files: %v, %v", cache, err)
 	}
 }
 

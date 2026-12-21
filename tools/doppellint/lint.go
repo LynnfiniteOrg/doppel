@@ -409,6 +409,7 @@ var userOrInternalDoppelEnv = map[string]bool{
 	"DOPPEL_MAX_CONCURRENT_RUNS":    true,
 	"DOPPEL_POOL_SIZE":              true,
 	"DOPPEL_SQLITE_WRITEBACK":       true,
+	"DOPPEL_NODE_COMPILE_CACHE":     true,
 	"DOPPEL_PG_SLOTS":               true,
 	"DOPPEL_REQUIRE_POSTGRES":       true,
 	"DOPPEL_REQUIRE_CONTAINER":      true,

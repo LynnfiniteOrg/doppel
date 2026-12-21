@@ -361,6 +361,7 @@ func (p *Project) setupAndSeed(ctx context.Context, fk *fakes.Set, in *inbox.Inb
 		}
 	}
 	px.Settle("at the end of the seed")
+	flushNodeCompileCache(mon)
 	return nil
 }
 

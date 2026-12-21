@@ -758,6 +758,7 @@ func (p *Project) runSession(ctx context.Context, c *config.Config, fork *ForkMe
 		samplePeak()
 	}
 	tdStart = time.Now()
+	flushNodeCompileCache(mon)
 	select {
 	case <-a.process.Done():
 

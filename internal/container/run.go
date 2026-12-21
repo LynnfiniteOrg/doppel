@@ -78,7 +78,7 @@ func Run(ctx context.Context, cfg config.Runtime, args []string, codeDir, store 
 			argv = append(argv, "--env", key)
 		}
 	}
-	for _, key := range []string{"DOPPEL_MAX_CONCURRENT_RUNS", "DOPPEL_POOL_SIZE", "DOPPEL_CLONE", "DOPPEL_SQLITE_WRITEBACK"} {
+	for _, key := range []string{"DOPPEL_MAX_CONCURRENT_RUNS", "DOPPEL_POOL_SIZE", "DOPPEL_CLONE", "DOPPEL_SQLITE_WRITEBACK", "DOPPEL_NODE_COMPILE_CACHE"} {
 		if _, ok := os.LookupEnv(key); ok && !forwardedEnv[key] {
 			forwardedEnv[key] = true
 			argv = append(argv, "--env", key)

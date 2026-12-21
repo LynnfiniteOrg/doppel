@@ -505,6 +505,21 @@ func (m *Monitor) waitUntil(deadline time.Time, onTimeout func([]*conn) Result) 
 	}
 }
 
+func (m *Monitor) Flush(limit time.Duration) {
+	conns, _, _ := m.snapshot()
+	greeted := conns[:0]
+	for _, c := range conns {
+		select {
+		case <-c.hello:
+			greeted = append(greeted, c)
+		default:
+		}
+	}
+	if len(greeted) > 0 {
+		m.round(greeted, "flush", time.Now().Add(limit))
+	}
+}
+
 func (m *Monitor) round(conns []*conn, op string, deadline time.Time) ([]reply, bool) {
 	type result struct {
 		r  reply

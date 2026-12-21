@@ -472,3 +472,56 @@ func TestOneThreadThatHasNotSaidHelloIsWaitedFor(t *testing.T) {
 		t.Fatalf("%+v", r)
 	}
 }
+
+func TestFlushWaitsForEveryThreadThatSaidHello(t *testing.T) {
+	m := listenT(t)
+	answer := func(delay time.Duration) func(string, int64, func(any)) {
+		return func(op string, id int64, reply func(any)) {
+			time.AfterFunc(delay, func() { reply(map[string]any{"id": id, "idle": true}) })
+		}
+	}
+	a := connect(t, m, "100", answer(50*time.Millisecond))
+	b := connect(t, m, "100/1", answer(120*time.Millisecond))
+	waitConnected(t, m, 2)
+	silent, err := dial(m.Addr())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer silent.Close()
+	for deadline := time.Now().Add(5 * time.Second); ; time.Sleep(time.Millisecond) {
+		if conns, _, _ := m.snapshot(); len(conns) == 3 {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatal("never connected")
+		}
+	}
+	start := time.Now()
+	m.Flush(2 * time.Second)
+	if took := time.Since(start); took < 120*time.Millisecond || took > time.Second {
+		t.Fatalf("flush took %s", took)
+	}
+	if a.asked("flush") != 1 || b.asked("flush") != 1 || a.asked("wait") != 0 {
+		t.Fatalf("asked a %d and b %d times, a waited %d", a.asked("flush"), b.asked("flush"), a.asked("wait"))
+	}
+}
+
+func TestFlushGivesUpAtItsLimit(t *testing.T) {
+	m := listenT(t)
+	connect(t, m, "100", func(string, int64, func(any)) {})
+	waitConnected(t, m, 1)
+	start := time.Now()
+	m.Flush(100 * time.Millisecond)
+	if took := time.Since(start); took < 100*time.Millisecond || took > time.Second {
+		t.Fatalf("flush took %s", took)
+	}
+}
+
+func TestFlushWithNothingConnected(t *testing.T) {
+	m := listenT(t)
+	start := time.Now()
+	m.Flush(time.Second)
+	if took := time.Since(start); took > 100*time.Millisecond {
+		t.Fatalf("flush took %s", took)
+	}
+}

@@ -15,6 +15,7 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/LynnfiniteOrg/doppel/internal/appidle"
 	"github.com/LynnfiniteOrg/doppel/internal/clock"
 	"github.com/LynnfiniteOrg/doppel/internal/config"
 	"github.com/LynnfiniteOrg/doppel/internal/envvars"
@@ -121,6 +122,12 @@ func (p *Project) env(c *config.Config, role string, vars map[string]string, lay
 		env = append(env, k+"="+v)
 	}
 	return env, lookup, nil
+}
+
+func flushNodeCompileCache(mon *appidle.Monitor) {
+	if os.Getenv("DOPPEL_NODE_COMPILE_CACHE") != "0" {
+		mon.Flush(time.Second)
+	}
 }
 
 func (p *Project) preload() (shim.Preload, error) {

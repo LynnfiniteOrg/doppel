@@ -9,6 +9,30 @@
 const crypto = require("node:crypto");
 const { syncBuiltinESMExports } = require("node:module");
 
+// The compile cache. Node can keep the code it compiles for each module (CommonJS, ES module or
+// TypeScript) in a directory and reuse it in a later process, which then skips parsing and
+// compiling that module again. An entry is used only for the same absolute path, the same Node
+// build and V8 flags, and a source of the same length and CRC32 checksum; anything else is
+// compiled from source as before and replaces the entry. Base and branch, every fork and every
+// scenario share doppel's cache, node-cache next to this file in the store. The cache only skips
+// work: modules run the same code either way.
+//
+// It is left alone when the process already has a cache (NODE_COMPILE_CACHE, or a preload that
+// enabled one before this file), and not enabled with NODE_DISABLE_COMPILE_CACHE=1 or
+// DOPPEL_NODE_COMPILE_CACHE=0, or while V8 collects coverage, which functions from a cache would
+// make less precise. Node writes new entries as a process exits, which an app doppel stops with a
+// signal never does, so doppel asks the app's threads to write them first ("flush" in the idle
+// signal below). A write that fails, as in a read-only store, leaves the module uncached.
+const flushCompileCache = (() => {
+  const modules = require("node:module");
+  if (typeof modules.flushCompileCache !== "function" || process.env.DOPPEL_NODE_COMPILE_CACHE === "0") return undefined;
+  if (modules.getCompileCacheDir() === undefined) {
+    if (process.env.NODE_V8_COVERAGE || process.execArgv.includes("--experimental-test-coverage")) return undefined;
+    try { modules.enableCompileCache(require("node:path").join(__dirname, "node-cache")); } catch {}
+  }
+  return modules.getCompileCacheDir() === undefined ? undefined : modules.flushCompileCache;
+})();
+
 const clock = Date.parse(process.env.DOPPEL_CLOCK ?? "");
 
 // Which seeded stream this thread draws from: its key. This is the one place that chooses it.
@@ -1374,6 +1398,12 @@ if (controlAddress) {
     schedule();
   };
   const handle = (msg) => {
+    if (msg.op === "flush") {
+      // doppel is about to stop the process: write the compile cache's new entries, then answer.
+      try { flushCompileCache?.(); } catch {}
+      send({ id: msg.id, idle: true });
+      return;
+    }
     ready = true;
     if (msg.op === "wait") {
       waits.push(msg.id);
