@@ -11,6 +11,7 @@ import (
 	"path/filepath"
 	"reflect"
 	"testing"
+	"time"
 
 	"github.com/LynnfiniteOrg/doppel/internal/diff"
 	"github.com/LynnfiniteOrg/doppel/internal/state"
@@ -454,5 +455,270 @@ func TestDumpDeltaDeclinesShadowedTableInfo(t *testing.T) {
 		if _, _, ok := s.DumpDelta(t.Context(), pair[0], pair[1]); ok {
 			t.Fatal("sparse reads must not suppress the full reader's schema error")
 		}
+	}
+}
+
+type fileSnapshot struct {
+	data    []byte
+	modTime time.Time
+}
+
+func captureFiles(t *testing.T, paths ...string) map[string]fileSnapshot {
+	t.Helper()
+	out := make(map[string]fileSnapshot, len(paths))
+	for _, p := range paths {
+		info, err := os.Stat(p)
+		if err != nil {
+			t.Fatal(err)
+		}
+		data, err := os.ReadFile(p)
+		if err != nil {
+			t.Fatal(err)
+		}
+		out[p] = fileSnapshot{data: data, modTime: info.ModTime()}
+	}
+	return out
+}
+
+func assertFilesUntouched(t *testing.T, before map[string]fileSnapshot) {
+	t.Helper()
+	for p, want := range before {
+		info, err := os.Stat(p)
+		if err != nil {
+			t.Fatalf("%s disappeared or failed stat: %v", p, err)
+		}
+		if !info.ModTime().Equal(want.modTime) {
+			t.Fatalf("%s mtime changed: %v -> %v", p, want.modTime, info.ModTime())
+		}
+		got, err := os.ReadFile(p)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !bytes.Equal(got, want.data) {
+			t.Fatalf("%s contents were modified", p)
+		}
+	}
+}
+
+func TestDumpDeltaMultiDBPendingWAL(t *testing.T) {
+	a, b := t.TempDir(), t.TempDir()
+	primarySQL := "PRAGMA journal_mode=WAL;" + fmt.Sprintf(bookingsSQL, 3000)
+	auxSQL := `
+		PRAGMA journal_mode=WAL;
+		CREATE TABLE logs(id TEXT PRIMARY KEY, message TEXT);
+		WITH RECURSIVE nums(i) AS (SELECT 1 UNION ALL SELECT i+1 FROM nums WHERE i<=1000)
+		INSERT INTO logs SELECT printf('log_%06d',i), printf('entry-%d',i) FROM nums;`
+	deltaExec(t, filepath.Join(a, "data.db"), primarySQL)
+	deltaExec(t, filepath.Join(a, "auxiliary.db"), auxSQL)
+	for _, name := range []string{"data.db", "auxiliary.db"} {
+		if err := copyRegularFile(filepath.Join(a, name), filepath.Join(b, name)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	s := State{Databases: []string{"data.db", "auxiliary.db"}}
+
+	dataPath := filepath.Join(b, "data.db")
+	dataDB, err := sql.Open("sqlite", sqliteDSN(dataPath, false))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer dataDB.Close()
+	if _, err := dataDB.Exec("PRAGMA wal_autocheckpoint=0;" + editBookings); err != nil {
+		t.Fatal(err)
+	}
+	auxPath := filepath.Join(b, "auxiliary.db")
+	snap1 := captureFiles(t, dataPath, dataPath+"-wal", dataPath+"-shm", auxPath)
+	left, right := compareDelta(t, s, a, b)
+	if len(left) != 2 || left[0].Name != "data.bookings" || left[1].Name != "auxiliary.logs" {
+		t.Fatalf("unexpected tables: %+v", left)
+	}
+	if len(left[0].Rows) >= 3000 || len(left[1].Rows) != 0 {
+		t.Fatalf("expected sparse data.bookings and 0 unchanged auxiliary.logs rows, got %d and %d", len(left[0].Rows), len(left[1].Rows))
+	}
+	if got := diff.Compute(left, right).Count(); got != 5 {
+		t.Fatalf("expected 5 changes, got %d", got)
+	}
+	assertFilesUntouched(t, snap1)
+
+	auxDB, err := sql.Open("sqlite", sqliteDSN(auxPath, false))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer auxDB.Close()
+	if _, err := auxDB.Exec("PRAGMA wal_checkpoint(TRUNCATE)"); err != nil {
+		t.Fatal(err)
+	}
+	if info, err := os.Stat(auxPath + "-wal"); err != nil || info.Size() != 0 {
+		t.Fatalf("expected 0-byte auxiliary.db-wal, got info=%v err=%v", info, err)
+	}
+	if _, err := os.Stat(auxPath + "-shm"); err != nil {
+		t.Fatalf("expected auxiliary.db-shm to exist: %v", err)
+	}
+	snap2 := captureFiles(t, dataPath, dataPath+"-wal", dataPath+"-shm", auxPath, auxPath+"-wal", auxPath+"-shm")
+	left, right = compareDelta(t, s, a, b)
+	if got := diff.Compute(left, right).Count(); got != 5 {
+		t.Fatalf("expected 5 changes with 0-byte auxiliary WAL, got %d", got)
+	}
+	assertFilesUntouched(t, snap2)
+
+	if _, err := auxDB.Exec("PRAGMA wal_autocheckpoint=0; UPDATE logs SET message='updated' WHERE id='log_000042'; INSERT INTO logs VALUES('log_new','hello');"); err != nil {
+		t.Fatal(err)
+	}
+	snap3 := captureFiles(t, dataPath, dataPath+"-wal", dataPath+"-shm", auxPath, auxPath+"-wal", auxPath+"-shm")
+	left, right = compareDelta(t, s, a, b)
+	if len(left[0].Rows) >= 3000 || len(left[1].Rows) >= 1000 {
+		t.Fatalf("expected sparse reads for both DBs, got %d and %d rows", len(left[0].Rows), len(left[1].Rows))
+	}
+	if got := diff.Compute(left, right).Count(); got != 7 {
+		t.Fatalf("expected 7 changes across both DBs, got %d", got)
+	}
+	assertFilesUntouched(t, snap3)
+}
+
+func TestDumpDeltaZeroByteAndHeaderOnlyWAL(t *testing.T) {
+	s, a, b := deltaFixture(t, "PRAGMA journal_mode=WAL;"+fmt.Sprintf(bookingsSQL, 3000), "")
+	path := filepath.Join(b, "app.db")
+
+	db, err := sql.Open("sqlite", sqliteDSN(path, false))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.Exec("PRAGMA wal_autocheckpoint=0;" + editBookings + "PRAGMA wal_checkpoint(TRUNCATE);"); err != nil {
+		db.Close()
+		t.Fatal(err)
+	}
+	if info, err := os.Stat(path + "-wal"); err != nil || info.Size() != 0 {
+		db.Close()
+		t.Fatalf("expected 0-byte -wal, got %v %v", info, err)
+	}
+	if _, err := os.Stat(path + "-shm"); err != nil {
+		db.Close()
+		t.Fatalf("expected -shm to exist: %v", err)
+	}
+	snap := captureFiles(t, path, path+"-wal", path+"-shm")
+	left, right := compareDelta(t, s, a, b)
+	if len(left[0].Rows) >= 3000 || diff.Compute(left, right).Count() != 5 {
+		db.Close()
+		t.Fatalf("unexpected delta for 0-byte WAL: rows=%d changes=%d", len(left[0].Rows), diff.Compute(left, right).Count())
+	}
+	assertFilesUntouched(t, snap)
+
+	if _, err := db.Exec("UPDATE bookings SET status='held' WHERE id='booking_00000111'"); err != nil {
+		db.Close()
+		t.Fatal(err)
+	}
+	walData, err := os.ReadFile(path + "-wal")
+	if err != nil || len(walData) < walHeaderSize {
+		db.Close()
+		t.Fatalf("failed reading WAL header: len=%d err=%v", len(walData), err)
+	}
+	walHdr := bytes.Clone(walData[:walHeaderSize])
+	if err := db.Close(); err != nil {
+		t.Fatal(err)
+	}
+
+	if err := os.WriteFile(path+"-wal", nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	snapNoSHM := captureFiles(t, path, path+"-wal")
+	left, right = compareDelta(t, s, a, b)
+	if diff.Compute(left, right).Count() != 6 {
+		t.Fatalf("expected 6 changes for 0-byte WAL without shm, got %d", diff.Compute(left, right).Count())
+	}
+	assertFilesUntouched(t, snapNoSHM)
+
+	if err := os.WriteFile(path+"-wal", walHdr, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(path+"-shm", make([]byte, 32768), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	snapHdr := captureFiles(t, path, path+"-wal", path+"-shm")
+	left, right = compareDelta(t, s, a, b)
+	if diff.Compute(left, right).Count() != 6 {
+		t.Fatalf("expected 6 changes for 32-byte header-only WAL, got %d", diff.Compute(left, right).Count())
+	}
+	assertFilesUntouched(t, snapHdr)
+}
+
+func TestDumpDeltaWALAndJournalFallbacks(t *testing.T) {
+	s, a, b := deltaFixture(t, "PRAGMA journal_mode=WAL;"+fmt.Sprintf(bookingsSQL, 3000), "")
+	path := filepath.Join(b, "app.db")
+	db, err := sql.Open("sqlite", sqliteDSN(path, false))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.Exec("PRAGMA wal_autocheckpoint=0;" + editBookings); err != nil {
+		db.Close()
+		t.Fatal(err)
+	}
+	validWAL, err := os.ReadFile(path + "-wal")
+	if err != nil {
+		db.Close()
+		t.Fatal(err)
+	}
+	if err := db.Close(); err != nil {
+		t.Fatal(err)
+	}
+
+	if err := copyRegularFile(filepath.Join(a, "app.db"), path); err != nil {
+		t.Fatal(err)
+	}
+
+	cleanSidecars := func() {
+		for _, suffix := range []string{"-wal", "-shm", "-journal"} {
+			_ = os.Remove(path + suffix)
+		}
+	}
+
+	t.Run("active-journal", func(t *testing.T) {
+		defer cleanSidecars()
+		journal := append(bytes.Clone(sqliteJournalMagic[:]), make([]byte, 512)...)
+		if err := os.WriteFile(path+"-journal", journal, 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if _, _, ok := s.DumpDelta(t.Context(), a, b); ok {
+			t.Fatal("non-empty rollback journal must fall back")
+		}
+	})
+
+	corruptHeader := bytes.Clone(validWAL[:walHeaderSize])
+	corruptHeader[31] ^= 0xff
+	wrongPageSize := bytes.Clone(validWAL[:walHeaderSize])
+	binary.BigEndian.PutUint32(wrongPageSize[8:12], 512)
+	s0, s1 := walChecksum(wrongPageSize[:24], binary.BigEndian.Uint32(wrongPageSize[0:4]) == walMagicBE)
+	binary.BigEndian.PutUint32(wrongPageSize[24:28], s0)
+	binary.BigEndian.PutUint32(wrongPageSize[28:32], s1)
+	corruptFrame := bytes.Clone(validWAL)
+	for i := walHeaderSize + 16; i < len(corruptFrame); i++ {
+		corruptFrame[i] ^= 0xff
+	}
+
+	cases := []struct {
+		name string
+		wal  []byte
+	}{
+		{"too-short", []byte("busy")},
+		{"bad-magic-32", bytes.Repeat([]byte{'X'}, walHeaderSize)},
+		{"bad-checksum-32", corruptHeader},
+		{"wrong-page-size-32", wrongPageSize},
+		{"truncated-frame", validWAL[:walHeaderSize+64]},
+		{"corrupt-frame", corruptFrame},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			defer cleanSidecars()
+			if err := os.WriteFile(path+"-wal", tc.wal, 0o600); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(path+"-shm", make([]byte, 32768), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			snap := captureFiles(t, path, path+"-wal", path+"-shm")
+			if _, _, ok := s.DumpDelta(t.Context(), a, b); ok {
+				t.Fatalf("corrupt/truncated WAL %q must fall back", tc.name)
+			}
+			assertFilesUntouched(t, snap)
+		})
 	}
 }
