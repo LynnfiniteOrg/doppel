@@ -221,6 +221,9 @@ func prepareDeltaSource(ctx context.Context, root *os.Root, dir, name string, mi
 	if !hasWAL || !walInfo.Mode().IsRegular() || hasSHM && !shmInfo.Mode().IsRegular() {
 		return nil, false
 	}
+	if hasSHM && walInfo.Size() <= walHeaderSize {
+		return nil, false
+	}
 	header, hdrInfo, exists, err := readSQLiteHeader(origPath)
 	if err != nil || !exists || !os.SameFile(dbInfo, hdrInfo) || hdrInfo.Size() != dbInfo.Size() || !hdrInfo.ModTime().Equal(dbInfo.ModTime()) {
 		return nil, false

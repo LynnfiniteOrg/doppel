@@ -555,9 +555,8 @@ func TestDumpDeltaMultiDBPendingWAL(t *testing.T) {
 		t.Fatalf("expected auxiliary.db-shm to exist: %v", err)
 	}
 	snap2 := captureFiles(t, dataPath, dataPath+"-wal", dataPath+"-shm", auxPath, auxPath+"-wal", auxPath+"-shm")
-	left, right = compareDelta(t, s, a, b)
-	if got := diff.Compute(left, right).Count(); got != 5 {
-		t.Fatalf("expected 5 changes with 0-byte auxiliary WAL, got %d", got)
+	if _, _, ok := s.DumpDelta(t.Context(), a, b); ok {
+		t.Fatal("expected fallback with an open auxiliary database and a 0-byte WAL")
 	}
 	assertFilesUntouched(t, snap2)
 
@@ -596,10 +595,9 @@ func TestDumpDeltaZeroByteAndHeaderOnlyWAL(t *testing.T) {
 		t.Fatalf("expected -shm to exist: %v", err)
 	}
 	snap := captureFiles(t, path, path+"-wal", path+"-shm")
-	left, right := compareDelta(t, s, a, b)
-	if len(left[0].Rows) >= 3000 || diff.Compute(left, right).Count() != 5 {
+	if _, _, ok := s.DumpDelta(t.Context(), a, b); ok {
 		db.Close()
-		t.Fatalf("unexpected delta for 0-byte WAL: rows=%d changes=%d", len(left[0].Rows), diff.Compute(left, right).Count())
+		t.Fatal("expected fallback with a live WAL connection after a truncate checkpoint")
 	}
 	assertFilesUntouched(t, snap)
 
@@ -621,9 +619,9 @@ func TestDumpDeltaZeroByteAndHeaderOnlyWAL(t *testing.T) {
 		t.Fatal(err)
 	}
 	snapNoSHM := captureFiles(t, path, path+"-wal")
-	left, right = compareDelta(t, s, a, b)
-	if diff.Compute(left, right).Count() != 6 {
-		t.Fatalf("expected 6 changes for 0-byte WAL without shm, got %d", diff.Compute(left, right).Count())
+	left, right := compareDelta(t, s, a, b)
+	if len(left[0].Rows) >= 3000 || diff.Compute(left, right).Count() != 6 {
+		t.Fatalf("expected sparse read with 6 changes for 0-byte WAL without shm, got %d", diff.Compute(left, right).Count())
 	}
 	assertFilesUntouched(t, snapNoSHM)
 
@@ -633,7 +631,15 @@ func TestDumpDeltaZeroByteAndHeaderOnlyWAL(t *testing.T) {
 	if err := os.WriteFile(path+"-shm", make([]byte, 32768), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	snapHdr := captureFiles(t, path, path+"-wal", path+"-shm")
+	snapWithSHM := captureFiles(t, path, path+"-wal", path+"-shm")
+	if _, _, ok := s.DumpDelta(t.Context(), a, b); ok {
+		t.Fatal("expected fallback with a header-only WAL and shared memory")
+	}
+	assertFilesUntouched(t, snapWithSHM)
+	if err := os.Remove(path + "-shm"); err != nil {
+		t.Fatal(err)
+	}
+	snapHdr := captureFiles(t, path, path+"-wal")
 	left, right = compareDelta(t, s, a, b)
 	if diff.Compute(left, right).Count() != 6 {
 		t.Fatalf("expected 6 changes for 32-byte header-only WAL, got %d", diff.Compute(left, right).Count())
