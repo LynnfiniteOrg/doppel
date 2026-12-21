@@ -837,3 +837,31 @@ func TestKernelTracerSurvivesSIGHUP(t *testing.T) {
 		t.Fatalf("%v: %s", err, stderr.String())
 	}
 }
+
+func TestKernelCopiesLeaveBeforeSlowPackagesInitialize(t *testing.T) {
+	self, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	cmd := exec.Command(self, "-test.run=^TestThatDoesNotExist$")
+	cmd.Env = append(os.Environ(), "GODEBUG=inittrace=1")
+	out, err := cmd.CombinedOutput()
+	if err != nil {
+		t.Fatalf("%v: %s", err, out)
+	}
+	order := map[string]int{}
+	for line := range strings.SplitSeq(string(out), "\n") {
+		if f := strings.Fields(line); len(f) > 2 && f[0] == "init" && f[2][0] == '@' {
+			order[f[1]] = len(order) + 1
+		}
+	}
+	const stub = "github.com/LynnfiniteOrg/doppel/internal/shim/kernelstub"
+	if order[stub] == 0 || order["net/http"] == 0 {
+		t.Fatalf("the trace names neither %s nor net/http:\n%s", stub, out)
+	}
+	for _, later := range []string{"net/http", "regexp", "crypto/tls", "github.com/LynnfiniteOrg/doppel/internal/shim"} {
+		if order[later] != 0 && order[later] < order[stub] {
+			t.Errorf("%s initializes before %s (%d before %d)", later, stub, order[later], order[stub])
+		}
+	}
+}
