@@ -4,11 +4,12 @@ import (
 	"encoding/json"
 	"fmt"
 	"maps"
-	"regexp"
+	"runtime"
 	"slices"
 	"sort"
 	"strconv"
 	"strings"
+	"sync"
 
 	"github.com/LynnfiniteOrg/doppel/internal/fakes"
 	"github.com/LynnfiniteOrg/doppel/internal/files"
@@ -168,20 +169,95 @@ func (r *Report) compareDatabase(a, b, control *Side) {
 	for n := range b.Changes {
 		names[n] = true
 	}
+	var work []string
 	for _, name := range sortedKeys(names) {
 		if control == nil && identicalChanges(a.Changes[name], b.Changes[name]) {
 			continue
 		}
-		key := keyOf(a.Changes[name], b.Changes[name])
-		ea, eb := rowEntries(a.Changes[name]), rowEntries(b.Changes[name])
-		if control != nil {
-			r.learn("table "+name, ea, rowEntries(control.Changes[name]), func(x, y *entry) bool { return true })
-			r.noiseNames(func(_ *entry, leaf string) string {
-				_, col, _ := strings.Cut(leaf, ".")
-				return "database." + name + "." + col
-			}, ea)
+		work = append(work, name)
+	}
+	if len(work) == 0 {
+		return
+	}
+	totalRows := 0
+	for _, name := range work {
+		if tc := a.Changes[name]; tc != nil {
+			totalRows += len(tc.Changes)
 		}
-		r.Database = append(r.Database, r.compareRows(name, key, ea, eb)...)
+		if tc := b.Changes[name]; tc != nil {
+			totalRows += len(tc.Changes)
+		}
+	}
+	if len(work) == 1 || totalRows < 64 {
+		for _, name := range work {
+			key := keyOf(a.Changes[name], b.Changes[name])
+			ea, eb := rowEntriesFor(a.Changes[name], control != nil), rowEntriesFor(b.Changes[name], false)
+			if control != nil {
+				r.learn("table "+name, ea, rowEntriesFor(control.Changes[name], true), func(x, y *entry) bool { return true })
+				r.noiseNames(func(_ *entry, leaf string) string {
+					_, col, _ := strings.Cut(leaf, ".")
+					return "database." + name + "." + col
+				}, ea)
+			}
+			r.Database = append(r.Database, r.compareRows(name, key, ea, eb)...)
+		}
+		return
+	}
+	type tableOut struct {
+		diffs    []RowDiff
+		matches  []match
+		noise    []string
+		warnings []string
+	}
+	outs := make([]tableOut, len(work))
+	workers := min(runtime.GOMAXPROCS(0), len(work))
+	ch := make(chan int, len(work))
+	for i := range work {
+		ch <- i
+	}
+	close(ch)
+	var wg sync.WaitGroup
+	wg.Add(workers)
+	for range workers {
+		go func() {
+			defer wg.Done()
+			for i := range ch {
+				name := work[i]
+				tr := Report{A: r.A, B: r.B}
+				key := keyOf(a.Changes[name], b.Changes[name])
+				ea, eb := rowEntriesFor(a.Changes[name], control != nil), rowEntriesFor(b.Changes[name], false)
+				if control != nil {
+					tr.learn("table "+name, ea, rowEntriesFor(control.Changes[name], true), func(x, y *entry) bool { return true })
+					tr.noiseNames(func(_ *entry, leaf string) string {
+						_, col, _ := strings.Cut(leaf, ".")
+						return "database." + name + "." + col
+					}, ea)
+				}
+				diffs := tr.compareRows(name, key, ea, eb)
+				outs[i] = tableOut{
+					diffs:    diffs,
+					matches:  tr.matches,
+					noise:    tr.Noise,
+					warnings: tr.Warnings,
+				}
+			}
+		}()
+	}
+	wg.Wait()
+	seenNoise := map[string]bool{}
+	for _, n := range r.Noise {
+		seenNoise[n] = true
+	}
+	for _, o := range outs {
+		r.Database = append(r.Database, o.diffs...)
+		r.matches = append(r.matches, o.matches...)
+		r.Warnings = append(r.Warnings, o.warnings...)
+		for _, n := range o.noise {
+			if !seenNoise[n] {
+				seenNoise[n] = true
+				r.Noise = append(r.Noise, n)
+			}
+		}
 	}
 }
 
@@ -195,39 +271,54 @@ func keyOf(tables ...*TableChanges) []string {
 }
 
 func rowEntries(t *TableChanges) []*entry {
+	return rowEntriesFor(t, true)
+}
+
+func rowEntriesFor(t *TableChanges, needLearn bool) []*entry {
 	if t == nil {
 		return nil
 	}
-	keyCol := map[string]bool{}
-	for _, k := range t.Key {
-		keyCol[k] = true
+	var keyCol map[string]bool
+	if needLearn && len(t.Key) > 0 {
+		keyCol = make(map[string]bool, len(t.Key))
+		for _, k := range t.Key {
+			keyCol[k] = true
+		}
 	}
-	var out []*entry
+	out := make([]*entry, 0, len(t.Changes))
+	var joinCache map[joinKey]string
+	if len(t.Changes) > 1 {
+		joinCache = make(map[joinKey]string, 32)
+	}
 	for k, ch := range t.Changes {
-		value := map[string]any{"kind": ch.Kind}
+		value := make(map[string]any, 3)
+		value["kind"] = ch.Kind
 		if ch.Before != nil {
 			value["before"] = map[string]any(ch.Before)
 		}
 		if ch.After != nil {
 			value["after"] = map[string]any(ch.After)
 		}
-		e := newEntry(ch.Kind+"|"+k, ch.Kind, value)
-		changed := changedColumns(ch)
-		e.shape = ch.Kind + ":" + strings.Join(sortedKeys(changed), ",")
-		e.learnable = func(partner *entry, leaf string) bool {
-			top, rest, _ := strings.Cut(leaf, ".")
-			col, _, _ := strings.Cut(rest, ".")
-			switch {
-			case keyCol[col]:
-				return true
-			case ch.Kind == "insert":
-				return top == "after"
-			case ch.Kind == "delete":
-				return top == "before"
-			default:
-				pv, _ := partner.value["before"].(map[string]any)
-				pa, _ := partner.value["after"].(map[string]any)
-				return top == "after" && (changed[col] || canonical(pv[col]) != canonical(pa[col]))
+		e := newEntryWithCache(ch.Kind+"|"+k, ch.Kind, value, joinCache)
+		if needLearn {
+			changed := changedColumns(ch)
+			e.shape = ch.Kind + ":" + strings.Join(sortedKeys(changed), ",")
+			chCopy := ch
+			e.learnable = func(partner *entry, leaf string) bool {
+				top, rest, _ := strings.Cut(leaf, ".")
+				col, _, _ := strings.Cut(rest, ".")
+				switch {
+				case keyCol[col]:
+					return true
+				case chCopy.Kind == "insert":
+					return top == "after"
+				case chCopy.Kind == "delete":
+					return top == "before"
+				default:
+					pv, _ := partner.value["before"].(map[string]any)
+					pa, _ := partner.value["after"].(map[string]any)
+					return top == "after" && (changed[col] || !equalCanonical(pv[col], pa[col]))
+				}
 			}
 		}
 		out = append(out, e)
@@ -238,7 +329,7 @@ func rowEntries(t *TableChanges) []*entry {
 func changedColumns(ch Change) map[string]bool {
 	out := map[string]bool{}
 	for col, v := range ch.After {
-		if canonical(ch.Before[col]) != canonical(v) {
+		if !equalCanonical(ch.Before[col], v) {
 			out[col] = true
 		}
 	}
@@ -262,23 +353,32 @@ func (r *Report) compareRows(table string, key []string, a, b []*entry) []RowDif
 	usedB := make([]bool, len(b))
 	matchedA := make([]bool, len(a))
 	index := newSameIndex(b)
-	match := func(sameKey bool) {
-		for i, x := range a {
-			if matchedA[i] {
-				continue
-			}
-			for _, j := range index.of(x) {
-				y := b[j]
-				if !usedB[j] && (x.key == y.key) == sameKey && x.group == y.group {
-					usedB[j], matchedA[i] = true, true
-					r.matches = append(r.matches, match{x: x, y: y, table: table})
-					break
-				}
+	sameMatches := make([][]int, len(a))
+	for i, x := range a {
+		js := index.of(x)
+		sameMatches[i] = js
+		for _, j := range js {
+			y := b[j]
+			if !usedB[j] && x.key == y.key && x.group == y.group {
+				usedB[j], matchedA[i] = true, true
+				r.matches = append(r.matches, match{x: x, y: y, table: table})
+				break
 			}
 		}
 	}
-	match(true)
-	match(false)
+	for i, x := range a {
+		if matchedA[i] || len(sameMatches[i]) == 0 {
+			continue
+		}
+		for _, j := range sameMatches[i] {
+			y := b[j]
+			if !usedB[j] && x.key != y.key && x.group == y.group {
+				usedB[j], matchedA[i] = true, true
+				r.matches = append(r.matches, match{x: x, y: y, table: table})
+				break
+			}
+		}
+	}
 	var out []RowDiff
 	pair := func(x, y *entry, keyed bool) RowDiff {
 		d := RowDiff{Table: table}
@@ -298,16 +398,28 @@ func (r *Report) compareRows(table string, key []string, a, b []*entry) []RowDif
 		}
 		return d
 	}
+	var byKey map[string][]int
 	for i, x := range a {
 		if matchedA[i] {
 			continue
 		}
-		for j, y := range b {
-			if !usedB[j] && x.key == y.key {
-				usedB[j], matchedA[i] = true, true
-				out = append(out, pair(x, y, true))
-				break
+		if byKey == nil {
+			byKey = make(map[string][]int, len(b))
+			for j, y := range b {
+				if !usedB[j] {
+					byKey[y.key] = append(byKey[y.key], j)
+				}
 			}
+		}
+		queue := byKey[x.key]
+		for len(queue) > 0 && usedB[queue[0]] {
+			queue = queue[1:]
+		}
+		if len(queue) > 0 {
+			j := queue[0]
+			byKey[x.key] = queue[1:]
+			usedB[j], matchedA[i] = true, true
+			out = append(out, pair(x, b[j], true))
 		}
 	}
 	for i, x := range a {
@@ -349,11 +461,11 @@ func (r *Report) compareRows(table string, key []string, a, b []*entry) []RowDif
 
 func rowView(e, noiseFrom *entry, keyless bool) *ChangeView {
 	ch := entryChange(e, e.value)
-	v := view(ch)
+	v := view(&ch)
 	if noiseFrom != nil && len(noiseFrom.noise) > 0 {
 		own := v.Columns
 		ch = entryChange(e, mask(e.value, "", noiseFrom.noise).(map[string]any))
-		v = view(ch)
+		v = view(&ch)
 		for col := range v.Columns {
 			if _, ok := own[col]; !ok {
 				delete(v.Columns, col)
@@ -366,8 +478,8 @@ func rowView(e, noiseFrom *entry, keyless bool) *ChangeView {
 	return v
 }
 
-func entryChange(e *entry, value map[string]any) *Change {
-	ch := &Change{Kind: e.group}
+func entryChange(e *entry, value map[string]any) Change {
+	ch := Change{Kind: e.group}
 	if before, ok := value["before"].(map[string]any); ok {
 		ch.Before = before
 	}
@@ -380,6 +492,17 @@ func entryChange(e *entry, value map[string]any) *Change {
 func keyValues(key []string, k string) map[string]any {
 	if len(key) == 0 {
 		return nil
+	}
+	if len(key) == 1 && len(k) >= 3 && k[0] == '[' && k[len(k)-1] == ']' {
+		inner := k[1 : len(k)-1]
+		if len(inner) >= 2 && inner[0] == '"' && inner[len(inner)-1] == '"' {
+			s := inner[1 : len(inner)-1]
+			if plainASCII(s) {
+				return map[string]any{key[0]: s}
+			}
+		} else if isSimpleJSONInt(inner) {
+			return map[string]any{key[0]: json.Number(inner)}
+		}
 	}
 	var values []any
 	if err := decodeJSON(k, &values); err != nil || len(values) != len(key) {
@@ -405,7 +528,7 @@ func view(ch *Change) *ChangeView {
 	default:
 		v.Columns = map[string]FromTo{}
 		for col, to := range ch.After {
-			if from := ch.Before[col]; canonical(from) != canonical(to) {
+			if from := ch.Before[col]; !equalCanonical(from, to) {
 				v.Columns[col] = FromTo{From: from, To: to}
 			}
 		}
@@ -426,12 +549,20 @@ type sections struct {
 func split(calls []record.Call) sections {
 	var s sections
 	for _, c := range calls {
-		item := map[string]any{"method": c.Method, "path": c.Path, "status": c.Status}
-		for k, v := range map[string]any{"query": c.Query, "request": c.Request, "response": c.Response, "headers": c.Headers} {
-			if v != nil {
-				item[k] = v
-			}
+		item := make(map[string]any, 7)
+		item["method"] = c.Method
+		item["path"] = c.Path
+		item["status"] = c.Status
+		if c.Query != nil {
+			item["query"] = c.Query
 		}
+		if c.Request != nil {
+			item["request"] = c.Request
+		}
+		if c.Response != nil {
+			item["response"] = c.Response
+		}
+		item["headers"] = c.Headers
 		switch {
 		case c.Service == "blocked":
 			item["host"] = c.Host
@@ -476,42 +607,161 @@ func smsIdentity(item map[string]any) string {
 	return canonical(item["To"])
 }
 
-var indexPattern = regexp.MustCompile(`\[\d+\]`)
+var pathSegKeys [32]string
+var bracketKeys [64]string
+
+func init() {
+	for i := range pathSegKeys {
+		pathSegKeys[i] = "path/" + strconv.Itoa(i)
+	}
+	for i := range bracketKeys {
+		bracketKeys[i] = "[" + strconv.Itoa(i) + "]"
+	}
+}
+
+func pathSegKey(i int) string {
+	if i >= 0 && i < len(pathSegKeys) {
+		return pathSegKeys[i]
+	}
+	return "path/" + strconv.Itoa(i)
+}
+
+func bracketKey(i int) string {
+	if i >= 0 && i < len(bracketKeys) {
+		return bracketKeys[i]
+	}
+	return "[" + strconv.Itoa(i) + "]"
+}
+
+type joinKey struct {
+	prefix, key string
+}
+
+func shallowLeafEstimate(v map[string]any) int {
+	n := len(v)
+	for k, child := range v {
+		switch c := child.(type) {
+		case map[string]any:
+			if len(c) > 0 {
+				n += len(c) - 1
+			}
+		case []any:
+			if len(c) > 0 {
+				n += len(c) - 1
+			}
+		case string:
+			if k == "path" {
+				n += strings.Count(c, "/")
+			}
+		}
+	}
+	return n
+}
 
 func flatten(v any, prefix string, out map[string]any) {
+	flattenEntry(v, prefix, out, nil, nil)
+}
+
+func flattenEntry(v any, prefix string, out map[string]any, pathSegs []string, cache map[joinKey]string) {
 	switch v := v.(type) {
 	case map[string]any:
 		if len(v) == 0 {
 			out[prefix] = v
 		}
 		for k, child := range v {
-			p := k
-			if prefix != "" {
-				p = prefix + "." + k
-			}
 			if prefix == "" && k == "path" {
+				if pathSegs != nil {
+					for i, seg := range pathSegs {
+						out[pathSegKey(i)] = seg
+					}
+					continue
+				}
 				if s, ok := child.(string); ok {
-					for i, seg := range strings.Split(s, "/") {
-						out["path/"+strconv.Itoa(i)] = seg
+					for i := 0; ; i++ {
+						idx := strings.IndexByte(s, '/')
+						if idx < 0 {
+							out[pathSegKey(i)] = s
+							break
+						}
+						out[pathSegKey(i)] = s[:idx]
+						s = s[idx+1:]
 					}
 					continue
 				}
 			}
-			flatten(child, p, out)
+			p := k
+			if prefix != "" {
+				if cache != nil {
+					jk := joinKey{prefix, k}
+					if cached, ok := cache[jk]; ok {
+						p = cached
+					} else {
+						p = prefix + "." + k
+						cache[jk] = p
+					}
+				} else {
+					p = prefix + "." + k
+				}
+			}
+			flattenEntry(child, p, out, nil, cache)
 		}
 	case []any:
 		if len(v) == 0 {
 			out[prefix] = v
 		}
 		for i, child := range v {
-			flatten(child, prefix+"["+strconv.Itoa(i)+"]", out)
+			bk := bracketKey(i)
+			var p string
+			if cache != nil && prefix != "" {
+				jk := joinKey{prefix, bk}
+				if cached, ok := cache[jk]; ok {
+					p = cached
+				} else {
+					p = prefix + bk
+					cache[jk] = p
+				}
+			} else {
+				p = prefix + bk
+			}
+			flattenEntry(child, p, out, nil, cache)
 		}
 	default:
 		out[prefix] = v
 	}
 }
 
-func generalize(path string) string { return indexPattern.ReplaceAllString(path, "[*]") }
+func generalize(path string) string {
+	idx := strings.IndexByte(path, '[')
+	if idx < 0 {
+		return path
+	}
+	var b strings.Builder
+	last := 0
+	for i := idx; i < len(path); {
+		if path[i] == '[' {
+			j := i + 1
+			for j < len(path) && path[j] >= '0' && path[j] <= '9' {
+				j++
+			}
+			if j > i+1 && j < len(path) && path[j] == ']' {
+				if b.Len() == 0 {
+					b.Grow(len(path))
+				}
+				b.WriteString(path[last:i])
+				b.WriteString("[*]")
+				i = j + 1
+				last = i
+				continue
+			}
+		}
+		i++
+	}
+	if last == 0 {
+		return path
+	}
+	b.WriteString(path[last:])
+	return b.String()
+}
 
 func mask(v any, prefix string, noisy map[string]bool) any {
 	switch v := v.(type) {
@@ -630,42 +880,67 @@ func (r *Report) compareEntries(section string, entries func([]map[string]any) [
 	n, m := len(ea), len(eb)
 	index := newSameIndex(eb)
 	sameAs := make([][]int, n)
-	var matchRows, matchCols int
+	colUse := make([]int, m)
 	for i, x := range ea {
 		js := index.of(x)
 		sameAs[i] = js
-		if len(js) > 0 {
-			matchRows = i + 1
-			matchCols = max(matchCols, js[len(js)-1]+1)
+		for _, j := range js {
+			colUse[j]++
 		}
 	}
 	same := func(i, j int) bool {
 		k := sort.SearchInts(sameAs[i], j)
 		return k < len(sameAs[i]) && sameAs[i][k] == j
 	}
-	down := make([]uint64, (matchRows*matchCols+63)/64)
-	below, row := make([]int32, matchCols+1), make([]int32, matchCols+1)
-	for i := matchRows - 1; i >= 0; i-- {
-		row[matchCols] = 0
+	prefix := 0
+	for prefix < n && prefix < m && same(prefix, prefix) {
+		prefix++
+	}
+	aEnd, bEnd := n, m
+	for aEnd > prefix && bEnd > prefix && len(sameAs[aEnd-1]) == 1 && sameAs[aEnd-1][0] == bEnd-1 && colUse[bEnd-1] == 1 {
+		aEnd--
+		bEnd--
+	}
+	for k := 0; k < prefix; k++ {
+		r.matches = append(r.matches, match{x: ea[k], y: eb[k], section: section})
+	}
+	var matchRows, matchCols int
+	for i := prefix; i < aEnd; i++ {
+		js := sameAs[i]
+		if len(js) > 0 && js[len(js)-1] >= prefix {
+			matchRows = i + 1
+			matchCols = max(matchCols, js[len(js)-1]+1)
+		}
+	}
+	dRows := max(0, matchRows-prefix)
+	dCols := max(0, matchCols-prefix)
+	down := make([]uint64, (dRows*dCols+63)/64)
+	below, row := make([]int32, dCols+1), make([]int32, dCols+1)
+	for i := matchRows - 1; i >= prefix; i-- {
+		row[dCols] = 0
 		k := len(sameAs[i]) - 1
-		for j := matchCols - 1; j >= 0; j-- {
+		for j := matchCols - 1; j >= prefix; j-- {
+			jj := j - prefix
 			isSame := k >= 0 && sameAs[i][k] == j
 			if isSame {
 				k--
-				row[j] = below[j+1] + 1
+				row[jj] = below[jj+1] + 1
 			} else {
-				row[j] = max(below[j], row[j+1])
+				row[jj] = max(below[jj], row[jj+1])
 			}
-			if below[j] >= row[j+1] {
-				pos := i*matchCols + j
+			if below[jj] >= row[jj+1] {
+				pos := (i-prefix)*dCols + jj
 				down[pos/64] |= 1 << (pos % 64)
 			}
 		}
 		below, row = row, below
 	}
 	goesDown := func(i, j int) bool {
-		pos := i*matchCols + j
-		return i >= matchRows || j >= matchCols || down[pos/64]&(1<<(pos%64)) != 0
+		if i >= matchRows || j >= matchCols {
+			return true
+		}
+		pos := (i-prefix)*dCols + (j - prefix)
+		return down[pos/64]&(1<<(pos%64)) != 0
 	}
 	out := []ItemDiff{}
 	var onlyA, onlyB []*entry
@@ -713,15 +988,15 @@ func (r *Report) compareEntries(section string, entries func([]map[string]any) [
 		}
 		onlyA, onlyB = nil, nil
 	}
-	i, j := 0, 0
-	for i < n || j < m {
+	i, j := prefix, prefix
+	for i < aEnd || j < bEnd {
 		switch {
-		case i < n && j < m && same(i, j):
+		case i < aEnd && j < bEnd && same(i, j):
 			flush()
 			r.matches = append(r.matches, match{x: ea[i], y: eb[j], section: section})
 			i++
 			j++
-		case j >= m || (i < n && goesDown(i, j)):
+		case j >= bEnd || (i < aEnd && goesDown(i, j)):
 			onlyA = append(onlyA, ea[i])
 			i++
 		default:
@@ -730,30 +1005,69 @@ func (r *Report) compareEntries(section string, entries func([]map[string]any) [
 		}
 	}
 	flush()
+	for k := 0; k < n-aEnd; k++ {
+		r.matches = append(r.matches, match{x: ea[aEnd+k], y: eb[bEnd+k], section: section})
+	}
 	return out
 }
 
 func itemEntries(items []map[string]any) []*entry {
 	out := make([]*entry, len(items))
+	var joinCache map[joinKey]string
+	if len(items) > 1 {
+		joinCache = make(map[joinKey]string, 32)
+	}
 	for i, item := range items {
 		path, _ := item["path"].(string)
-		group := fmt.Sprintf("%s #%d", ruleKey(item), strings.Count(path, "/"))
+		rk := ruleKey(item)
+		group := rk + " #" + strconv.Itoa(strings.Count(path, "/"))
 		if _, isEmail := item["subject"]; isEmail {
 			group = "email to=" + canonical(item["to"])
 		}
 		if to, isSMS := item["To"]; isSMS {
 			group = "sms to=" + canonical(to)
 		}
-		out[i] = newEntry(ruleKey(item)+" "+path, group, item)
-		out[i].shape = fmt.Sprint(item["status"])
+		out[i] = newEntryWithCache(rk+" "+path, group, item, joinCache)
+		if st, ok := item["status"].(int); ok {
+			out[i].shape = strconv.Itoa(st)
+		} else {
+			out[i].shape = fmt.Sprint(item["status"])
+		}
 	}
 	markIds(out)
 	return out
 }
 
-var idField = regexp.MustCompile(`(^|[._])(id|[A-Za-z]+_id|[a-z]+Id)$`)
-
-func isIDField(leaf string) bool { return idField.MatchString(leaf) }
+func isIDField(leaf string) bool {
+	n := len(leaf)
+	if n < 2 || leaf[n-1] != 'd' {
+		return false
+	}
+	switch leaf[n-2] {
+	case 'i':
+		if n == 2 || leaf[n-3] == '.' || leaf[n-3] == '_' {
+			return true
+		}
+		if n >= 4 && leaf[n-3] == '_' {
+			k := n - 4
+			for k >= 0 && ((leaf[k] >= 'a' && leaf[k] <= 'z') || (leaf[k] >= 'A' && leaf[k] <= 'Z')) {
+				k--
+			}
+			if k < n-4 && (k < 0 || leaf[k] == '.' || leaf[k] == '_') {
+				return true
+			}
+		}
+		return false
+	case 'I':
+		k := n - 3
+		for k >= 0 && leaf[k] >= 'a' && leaf[k] <= 'z' {
+			k--
+		}
+		return k < n-3 && (k < 0 || leaf[k] == '.' || leaf[k] == '_')
+	default:
+		return false
+	}
+}
 
 func resourceName(name string, named map[string]bool) string {
 	if singular := strings.TrimSuffix(name, "s"); named[singular] {

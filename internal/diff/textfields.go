@@ -6,10 +6,10 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
+	"io"
 	"maps"
 	"strings"
-
-	"github.com/LynnfiniteOrg/doppel/internal/files"
+	"unicode/utf8"
 )
 
 const (
@@ -28,7 +28,10 @@ type OmittedValue struct {
 }
 
 func omittedValue(s string) OmittedValue {
-	sum := sha256.Sum256([]byte(s))
+	h := sha256.New()
+	_, _ = io.WriteString(h, s)
+	var sum [sha256.Size]byte
+	h.Sum(sum[:0])
 	return OmittedValue{Bytes: len(s), SHA256: hex.EncodeToString(sum[:])}
 }
 
@@ -37,7 +40,7 @@ func (v OmittedValue) marker() string {
 }
 
 func isTextValue(s string) bool {
-	return len(s) <= fieldTextLimit && files.IsText([]byte(s))
+	return len(s) <= fieldTextLimit && utf8.ValidString(s) && strings.IndexByte(s, 0) < 0
 }
 
 func withText(f Field) Field {
