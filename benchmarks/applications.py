@@ -132,21 +132,40 @@ def ghost_ok(name, output, calls, tables):
             and "members_payment_events" in tables and calls.get("stripe") == 19)
 
 
-def planted_change(ghost, diff):
-    if ghost:
-        return len(diff["responses"] or []) == 11 and all(
-            any("@context" in field.get("text", "") for field in response["fields"])
-            for response in diff["responses"])
-    missing = {(c["a"]["kind"], c["a"]["path"]) for c in diff["calls"] or []
-               if c["change"] == "only_in_a" and c["a"]["service"] == "stripe"}
-    return (missing == {("request", "/v1/refunds"), ("webhook", "/webhooks/stripe")}
-            and any(m["change"] == "only_in_a" and m["a"]["subject"] == "Refund issued"
-                    for m in diff["emails"] or []))
+def booking_diff_ok(diff, changed):
+    if diff["stale"] or diff["equal"] != (not changed):
+        return False
+    # Provider-specific sections can add lists beyond the built-in diff sections.
+    if any(items for key, items in diff.items()
+           if key not in ("calls", "emails") and isinstance(items, list)):
+        return False
+    calls, emails = diff["calls"], diff["emails"]
+    if not changed:
+        return not calls and not emails
+    if len(calls) != 2 or len(emails) != 1:
+        return False
+    if any(item["change"] != "only_in_a" or item.get("b") is not None for item in calls + emails):
+        return False
+    stripe = {c["a"]["kind"]: c["a"] for c in calls}
+    if set(stripe) != {"request", "webhook"} or any(
+            c["service"] != "stripe" or c["method"] != "POST" or c["status"] != 200 for c in stripe.values()):
+        return False
+    return (stripe["request"]["path"] == "/v1/refunds"
+            and stripe["webhook"]["path"] == "/webhooks/stripe"
+            and stripe["webhook"]["request"].get("type") == "charge.refunded"
+            and emails[0]["a"]["subject"] == "Refund issued")
+
+
+def ghost_change(diff):
+    return len(diff["responses"] or []) == 11 and all(
+        any("@context" in field.get("text", "") for field in response["fields"])
+        for response in diff["responses"])
 
 
 def validate(data, ghost, name, changed=False, *, cold=False):
     if (data["changed"] is not changed or data["snapshot_built"] is not cold or data["stale"]
-            or (changed and not planted_change(ghost, data["diff"]))):
+            or (ghost and changed and not ghost_change(data["diff"]))
+            or (not ghost and not booking_diff_ok(data["diff"], changed))):
         raise ValueError(f"{name}: unexpected diff or snapshot state")
     for side in ("base", "branch"):
         run = data[side]

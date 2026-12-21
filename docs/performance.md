@@ -86,6 +86,47 @@ The separate `bench-booking.mjs --iterations 5` reproduction above gave ordinary
 
 A second run with `node scripts/bench-history.mjs --scale 128 --iterations 5 "$work/before" "$work/after"` reused one snapshot across all five pairs. The warm check went from 16,679 ms (15,454–22,001) to 1,137 ms (1,026–1,231), or **14.67×**. All five pairs cleared 10×. Both binaries detected the planted unreleased slot. Separately, comparing the same saved forks took 11,416 ms (10,676–12,875) and 127 ms (106–522). This standalone diff excludes the app run.
 
+### Verify missing refunds
+
+Use the same release binary, dependencies and SSD temporary directory as above. Build the candidate at `4a3440c` to reproduce the refund comparison.
+
+```sh
+candidate=4a3440c884e88107df1b5f612c5f1feee9153a2f
+mkdir "$work/refund-candidate"
+git archive "$candidate" | tar -x -C "$work/refund-candidate"
+(cd "$work/refund-candidate" && go build -o "$work/refund-after" ./cmd/doppel)
+for profile in booking booking-128x; do
+  python benchmarks/booking_pairs.py "$work/before" "$work/refund-after" \
+    --candidate "$candidate" --refunds --iterations 5 --storage ssd --profile "$profile" \
+    > "$work/$profile-refunds.json" || exit 1
+done
+```
+
+Each build creates its own snapshot with one cold check. The runner reads both databases to verify matching hashes before warmup, which can warm the filesystem cache. It excludes one warmup pair and alternates the starting build for five pairs. Each pair covers unchanged code and a copy missing the Stripe refund. Each `check --control=off --keep` runs the default scenario on two fresh forks. The same binary then runs `diff` on those forks before the runner removes them. Saved timings exclude the app run and fork cleanup.
+
+Cancellation must succeed on both sides. Clean checks and saved comparisons must exit 0 with no differences. The altered case must exit 1 with exactly three effects present only on the original side, in both reports.
+
+- The local Stripe request `POST /v1/refunds`.
+- The `charge.refunded` webhook at `POST /webhooks/stripe`.
+- The email with subject `Refund issued`.
+
+For the large fixture, `summary.<case>.latency` compares the candidate's median full check against 7,000 ms and reports the remaining gap in milliseconds. The 10× goal uses the release median separately for full checks and saved comparisons. Refund mode records its single cold check separately. Without `--refunds`, the runner reports the seven-second gap for each of the cold, warm and pooled check medians.
+
+#### Refund results on SSD
+
+Release `09ccc23` and candidate `4a3440c` matched both pinned SQLite hashes on the same Linux host and toolchain as the cold and warm comparison above. Across both builds and sizes, all 20 measured clean checks and their 20 saved comparisons were empty. All 20 altered checks and their 20 saved comparisons found exactly the three missing effects.
+
+Times are medians in milliseconds with minimum and maximum in parentheses. The shared host saw memory pressure and swapping. Release timings were particularly variable, so the ratios describe this run only.
+
+| Rows | Input | Release check | Candidate check | Check speedup | Saved diff, release → candidate |
+|---:|---|---:|---:|---:|---:|
+| 16,012 | Clean | 661 (639–674) | 430 (425–434) | 1.54× | 141 → 20 |
+| 16,012 | Missing refund | 942 (940–956) | 670 (654–672) | 1.41× | 137 → 20 |
+| 2,049,536 | Clean | 33,777 (31,864–36,687) | 1,222 (906–2,683) | 27.63× | 39,723 → 107 |
+| 2,049,536 | Missing refund | 41,768 (33,083–49,065) | 1,799 (1,552–2,784) | 23.21× | 37,342 → 110 |
+
+All ten large candidate checks finished within seven seconds, leaving **zero gap** for both warm medians. The single large cold check took 94.36 s, including 93.18 s for snapshot creation, leaving an 87.36 s gap. Ordinary checks remained below 10×.
+
 ## Full app checks
 
 Compare the binary and app together using a separate disposable store for each. The script runs all scenarios with `--control=off` by default. It measures CLI wall time, alternates the order of each pair and excludes one warmup pair. It rejects changed output, calls or coverage, failed checks, stale snapshots, reused forks and unexpected extra traffic. Use it on deterministic apps with equivalent outputs.

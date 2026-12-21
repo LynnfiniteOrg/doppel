@@ -43,17 +43,22 @@ def trial(binary, app, store, mode, forks):
             "run_ms": timings["run_ms"], "diff_ms": timings["diff_ms"]}, observed
 
 
-def summarize(pairs):
+def summarize(pairs, *, large=False):
     summary = {}
     for build in ("before", "after"):
         summary[build] = {}
         for metric in pairs[0][build]:
             values = [pair[build][metric] for pair in pairs]
             summary[build][metric] = {"median": statistics.median(values), "min": min(values), "max": max(values)}
-    for metric in ("wall_ms", "with_prep_ms"):
+    for metric in ("wall_ms", "with_prep_ms", "saved_ms"):
+        if metric not in summary["before"]:
+            continue
         before = summary["before"][metric]["median"]
         after = summary["after"][metric]["median"]
         summary[metric] = {"speedup": before / after, "target_ms": before / 10, "met_10x": after <= before / 10}
+    if large:
+        wall = summary["after"]["wall_ms"]["median"]
+        summary["latency"] = {"target_ms": 7000, "gap_ms": max(0, round(wall - 7000, 2)), "met": wall <= 7000}
     return summary
 
 
@@ -99,7 +104,58 @@ def compare(profile, binaries, iterations):
                         apps.measure(binary, app, store, False, "default", changed)
             pairs.append(pair)
     return {"profile": profile, "snapshot": seed, "warmup": pairs[0], "pairs": pairs[1:],
-            "summary": {mode: summarize([pair[mode] for pair in pairs[1:]]) for mode in MODES}}
+            "summary": {mode: summarize([pair[mode] for pair in pairs[1:]], large=profile == "booking-128x")
+                        for mode in MODES}}
+
+
+def refund_trial(binary, app, code, store, forks):
+    changed = code != app
+    wall, check = bench.cli(binary, app, store, ["check", "--code", code, "--scenario", "default",
+                                               "--control=off", "--keep"], int(changed), timeout=900)
+    apps.validate(check, False, "default", changed)
+    if not check["kept"] or check["cost"]["forks_created"] != 2 or check["cost"].get("pooled_forks"):
+        raise ValueError("Expected two fresh, retained forks")
+    names = []
+    for side in ("base", "branch"):
+        arm = check[side]
+        if arm["fork"] in forks or arm["run"] != 1 or arm["stray_requests"] or arm["stale"]:
+            raise ValueError(f"Unexpected {side} fork reuse or traffic")
+        forks.add(arm["fork"])
+        names.append(arm["fork"])
+    saved_ms, saved = bench.cli(binary, app, store, ["diff", *names], int(changed), timeout=900)
+    if [saved["a"], saved["b"]] != names or not apps.booking_diff_ok(saved, changed):
+        raise ValueError("Unexpected saved Booking comparison")
+    # Bound disk use to one pair of forks in this disposable store.
+    bench.cli(binary, app, store, ["rm", *names])
+    return {"wall_ms": wall, "saved_ms": saved_ms}
+
+
+def compare_refunds(profile, binaries, iterations):
+    pairs, cold = [], {}
+    forks = {build: set() for build in binaries}
+    with tempfile.TemporaryDirectory(prefix="booking-refunds-") as tmp:
+        root = Path(tmp)
+        app, altered = apps.prepare_booking(root, profile)
+        cases = {"clean": app, "missing_refund": altered}
+        seeds = {}
+        for build, binary in binaries.items():
+            cold[build], _ = trial(binary, app, root / build, "cold", forks[build])
+            seeds[build] = snapshot_identity(profile, root / build)
+            print(profile, build, "cold", cold[build]["wall_ms"], file=sys.stderr, flush=True)
+        if seeds["before"] != seeds["after"]:
+            raise ValueError("Booking snapshots differ between builds")
+        for i in range(iterations + 1):
+            order = ["before", "after"] if i % 2 == 0 else ["after", "before"]
+            pair = {"order": order, **{case: {} for case in cases}}
+            for case, code in cases.items():
+                for build in order:
+                    sample = refund_trial(binaries[build], app, code, root / build, forks[build])
+                    pair[case][build] = sample
+                    print(profile, i or "warmup", build, case, sample, file=sys.stderr, flush=True)
+            pairs.append(pair)
+    return {"profile": profile, "snapshot": seeds["before"], "cold": cold, "warmup": pairs[0],
+            "pairs": pairs[1:], "summary": {
+                case: summarize([p[case] for p in pairs[1:]], large=profile == "booking-128x") for case in cases}}
 
 
 def main():
@@ -108,6 +164,7 @@ def main():
     parser.add_argument("after", type=Path)
     parser.add_argument("--profile", choices=["booking", "booking-128x"], required=True)
     parser.add_argument("--iterations", type=int, default=5)
+    parser.add_argument("--refunds", action="store_true", help="Verify fresh and saved clean and missing-refund comparisons")
     parser.add_argument("--storage", required=True, help="Label for the filesystem used by TMPDIR")
     parser.add_argument("--candidate", required=True, help="Git revision of the candidate binary")
     args = parser.parse_args()
@@ -126,7 +183,8 @@ def main():
                                     args.candidate + "^{commit}")
     report["reference_binary_sha256"] = hashlib.sha256(binaries["before"].read_bytes()).hexdigest()
     report["iterations"] = args.iterations
-    report.update(compare(args.profile, binaries, args.iterations))
+    runner = compare_refunds if args.refunds else compare
+    report.update(runner(args.profile, binaries, args.iterations))
     print(json.dumps(report, indent=2))
 
 
