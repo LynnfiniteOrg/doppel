@@ -137,6 +137,23 @@ The next round measured the additional effect of the updated CLI **and** the exa
 
 The two-scenario PostgreSQL check also took 517 ms with an unpooled RAM-backed store. Preparing four single-use forks in advance reduced the check itself to 503 ms, with a 572 ms median for refill and check together. Storage and pool preparation affect the result. These numbers do not establish a 10× improvement for ordinary full app checks.
 
+The third round changed only the CLI. Each row compares `main` at `98ca806` with the third-round build on the same example checkout, using `scripts/bench-full-check.py` with 15 measured pairs on Node.js 26.15.1 and an unpooled SSD store. The newer build was faster in all 15 pairs of every row.
+
+| Workload | `98ca806` (range) | Third round (range) | Time saved |
+| --- | ---: | ---: | ---: |
+| Booking SQLite, default | 352 ms (332–374) | 323 ms (298–338) | 8.2% |
+| Booking SQLite, both scenarios | 377 ms (368–399) | 340 ms (324–349) | 9.9% |
+| Booking PostgreSQL, both scenarios | 600 ms (582–612) | 502 ms (483–550) | 16.3% |
+| Python Orders | 236 ms (225–259) | 183 ms (175–196) | 22.4% |
+| Booking SQLite, both scenarios, loader prepared for another Node.js | 472 ms (455–505) | 336 ms (325–358) | 28.7% |
+| Booking PostgreSQL, both scenarios, loader prepared for another Node.js | 685 ms (656–732) | 502 ms (491–518) | 26.7% |
+
+Booking's `.providers/typescript.json` only applies to the Node.js version that built it. The last two rows ran Node.js 26 against files prepared under Node.js 22, so the example compiled its TypeScript in every process on `98ca806`. Run `node build-providers.mjs` after changing Node.js versions, and check that file's `node` field before comparing results across versions. The [Node compile cache](#node-compile-cache) is why the third-round build does not depend on it.
+
+For large SQLite state with default settings, a fresh unpooled check on SSD went from 816 ms (797–828) to 611 ms (592–658) at 1,024,768 rows and from 1,253 ms (1,107–1,792) to 995 ms (955–1,144) at 2,049,536 rows, in five of five pairs each, with `node scripts/bench-history.mjs --scale 64` and `--scale 128`.
+
+What is left in a small check is mostly the app and the scenario. In one Booking arm on Node.js 26, the app needs about 50 ms to listen without doppel, its first business request spends about 82 ms loading provider SDKs, and its shutdown handler spends 22–33 ms synchronizing SQLite. doppel's own work between the scenario's requests is 2–4 ms per arm. A 10× reduction of an ordinary full app check is therefore out of reach without reusing work across fresh processes, which these checks deliberately avoid.
+
 ## Node compile cache
 
 doppel's [Node compile cache](config.md#the-node-compile-cache) lets fresh Node processes reuse compiled code instead of parsing and compiling it again. These measurements compare `69390ec` with the commit that added the cache. They were run on the same host with Node.js 26.15.1 unless noted, Go 1.26 and SQLite. The first four rows use `scripts/bench-full-check.py --iterations 7`, which gives seven measured pairs in alternating order after one warmup pair. The script verifies identical calls, coverage and output on both sides. The Booking rows run both scenarios.
