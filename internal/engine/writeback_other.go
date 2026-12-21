@@ -2,4 +2,4 @@
 
 package engine
 
-func startSQLiteWriteback(string, []string) func() { return func() {} }
+func startSQLiteWriteback(string, []string, bool) func() { return func() {} }

@@ -200,3 +200,96 @@ func TestSQLiteCheckMatchesFullReads(t *testing.T) {
 		})
 	}
 }
+
+// Large SQLite forks are copied and written back in a way that
+// DOPPEL_SQLITE_WRITEBACK selects. None of the ways may change what a check
+// reports, whether the scenario writes through a log, a journal or not at all.
+func TestLargeSQLiteCheckIsTheSameInEveryWritebackMode(t *testing.T) {
+	if testing.Short() {
+		t.Skip("copies a 64 MiB database several times")
+	}
+	exe, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	sqlCmd := func(q string) []string { return []string{exe, "-test.run=^TestCheckSQLHelper$", "--", q} }
+	config := func(journal, change string) string {
+		t.Helper()
+		b, err := json.Marshal(map[string]any{
+			"name":  "large-sqlite-check",
+			"state": map[string]any{"type": "sqlite", "databases": []string{"items.db"}},
+			"snapshot": map[string]any{"setup": [][]string{sqlCmd(`PRAGMA journal_mode=` + journal + `;
+				CREATE TABLE items(id INTEGER PRIMARY KEY, price INT);
+				CREATE TABLE filler(id INTEGER PRIMARY KEY, body BLOB);
+				INSERT INTO items VALUES (1,100),(2,100);
+				WITH RECURSIVE seq(x) AS (VALUES(1) UNION ALL SELECT x+1 FROM seq WHERE x < 17000)
+				INSERT INTO filler SELECT x, randomblob(16) || zeroblob(4000) FROM seq;`)}},
+			"app":       map[string]any{"command": []string{exe, "-test.run=^TestSQLiteCoverageHelper$"}, "env": map[string]any{"COVERAGE_TEST_HELPER_ROLE": "app"}, "ready": map[string]any{"path": "/health", "timeout": "20s"}},
+			"scenarios": map[string]any{"default": map[string]any{"command": sqlCmd(change)}},
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return string(b)
+	}
+	const read = "SELECT count(*) FROM items"
+	for _, journal := range []string{"WAL", "DELETE"} {
+		t.Run(journal, func(t *testing.T) {
+			p, _ := openProject(t, config(journal, "UPDATE items SET price=110 WHERE id=1"))
+			snap, err := p.Snapshot(t.Context(), "base", SnapshotOptions{})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if snap.DiskBytes < 64<<20 {
+				t.Fatalf("snapshot holds %d bytes, too few for a range copy", snap.DiskBytes)
+			}
+			branches := map[string]string{}
+			for name, change := range map[string]string{"changed": "UPDATE items SET price=111 WHERE id=2", "same": "UPDATE items SET price=110 WHERE id=1", "read": read} {
+				branches[name] = t.TempDir()
+				if err := os.WriteFile(filepath.Join(branches[name], "doppel.json"), []byte(config(journal, change)), 0600); err != nil {
+					t.Fatal(err)
+				}
+			}
+			reports := map[string]*diff.Report{}
+			for _, mode := range []string{"0", "", "1"} {
+				t.Setenv("DOPPEL_SQLITE_WRITEBACK", mode)
+				for _, name := range []string{"changed", "same", "read"} {
+					if journal != "WAL" && name != "changed" {
+						continue
+					}
+					r, err := p.Check(t.Context(), CheckOptions{Code: branches[name], Control: ControlOff})
+					if err != nil || !r.Base.OK || !r.Branch.OK || !r.Branch.Coverage.TablesObserved || r.Changed != (name != "same") {
+						t.Fatalf("mode %q, %s: %+v, %v", mode, name, r, err)
+					}
+					if r.Kept {
+						t.Fatalf("mode %q, %s: kept forks %v", mode, name, r.Forks)
+					}
+					for _, fork := range []string{r.Base.Fork, r.Branch.Fork} {
+						if _, err := os.Lstat(p.forkDir(fork)); !os.IsNotExist(err) {
+							t.Fatalf("mode %q, %s: fork %s was not removed: %v", mode, name, fork, err)
+						}
+					}
+					if want := map[string]int{"changed": 2, "same": 0, "read": 1}[name]; len(r.Diff.Database) != want {
+						t.Fatalf("mode %q, %s: %d changes, want %d: %+v", mode, name, len(r.Diff.Database), want, r.Diff.Database)
+					}
+					for _, change := range r.Diff.Database {
+						if change.Table != "items" {
+							t.Fatalf("mode %q, %s: changes %+v", mode, name, r.Diff.Database)
+						}
+					}
+					if name == "read" && len(r.Branch.Coverage.Tables) != 0 {
+						t.Fatalf("mode %q: a scenario that only reads changed %+v", mode, r.Branch.Coverage.Tables)
+					}
+					if first, ok := reports[name]; !ok {
+						reports[name] = r.Diff
+					} else if !reflect.DeepEqual(r.Diff.Database, first.Database) || r.Diff.Equal != first.Equal {
+						t.Fatalf("mode %q, %s: reported %+v, mode 0 reported %+v", mode, name, r.Diff.Database, first.Database)
+					}
+				}
+			}
+			if left, err := os.ReadDir(p.forkTrashDir()); err == nil && len(left) != 0 {
+				t.Fatalf("%d removed forks left behind", len(left))
+			}
+		})
+	}
+}

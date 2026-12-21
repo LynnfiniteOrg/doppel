@@ -439,9 +439,9 @@ func (p *Project) run(ctx context.Context, c *config.Config, snap SnapshotMeta, 
 	beforeOK := fromSnapshot
 	if fromSnapshot {
 		beforeTables = cache.tables
-		if capture != nil && snap.State.Type == "sqlite" && fork.Method == clone.Copy && !fork.Pooled &&
-			fork.DiskBytes >= 16<<20 && os.Getenv("DOPPEL_SQLITE_WRITEBACK") == "1" {
-			defer startSQLiteWriteback(forkStateDir, snap.State.Databases)()
+		if mode := sqliteWritebackMode(); capture != nil && snap.State.Type == "sqlite" && fork.Method == clone.Copy && !fork.Pooled &&
+			fork.DiskBytes >= 16<<20 && mode != writebackOff {
+			defer startSQLiteWriteback(forkStateDir, snap.State.Databases, mode != writebackEager)()
 		}
 	}
 	rec, err := record.CreateRun(filepath.Join(res.Dir, "calls.jsonl"))

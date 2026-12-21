@@ -68,11 +68,12 @@ node scripts/bench-history.mjs --scale 128 --iterations 5 --pool "$work/before" 
 On Linux, a fresh fork of a large SQLite database is copied and written back as follows. These steps apply when file copying is necessary. Copy-on-write forks skip them.
 
 - When the largest file sits directly under `state/` and is 64 MiB to 1 GiB, doppel copies independent ranges of it in parallel. This also applies to `fork` and `pool warm`. The destination is only extended, so disk blocks are allocated as late as for an ordinary copy. It is used on ext4, XFS, Btrfs and tmpfs with at least six processors. At most two such files are mapped at once per process, each with up to six workers. A range that cannot be written, for example on a full disk, makes doppel copy the file again in the ordinary way.
+- When a fresh check copies a database of at least 16 MiB and has no `run.setup`, doppel watches the database, its write-ahead log and its rollback journal during the run. Once the app has written to one of them, doppel asks the kernel to begin writing the copied pages, so that the checkpoint or commit that SQLite synchronizes next has less left to write. A run that only reads causes no such request, and an empty log created by reading does not count. The hint skips pooled and copy-on-write forks, and SQLite still handles its own synchronization.
 
-Set `DOPPEL_SQLITE_WRITEBACK=0` to copy in the ordinary way. Set `DOPPEL_SQLITE_WRITEBACK=1` for checks that write to large SQLite databases on disk. It changes two things.
+Set `DOPPEL_SQLITE_WRITEBACK=0` to copy in the ordinary way without the hint. Set `DOPPEL_SQLITE_WRITEBACK=1` for checks that write to large SQLite databases on disk. It changes two things.
 
 - The parallel copy preallocates the destination and runs on every filesystem that supports it, with four processors or more. Unsupported filesystems fall back to ordinary copying.
-- When a fresh check copies a database of at least 16 MiB and has no `run.setup`, doppel asks the kernel to begin writing the copied pages while the app starts. This hint skips pooled and copy-on-write forks. SQLite still handles its own synchronization.
+- The writeback hint no longer waits for a write. doppel asks the kernel to begin writing the copied pages while the app starts, which leaves the first commit less to wait for.
 
 Preallocation can use more disk space for sparse files and read-only scenarios may write pages that would otherwise be discarded at cleanup. Check the slowest runs as well as the median on shared storage.
 
