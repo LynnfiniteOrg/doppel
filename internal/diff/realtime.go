@@ -1,10 +1,8 @@
 package diff
 
 import (
-	"bytes"
 	"encoding/json"
 	"fmt"
-	"io"
 	"maps"
 	"mime"
 	"path"
@@ -41,7 +39,7 @@ type eioPathPlan struct {
 
 type ssePathPlan struct {
 	keepConnections bool
-	stripID         bool
+	varyingID       bool
 	stripRetry      bool
 }
 
@@ -494,21 +492,53 @@ func parseSIOPacket(raw string) (eioPacket, bool) {
 }
 
 func decodeJSONValue(s string) (any, bool) {
-	trimmed := strings.TrimSpace(s)
-	if trimmed == "" {
+	if !json.Valid([]byte(s)) {
 		return nil, false
 	}
-	dec := json.NewDecoder(bytes.NewReader([]byte(trimmed)))
+	dec := json.NewDecoder(strings.NewReader(s))
 	dec.UseNumber()
-	var v any
-	if err := dec.Decode(&v); err != nil {
+	return readPacketValue(dec)
+}
+
+func readPacketValue(dec *json.Decoder) (any, bool) {
+	token, err := dec.Token()
+	if err != nil {
 		return nil, false
 	}
-	var trailing any
-	if err := dec.Decode(&trailing); err != io.EOF {
-		return nil, false
+	switch token {
+	case json.Delim('{'):
+		obj := make(map[string]any)
+		for dec.More() {
+			key, err := dec.Token()
+			name, ok := key.(string)
+			if err != nil || !ok {
+				return nil, false
+			}
+			if _, duplicate := obj[name]; duplicate {
+				return nil, false
+			}
+			value, ok := readPacketValue(dec)
+			if !ok {
+				return nil, false
+			}
+			obj[name] = value
+		}
+		end, err := dec.Token()
+		return obj, err == nil && end == json.Delim('}')
+	case json.Delim('['):
+		items := []any{}
+		for dec.More() {
+			value, ok := readPacketValue(dec)
+			if !ok {
+				return nil, false
+			}
+			items = append(items, value)
+		}
+		end, err := dec.Token()
+		return items, err == nil && end == json.Delim(']')
+	default:
+		return token, true
 	}
-	return v, true
 }
 
 func (r *Report) detectEIOPlans(a, c []map[string]any) map[string]*eioPathPlan {
@@ -919,7 +949,7 @@ func (r *Report) detectSSEPlans(a, c []map[string]any, aApp, cApp []record.Call,
 
 		plan := &ssePathPlan{
 			keepConnections: !framingDiffer,
-			stripID:         idsDiffer,
+			varyingID:       idsDiffer,
 			stripRetry:      retriesDiffer,
 		}
 		plans[p] = plan
@@ -928,7 +958,7 @@ func (r *Report) detectSSEPlans(a, c []map[string]any, aApp, cApp []record.Call,
 		if commentsPresent {
 			r.addNoise("responses: " + p + " sse.comments")
 		}
-		if plan.stripID {
+		if plan.varyingID {
 			r.addNoise("responses: " + p + " sse.id")
 		}
 		if plan.stripRetry {
@@ -1006,7 +1036,7 @@ func unpackSSECall(item map[string]any, parsed parsedSSECall, plan *ssePathPlan)
 			"event":    ev.event,
 			"data":     ev.data,
 		}
-		if !plan.stripID && ev.hasID {
+		if ev.hasID {
 			out["id"] = ev.id
 		}
 		if !plan.stripRetry && ev.hasRetry {
@@ -1038,14 +1068,8 @@ var staticAssetExts = map[string]bool{
 	".gif": true, ".webp": true, ".avif": true, ".ico": true, ".bmp": true,
 	".woff": true, ".woff2": true, ".ttf": true, ".otf": true, ".eot": true,
 	".map": true, ".wasm": true,
-	".txt": true, ".xml": true, ".pdf": true,
 	".mp3": true, ".mp4": true, ".webm": true, ".ogg": true, ".wav": true,
 	".webmanifest": true,
-}
-
-var staticAssetPrefixes = []string{
-	"/assets/", "/static/", "/public/", "/dist/", "/build/",
-	"/_next/static/", "/fonts/", "/images/", "/img/", "/js/", "/css/", "/locales/",
 }
 
 func isStaticAsset(item map[string]any, call *record.Call) bool {
@@ -1057,7 +1081,8 @@ func isStaticAsset(item map[string]any, call *record.Call) bool {
 		return false
 	}
 	p, _ := item["path"].(string)
-	if callContentType(item, call) == "text/html" {
+	ct := callContentType(item, call)
+	if ct == "text/html" {
 		return false
 	}
 	lowerPath := strings.ToLower(p)
@@ -1069,12 +1094,6 @@ func isStaticAsset(item map[string]any, call *record.Call) bool {
 	if base == "manifest.json" || base == "favicon.ico" {
 		return true
 	}
-	for _, prefix := range staticAssetPrefixes {
-		if strings.HasPrefix(lowerPath, prefix) {
-			return true
-		}
-	}
-	ct := callContentType(item, call)
 	switch {
 	case ct == "application/javascript", ct == "text/javascript", ct == "text/css",
 		ct == "application/wasm", ct == "application/manifest+json",
@@ -1082,11 +1101,6 @@ func isStaticAsset(item map[string]any, call *record.Call) bool {
 		strings.HasPrefix(ct, "application/font-"), strings.HasPrefix(ct, "audio/"),
 		strings.HasPrefix(ct, "video/"):
 		return true
-	}
-	if hdrs, ok := item["headers"].(map[string]any); ok {
-		if cc, ok := hdrs["cache-control"].(string); ok && strings.Contains(strings.ToLower(cc), "immutable") {
-			return true
-		}
 	}
 	return false
 }
@@ -1128,7 +1142,7 @@ func transformResponses(items []map[string]any, calls []record.Call, eioPlans ma
 					if plan.keepConnections {
 						unpacked[j]["connection"] = connections[p]
 					}
-					if plan.stripID && event.hasID {
+					if plan.varyingID && event.hasID {
 						if streamIDs[p] == nil {
 							streamIDs[p] = map[string]int{}
 						}
@@ -1158,7 +1172,7 @@ func transformResponses(items []map[string]any, calls []record.Call, eioPlans ma
 	for i, item := range out {
 		if metas[i].bucket != "" {
 			metas[i].bucket = strconv.Itoa(segment) + ":" + metas[i].bucket
-		} else if item["protocol"] == nil && item["method"] != "GET" && item["method"] != "HEAD" {
+		} else if item["protocol"] == nil {
 			segment++
 		}
 	}
@@ -1209,23 +1223,16 @@ func (r *Report) compareResponseGroups(a, b, c []*entry, am, bm, cm []responseMe
 	}
 	unstable := map[string]bool{}
 	labels := map[string]string{}
-	for _, step := range []int{1, -1} {
-		maxSeen := -len(c) - 1
-		for k := range a {
-			i := k
-			if step < 0 {
-				i = len(a) - 1 - k
-			}
-			if !paired(i) {
-				continue
-			}
-			pos := step * partner[i]
-			if pos < maxSeen && am[i].bucket != "" {
-				unstable[am[i].bucket] = true
-				labels[am[i].bucket] = am[i].orderLabel
-			}
-			maxSeen = max(maxSeen, pos)
+	last := map[string]int{}
+	for i, meta := range am {
+		if meta.bucket == "" || !paired(i) {
+			continue
 		}
+		if partner[i] < last[meta.bucket] {
+			unstable[meta.bucket] = true
+			labels[meta.bucket] = meta.orderLabel
+		}
+		last[meta.bucket] = partner[i]
 	}
 	type group struct {
 		left, right []*entry
@@ -1263,21 +1270,17 @@ func (r *Report) compareResponseGroups(a, b, c []*entry, am, bm, cm []responseMe
 			continue
 		}
 		if g.realtime && unstable[key] {
-			label := " (stream order)"
 			if len(g.positions) == len(g.left) {
 				slices.SortFunc(g.positions, func(i, j int) int { return partner[i] - partner[j] })
 				controlOrder := make([]*entry, len(g.left))
 				for j, i := range g.positions {
 					controlOrder[j] = a[i]
-					if controlOrder[j] != g.left[j] {
-						label = " (order)"
-					}
 				}
 				if slices.EqualFunc(controlOrder, g.right, sameUnderNoise) {
 					g.left = controlOrder
 				}
 			}
-			r.addNoise("responses: " + labels[key] + label)
+			r.addNoise("responses: " + labels[key] + " (order)")
 		}
 		out = append(out, r.compareEntrySlices("responses", g.left, g.right, responseIdentity)...)
 	}

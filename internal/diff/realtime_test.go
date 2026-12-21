@@ -654,3 +654,47 @@ func TestControlRetainsSSEStructure(t *testing.T) {
 		t.Fatal("extra SSE connection without control evidence")
 	}
 }
+
+func TestControlKeepsDocumentAndStreamOrder(t *testing.T) {
+	side := func(calls ...record.Call) *Side { return &Side{Calls: calls} }
+	js := assetCall("GET", "/assets/a.js", 200, "a")
+	css := assetCall("GET", "/assets/b.css", 200, "b")
+	doc := assetCall("GET", "/assets/report.pdf", 200, "report")
+	if Compare(side(js, css, doc), side(doc, js, css), side(css, js, doc)).Equal {
+		t.Fatal("asset reordering hid a document moving ahead of the assets")
+	}
+	other := assetCall("GET", "/api/state", 200, "ok")
+	if Compare(side(js, css, other), side(css, js, other), side(js, other, css)).Equal {
+		t.Fatal("an unrelated response inversion allowed asset reordering")
+	}
+	push := func(sid string) record.Call {
+		return eioCall("GET", "4", sid, "t", nil, 200, nil, `42["order","paid"]`)
+	}
+	if Compare(side(other, push("a")), side(push("b"), other), side(other, push("c"))).Equal {
+		t.Fatal("stream moved before a stable HTTP response")
+	}
+}
+
+func TestControlKeepsSSEIDTemplate(t *testing.T) {
+	side := func(id string) *Side {
+		return &Side{Calls: []record.Call{sseCall("/events", 200, "id: "+id+"\ndata: status\n\n", true)}}
+	}
+	a, c := side("evt-1700000001"), side("evt-1700000101")
+	if Compare(a, side("x"), c).Equal {
+		t.Fatal("lost stable SSE id prefix")
+	}
+	if !Compare(a, side("evt-1700000201"), c).Equal {
+		t.Fatal("volatile SSE id rejected")
+	}
+}
+
+func TestControlRejectsDuplicatePacketKeys(t *testing.T) {
+	side := func(sid, body string) *Side {
+		return &Side{Calls: []record.Call{eioCall("GET", "4", sid, "t", nil, 200, nil, body)}}
+	}
+	body := `42["order",{"data":{"id":7}}]`
+	bad := `42["order",{"data":{"id":9,"\u0069d":7}}]`
+	if Compare(side("a", body), side("b", bad), side("c", body)).Equal {
+		t.Fatal("duplicate JSON keys were silently merged")
+	}
+}
