@@ -15,6 +15,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"runtime"
 	"slices"
 	"sort"
 	"strings"
@@ -364,29 +365,28 @@ func Read(r io.Reader) ([]Call, error) {
 }
 
 func readIndexed(r io.Reader, entries map[int]largeLine) ([]Call, error) {
-	var calls []Call
 	sc := bufio.NewScanner(r)
 	sc.Buffer(make([]byte, 32<<10), 64<<20)
-	for sc.Scan() {
-		line := sc.Bytes()
-		idx, ok := entries[len(calls)+1]
-		reuse := ok && sha256.Sum256(line) == idx.digest
-		if reuse {
-			line = idx.meta
-		}
-		dec := json.NewDecoder(bytes.NewReader(line))
-		dec.UseNumber()
-		var c Call
-		if err := dec.Decode(&c); err != nil {
-			return nil, err
-		}
-		if reuse {
-			c.Response = idx.text
-			c.Traffic.ResponseBody = bytes.Clone(idx.wire)
-		}
-		calls = append(calls, c)
+	return decodeLines(sc, entries, min(runtime.GOMAXPROCS(0), readWorkers))
+}
+
+func decodeLine(line []byte, seq int, entries map[int]largeLine) (Call, error) {
+	idx, ok := entries[seq]
+	reuse := ok && sha256.Sum256(line) == idx.digest
+	if reuse {
+		line = idx.meta
 	}
-	return calls, sc.Err()
+	dec := json.NewDecoder(bytes.NewReader(line))
+	dec.UseNumber()
+	var c Call
+	if err := dec.Decode(&c); err != nil {
+		return Call{}, err
+	}
+	if reuse {
+		c.Response = idx.text
+		c.Traffic.ResponseBody = bytes.Clone(idx.wire)
+	}
+	return c, nil
 }
 
 type Activity struct {
