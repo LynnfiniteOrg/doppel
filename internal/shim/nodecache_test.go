@@ -516,3 +516,63 @@ func TestNodeOptionsMakesAPrivateCache(t *testing.T) {
 		t.Fatalf("opted out, but the cache dir exists: %v", err)
 	}
 }
+
+func TestNodeCompileCacheWaitsForLaterPreloads(t *testing.T) {
+	files := map[string]string{
+		"own.cjs":    "const m = require(\"node:module\"); const path = require(\"node:path\");\nm.enableCompileCache(path.join(__dirname, \"own\"));\n",
+		"late.cjs":   "require(\"./dep.cjs\");\nrequire(\"node:module\").enableCompileCache(require(\"node:path\").join(__dirname, \"own\"));\n",
+		"plain.cjs":  "require(\"node:fs\"); require(\"./dep.cjs\");\n",
+		"quiet.cjs":  "require(\"node:fs\");\n",
+		"dep.cjs":    "module.exports = 7;\n",
+		"main.cjs":   "console.log(require(\"node:module\").getCompileCacheDir() ?? \"none\");\n",
+		"main.mjs":   "import m from \"node:module\";\nconsole.log(m.getCompileCacheDir() ?? \"none\");\n",
+		"worker.cjs": "const { Worker } = require(\"node:worker_threads\");\nnew Worker(\"console.log(require('node:module').getCompileCacheDir() ?? 'none')\", { eval: true });\n",
+	}
+	for _, tc := range []struct {
+		name   string
+		args   []string
+		mine   bool
+		cached []string
+	}{
+		{"enables its own first", []string{"-r", "./own.cjs", "main.cjs"}, true, nil},
+		{"enables its own first, ES main", []string{"--require=./own.cjs", "main.mjs"}, true, nil},
+		{"two preloads, the second enables its own", []string{"-r", "./quiet.cjs", "--require", "./own.cjs", "main.cjs"}, true, nil},
+		{"loads a file before enabling its own", []string{"-r", "./late.cjs", "main.cjs"}, false, []string{"dep.cjs", "main.cjs"}},
+		{"never enables one", []string{"-r", "./plain.cjs", "main.cjs"}, false, []string{"dep.cjs", "main.cjs"}},
+		{"never enables one, ES main", []string{"-r", "./quiet.cjs", "main.mjs"}, false, []string{"main.mjs"}},
+		{"none", []string{"main.cjs"}, false, []string{"main.cjs"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			shims, dir := t.TempDir(), t.TempDir()
+			writeFiles(t, dir, files)
+			env := nodeCacheEnv(t, shims)
+			for i := range 2 {
+				out, stderr := runNode(t, dir, append(env[:len(env):len(env)], "NODE_DEBUG_NATIVE=COMPILE_CACHE"), tc.args...)
+				got := strings.TrimSpace(out)
+				want := filepath.Join(shims, NodeCacheDir)
+				if tc.mine {
+					want = filepath.Join(dir, "own")
+				}
+				if !strings.HasPrefix(got, want+string(filepath.Separator)) {
+					t.Fatalf("run %d: cache dir %q, want one in %q", i, got, want)
+				}
+				if i == 1 {
+					if missing := cacheDebug(stderr, "accepted", tc.cached...); len(missing) > 0 {
+						t.Fatalf("no cache used for %v:\n%s", missing, stderr)
+					}
+				}
+			}
+			if n := len(nodeCacheEntries(t, shims)); (n > 0) == tc.mine {
+				t.Fatalf("%d entries in doppel's cache", n)
+			}
+		})
+	}
+	t.Run("worker thread", func(t *testing.T) {
+		shims, dir := t.TempDir(), t.TempDir()
+		writeFiles(t, dir, files)
+		out, _ := runNode(t, dir, nodeCacheEnv(t, shims), "-r", "./quiet.cjs", "worker.cjs")
+		if got := strings.TrimSpace(out); !strings.HasPrefix(got, filepath.Join(shims, NodeCacheDir)+string(filepath.Separator)) {
+			t.Fatalf("worker cache dir %q", got)
+		}
+	})
+}

@@ -23,14 +23,57 @@ const { syncBuiltinESMExports } = require("node:module");
 // make less precise. Node writes new entries as a process exits, which an app doppel stops with a
 // signal never does, so doppel asks the app's threads to write them first ("flush" in the idle
 // signal below). A write that fails, as in a read-only store, leaves the module uncached.
+//
+// Preloads given on the command line (-r, --require) run after this file, and one of them may
+// enable the app's own cache, as a loader that keeps compiled TypeScript might. So when there are
+// any, doppel's cache waits: it is enabled once they have all loaded, or as soon as one of them
+// loads a file that isn't built into Node, so that the code such a preload brings (a TypeScript
+// compiler, instrumentation) is still cached. A preload that enables its own cache before loading
+// any other file keeps it. The main module of a program is always loaded with a cache. Worker
+// threads enable it at once.
 const flushCompileCache = (() => {
   const modules = require("node:module");
   if (typeof modules.flushCompileCache !== "function" || process.env.DOPPEL_NODE_COMPILE_CACHE === "0") return undefined;
-  if (modules.getCompileCacheDir() === undefined) {
-    if (process.env.NODE_V8_COVERAGE || process.execArgv.includes("--experimental-test-coverage")) return undefined;
+  const flush = () => { if (modules.getCompileCacheDir() !== undefined) modules.flushCompileCache(); };
+  if (modules.getCompileCacheDir() !== undefined) return flush;
+  if (process.env.NODE_V8_COVERAGE || process.execArgv.includes("--experimental-test-coverage")) return undefined;
+  const enable = () => {
+    if (modules.getCompileCacheDir() !== undefined) return;
     try { modules.enableCompileCache(require("node:path").join(__dirname, "node-cache")); } catch {}
+  };
+  let later = 0;
+  if (require("node:worker_threads").isMainThread) {
+    const args = process.execArgv;
+    for (let i = 0; i < args.length; i++) {
+      if (args[i] === "-r" || args[i] === "--require") { later++; i++; }
+      else if (args[i].startsWith("--require=")) later++;
+    }
   }
-  return modules.getCompileCacheDir() === undefined ? undefined : modules.flushCompileCache;
+  if (later === 0) {
+    enable();
+    return flush;
+  }
+  const realLoad = modules._load;
+  let depth = 0;
+  const done = () => {
+    later = 0;
+    if (modules._load === waitingLoad) modules._load = realLoad;
+    enable();
+  };
+  const waitingLoad = function (request, parent, isMain) {
+    const preload = parent?.id === "internal/preload";
+    if (later > 0 && !preload && (isMain || (depth > 0 && typeof request === "string" && !modules.isBuiltin(request)))) done();
+    if (later === 0 || !preload) return Reflect.apply(realLoad, this, arguments);
+    depth++;
+    try {
+      return Reflect.apply(realLoad, this, arguments);
+    } finally {
+      depth--;
+      if (depth === 0 && later > 0 && --later === 0) done();
+    }
+  };
+  modules._load = waitingLoad;
+  return flush;
 })();
 
 const clock = Date.parse(process.env.DOPPEL_CLOCK ?? "");
