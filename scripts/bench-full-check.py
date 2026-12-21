@@ -3,6 +3,7 @@
 import argparse
 import hashlib
 import json
+import shutil
 import statistics
 import subprocess
 import tempfile
@@ -39,8 +40,10 @@ class Trial:
         result, wall = self.invoke("snapshot", "base")
         self.preparation = {"snapshot_ms": wall, "snapshot_bytes": result.get("disk_bytes")}
 
-    def measure(self, scenario, parallel, reference):
+    def measure(self, scenario, parallel, reference, cold_node_cache=False):
         args = ["check", "--code", ".", "--scenario", scenario, "--control=off"]
+        if cold_node_cache:
+            shutil.rmtree(self.store / "shims" / "node-cache", ignore_errors=True)
         if parallel:
             args += ["--parallel", str(parallel)]
         prep = 0
@@ -99,6 +102,7 @@ def main():
     parser.add_argument("--scenario", default="all")
     parser.add_argument("--iterations", type=int, default=5)
     parser.add_argument("--parallel", type=int)
+    parser.add_argument("--cold-node-cache", action="store_true", help="empty each store's Node compile cache before every check")
     args = parser.parse_args()
     if args.iterations < 1 or min(args.before_pool, args.after_pool) < 0 or (args.parallel is not None and args.parallel < 1):
         parser.error("use positive iterations and parallelism, with a nonnegative pool size")
@@ -114,7 +118,7 @@ def main():
         reference = None
         for i in range(args.iterations + 1):
             for trial in (trials if i % 2 == 0 else reversed(trials)):
-                observed = trial.measure(args.scenario, args.parallel, reference)
+                observed = trial.measure(args.scenario, args.parallel, reference, args.cold_node_cache)
                 if reference is None:
                     reference = observed
         report = {trial.name: trial.report() for trial in trials}
