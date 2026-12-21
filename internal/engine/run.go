@@ -333,7 +333,7 @@ func (p *Project) runCoordinatedCached(ctx context.Context, forkName string, opt
 		res.Warnings = append(res.Warnings, "record active run marker: "+err.Error())
 	}
 	defer os.Remove(marker)
-	err = p.run(ctx, c, snap, fork, scenario, n, res, t, capture, hooks, cache)
+	err = p.run(ctx, c, snap, fork, scenario, n, res, t, capture, hooks, cache, co.nodeFlush(scenarioName))
 	_ = os.Remove(marker)
 	res.DurationMS = time.Since(start).Milliseconds()
 	if p.isEphemeral(forkName) {
@@ -380,7 +380,7 @@ func (p *Project) runCoordinatedCached(ctx context.Context, forkName string, opt
 	return res, err
 }
 
-func (p *Project) run(ctx context.Context, c *config.Config, snap SnapshotMeta, fork *ForkMeta, scenario config.Scenario, n int, res *RunResult, t *ticket, capture *preparedFork, hooks *diskHooks, cache *preparedSnapshot) (err error) {
+func (p *Project) run(ctx context.Context, c *config.Config, snap SnapshotMeta, fork *ForkMeta, scenario config.Scenario, n int, res *RunResult, t *ticket, capture *preparedFork, hooks *diskHooks, cache *preparedSnapshot, nodeFlush func() bool) (err error) {
 	base, err := runClockBase(c, snap, fork)
 	if err != nil {
 		return err
@@ -451,7 +451,7 @@ func (p *Project) run(ctx context.Context, c *config.Config, snap SnapshotMeta, 
 	if err != nil {
 		return err
 	}
-	runErr := p.runSession(sessionCtx, c, fork, startup, dumpBefore, clk, scenario, n, res, t, hooks, &beforeTables, &beforeOK, rec)
+	runErr := p.runSession(sessionCtx, c, fork, startup, dumpBefore, clk, scenario, n, res, t, hooks, &beforeTables, &beforeOK, rec, nodeFlush)
 	if runErr != nil {
 		abort(runErr)
 	}
@@ -534,7 +534,7 @@ func dumpRunningBefore(ctx context.Context, stateType string, st state.State, ru
 	return running.Dump(ctx)
 }
 
-func (p *Project) runSession(ctx context.Context, c *config.Config, fork *ForkMeta, startup *stateStartup, dumpBefore func(context.Context) ([]state.Table, error), clk *clock.Clock, scenario config.Scenario, n int, res *RunResult, t *ticket, hooks *diskHooks, beforeTables *[]state.Table, beforeOK *bool, rec *record.Recorder) (err error) {
+func (p *Project) runSession(ctx context.Context, c *config.Config, fork *ForkMeta, startup *stateStartup, dumpBefore func(context.Context) ([]state.Table, error), clk *clock.Clock, scenario config.Scenario, n int, res *RunResult, t *ticket, hooks *diskHooks, beforeTables *[]state.Table, beforeOK *bool, rec *record.Recorder, nodeFlush func() bool) (err error) {
 	running := startup.running
 	var tdStart time.Time
 	defer func() {
@@ -761,7 +761,9 @@ func (p *Project) runSession(ctx context.Context, c *config.Config, fork *ForkMe
 		samplePeak()
 	}
 	tdStart = time.Now()
-	flushNodeCompileCache(mon)
+	if nodeFlush() {
+		flushNodeCompileCache(mon)
+	}
 	select {
 	case <-a.process.Done():
 

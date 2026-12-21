@@ -576,3 +576,70 @@ func TestNodeCompileCacheWaitsForLaterPreloads(t *testing.T) {
 		}
 	})
 }
+
+func TestNodeCompileCacheSurvivesAKilledFlush(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("kills with SIGKILL")
+	}
+	shims := t.TempDir()
+	env := nodeCacheEnv(t, shims)
+	files := map[string]string{}
+	var main strings.Builder
+	for i := range 300 {
+		name := "m" + strconv.Itoa(i) + ".cjs"
+		var body strings.Builder
+		for j := range 40 {
+			body.WriteString("exports.f" + strconv.Itoa(j) + " = (a) => a * " + strconv.Itoa(i*100+j) + " + " + strconv.Itoa(j) + ";\n")
+		}
+		files[name] = body.String()
+		main.WriteString("total += require(\"./" + name + "\").f3(1);\n")
+	}
+	files["app.cjs"] = "let total = 0;\n" + main.String() + "console.log(total);\nsetInterval(() => {}, 1000);\n"
+	files["once.cjs"] = "let total = 0;\n" + main.String() + "console.log(total);\n"
+	var want string
+	for i, delay := range []time.Duration{0, 200 * time.Microsecond, time.Millisecond, 2 * time.Millisecond, 4 * time.Millisecond, 8 * time.Millisecond} {
+		a := startIdleProcess(t, func(dir string, control []string) *exec.Cmd {
+			writeFiles(t, dir, files)
+			cmd := exec.Command("node", filepath.Join(dir, "app.cjs"))
+			cmd.Env = append(env, control...)
+			return cmd
+		})
+		got := a.line()
+		if i == 0 {
+			want = got
+		} else if got != want {
+			t.Fatalf("delay %s: printed %q, want %q", delay, got, want)
+		}
+		for deadline := time.Now().Add(10 * time.Second); a.mon.Connected() == 0; time.Sleep(time.Millisecond) {
+			if time.Now().After(deadline) {
+				t.Fatal("the app never connected")
+			}
+		}
+		go a.mon.Flush(5 * time.Second)
+		time.Sleep(delay)
+		if err := a.cmd.Process.Signal(syscall.SIGKILL); err != nil {
+			t.Fatal(err)
+		}
+		a.cmd.Wait()
+	}
+	entries, leftovers := 0, 0
+	for path := range nodeCacheEntries(t, shims) {
+		if strings.Contains(filepath.Base(path), ".") {
+			leftovers++
+		} else {
+			entries++
+		}
+	}
+	t.Logf("%d entries and %d temporary files after the killed flushes", entries, leftovers)
+	dir := t.TempDir()
+	writeFiles(t, dir, files)
+	out, stderr := runNode(t, dir, append(env[:len(env):len(env)], "NODE_DEBUG_NATIVE=COMPILE_CACHE"), "once.cjs")
+	if strings.TrimSpace(out) != want {
+		t.Fatalf("printed %q, want %q", out, want)
+	}
+	for _, line := range strings.Split(stderr, "\n") {
+		if strings.Contains(line, "mismatch") || strings.Contains(line, "rejected") {
+			t.Fatalf("a killed flush left a damaged entry: %s", line)
+		}
+	}
+}

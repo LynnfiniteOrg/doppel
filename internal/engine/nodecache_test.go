@@ -137,3 +137,81 @@ func TestCheckWithAWarmNodeCacheSeesEveryChange(t *testing.T) {
 	nodeCacheProject(t, branch, "107")
 	check(map[string]string{"base": "107", "branch": "107"})
 }
+
+func TestCheckWritesTheNodeCacheOncePerCheckoutAndScenario(t *testing.T) {
+	if _, err := exec.LookPath("node"); err != nil {
+		t.Skip("node is not installed")
+	}
+	for _, k := range []string{"NODE_COMPILE_CACHE", "NODE_DISABLE_COMPILE_CACHE", "NODE_V8_COVERAGE", "DOPPEL_NODE_COMPILE_CACHE"} {
+		t.Setenv(k, "")
+		os.Unsetenv(k)
+	}
+	writes := func(r *RunResult) bool {
+		t.Helper()
+		b, err := os.ReadFile(filepath.Join(r.Dir, "app.log"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, line := range strings.Split(string(b), "\n") {
+			if strings.Contains(line, "writing cache") && strings.Contains(line, "price.cjs") {
+				return true
+			}
+		}
+		return false
+	}
+	for _, same := range []bool{true, false} {
+		root := t.TempDir()
+		base, branch := filepath.Join(root, "base"), filepath.Join(root, "branch")
+		for _, d := range []string{base, branch} {
+			if err := os.Mkdir(d, 0o700); err != nil {
+				t.Fatal(err)
+			}
+			nodeCacheProject(t, d, "100")
+			cfg := filepath.Join(d, "doppel.json")
+			b, err := os.ReadFile(cfg)
+			if err != nil {
+				t.Fatal(err)
+			}
+			b = []byte(strings.Replace(string(b), `"ready":{"path":"/health"}`, `"ready":{"path":"/health"},"env":{"NODE_DEBUG_NATIVE":"COMPILE_CACHE"}`, 1))
+			if err := os.WriteFile(cfg, b, 0o600); err != nil {
+				t.Fatal(err)
+			}
+		}
+		if same {
+			branch = base
+		}
+		p, err := Open(filepath.Join(base, "doppel.json"), filepath.Join(root, "store"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Setenv("DOPPEL_NODE_COMPILE_CACHE", "0")
+		if _, err := p.Snapshot(t.Context(), "base", SnapshotOptions{}); err != nil {
+			t.Fatal(err)
+		}
+		os.Unsetenv("DOPPEL_NODE_COMPILE_CACHE")
+		r, err := p.Check(t.Context(), CheckOptions{Base: base, Code: branch, Control: ControlAlways, Keep: true})
+		if err != nil || !r.Base.OK || !r.Branch.OK || r.Control == nil || r.Changed {
+			t.Fatalf("check: %+v, %v", r, err)
+		}
+		count := func(arms ...*RunResult) int {
+			n := 0
+			for _, arm := range arms {
+				if writes(arm) {
+					n++
+				}
+			}
+			return n
+		}
+		if same && count(r.Base, r.Branch, r.Control) != 1 {
+			t.Fatalf("one checkout: %d of base, branch and control wrote the cache, want 1", count(r.Base, r.Branch, r.Control))
+		}
+		if !same && (count(r.Base, r.Control) != 1 || count(r.Branch) != 1) {
+			t.Fatalf("two checkouts: %d of base and control and %d branch wrote the cache, want 1 and 1", count(r.Base, r.Control), count(r.Branch))
+		}
+		for _, side := range []string{base, branch} {
+			if !cachedFor(t, p, filepath.Join(side, "price.cjs")) {
+				t.Fatalf("no cache for %s", side)
+			}
+		}
+	}
+}
