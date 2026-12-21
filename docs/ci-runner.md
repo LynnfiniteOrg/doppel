@@ -20,9 +20,9 @@ also support manual runs. Keep the check name in sync with the
 
 ## Linux PR jobs
 
-The `test-linux` matrix has 17 jobs. This trades extra runner minutes for a
-shorter wait when enough runners are available. The single `pr-check` still
-waits for every selected job.
+The `test-linux` matrix has 17 jobs. The single `pr-check` waits for every
+selected job. See the [Linux PR timing comparison](linux-pr-timings.md) for
+the measured wait, total runner use and how to compare other runs.
 
 - Jobs 0–2 split the output of `go list ./...` except the exact `./e2e`
   package. Job 0 also runs the Python tests.
@@ -41,6 +41,31 @@ On a Linux checkout with the CI prerequisites installed, use
 to reproduce the second e2e shard. CI also disables outbound networking before
 discovery and execution. Keep the package jobs first and their count in sync
 with `PACKAGE_JOBS` if you resize the matrix.
+
+### Verify coverage across Linux shards
+
+On Linux with Go, Node 22, Ruby with WEBrick and PostgreSQL installed, run
+these commands from the repository root.
+
+```sh
+go mod download
+(cd examples/booking && npm ci --no-audit --no-fund)
+python3 scripts/ci_verify_shards.py
+```
+
+The verifier lists tests with Go, then runs each Linux PR shard in matrix
+order. It requires PostgreSQL and sets `GOPROXY=off`. It does not isolate
+the network. Each job writes a separate JSON log in the temporary directory
+printed at startup. Keep those logs local.
+
+Each (package, top-level test name) pair must finish exactly once across
+the logs. A Go `skip` counts as a completion, so an intentional skip differs
+from a test missing from all shards. Subtests must appear on the same shard
+as their parent. A failed job makes the command fail even if coverage matches.
+
+The full check runs on demand. The first package job already runs the
+lightweight regression cases, including a deliberately duplicated assignment.
+Run them separately with `python3 -m unittest discover -s scripts`.
 
 ## Nightly jobs
 

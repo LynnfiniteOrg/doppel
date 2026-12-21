@@ -1,0 +1,530 @@
+{
+  "dir": "<checkout>",
+  "config_path": "<checkout>/doppel.json",
+  "dry_run": true,
+  "detected": {
+    "name": "healthchecks",
+    "runtime": "python",
+    "language": "python",
+    "package_manager": "pip",
+    "frameworks": [
+      "django"
+    ],
+    "databases": [
+      {
+        "type": "postgres",
+        "orm": "django",
+        "evidence": [
+          "docker/docker-compose.yml",
+          "requirements.txt"
+        ]
+      },
+      {
+        "type": "sqlite",
+        "orm": "django",
+        "evidence": [
+          "hc/settings.py"
+        ]
+      }
+    ],
+    "services": [
+      {
+        "name": "s3",
+        "fake": "s3",
+        "evidence": [
+          "hc/settings.py",
+          "docker/.env.example"
+        ]
+      },
+      {
+        "name": "github",
+        "fake": "github",
+        "evidence": [
+          "hc/settings.py",
+          "docker/.env.example"
+        ]
+      }
+    ],
+    "env_vars": [
+      {
+        "name": "ADMINS",
+        "source": "docker/.env.example, hc/settings.py"
+      },
+      {
+        "name": "ALLOWED_HOSTS",
+        "wired_to": "app.env.ALLOWED_HOSTS",
+        "source": "hc/settings.py"
+      },
+      {
+        "name": "APPRISE_ENABLED",
+        "source": "docker/.env.example"
+      },
+      {
+        "name": "DB",
+        "source": "docker/.env.example, hc/settings.py"
+      },
+      {
+        "name": "DB_CONN_MAX_AGE",
+        "source": "docker/.env.example"
+      },
+      {
+        "name": "DB_HOST",
+        "source": "docker/.env.example, hc/settings.py"
+      },
+      {
+        "name": "DB_NAME",
+        "wired_to": "env.DB_NAME",
+        "source": "docker/.env.example, hc/settings.py"
+      },
+      {
+        "name": "DB_PASSWORD",
+        "source": "docker/.env.example"
+      },
+      {
+        "name": "DB_PORT",
+        "source": "docker/.env.example, hc/settings.py"
+      },
+      {
+        "name": "DB_SSLMODE",
+        "source": "docker/.env.example, hc/settings.py"
+      },
+      {
+        "name": "DB_TARGET_SESSION_ATTRS",
+        "source": "docker/.env.example, hc/settings.py"
+      },
+      {
+        "name": "DB_USER",
+        "source": "docker/.env.example, hc/settings.py"
+      },
+      {
+        "name": "DEBUG",
+        "source": "docker/.env.example"
+      },
+      {
+        "name": "DEFAULT_FROM_EMAIL",
+        "source": "docker/.env.example, hc/settings.py"
+      },
+      {
+        "name": "DISCORD_CLIENT_ID",
+        "source": "docker/.env.example, hc/settings.py"
+      },
+      {
+        "name": "DISCORD_CLIENT_SECRET",
+        "source": "docker/.env.example"
+      },
+      {
+        "name": "EMAIL_HOST",
+        "source": "docker/.env.example, hc/settings.py"
+      },
+      {
+        "name": "EMAIL_HOST_PASSWORD",
+        "source": "docker/.env.example"
+      },
+      {
+        "name": "EMAIL_HOST_USER",
+        "source": "docker/.env.example, hc/settings.py"
+      },
+      {
+        "name": "EMAIL_MAIL_FROM_TMPL",
+        "source": "hc/settings.py"
+      },
+      {
+        "name": "EMAIL_PORT",
+        "source": "docker/.env.example"
+      },
+      {
+        "name": "EMAIL_USE_TLS",
+        "source": "docker/.env.example"
+      },
+      {
+        "name": "EMAIL_USE_VERIFICATION",
+        "source": "docker/.env.example"
+      },
+      {
+        "name": "GITHUB_CLIENT_ID",
+        "source": "docker/.env.example, hc/settings.py"
+      },
+      {
+        "name": "GITHUB_CLIENT_SECRET",
+        "source": "docker/.env.example"
+      },
+      {
+        "name": "GITHUB_PRIVATE_KEY",
+        "source": "docker/.env.example"
+      },
+      {
+        "name": "GITHUB_PUBLIC_LINK",
+        "source": "docker/.env.example, hc/settings.py"
+      },
+      {
+        "name": "GUNICORN_DISABLE_LOGGING",
+        "source": "docker/.env.example"
+      },
+      {
+        "name": "GUNICORN_PORT",
+        "source": "docker/.env.example"
+      },
+      {
+        "name": "GUNICORN_WORKERS",
+        "source": "docker/.env.example"
+      },
+      {
+        "name": "INTEGRATIONS_ALLOW_PRIVATE_IPS",
+        "source": "docker/.env.example"
+      },
+      {
+        "name": "LISTEN_IPV6",
+        "source": "docker/.env.example"
+      },
+      {
+        "name": "MASTER_BADGE_LABEL",
+        "source": "hc/settings.py"
+      },
+      {
+        "name": "MATRIX_ACCESS_TOKEN",
+        "source": "docker/.env.example"
+      },
+      {
+        "name": "MATRIX_HOMESERVER",
+        "source": "docker/.env.example, hc/settings.py"
+      },
+      {
+        "name": "MATRIX_USER_ID",
+        "source": "docker/.env.example, hc/settings.py"
+      },
+      {
+        "name": "MATTERMOST_ENABLED",
+        "source": "docker/.env.example"
+      },
+      {
+        "name": "METRICS_KEY",
+        "source": "hc/settings.py"
+      },
+      {
+        "name": "MSTEAMS_ENABLED",
+        "source": "docker/.env.example"
+      },
+      {
+        "name": "NTFY_SH_TOKEN",
+        "source": "docker/.env.example"
+      },
+      {
+        "name": "OPSGENIE_ENABLED",
+        "source": "docker/.env.example"
+      },
+      {
+        "name": "PAGERTREE_ENABLED",
+        "source": "docker/.env.example"
+      },
+      {
+        "name": "PD_APP_ID",
+        "source": "docker/.env.example, hc/settings.py"
+      },
+      {
+        "name": "PD_ENABLED",
+        "source": "docker/.env.example"
+      },
+      {
+        "name": "PING_BODY_LIMIT",
+        "source": "docker/.env.example"
+      },
+      {
+        "name": "PING_EMAIL_DOMAIN",
+        "source": "docker/.env.example, hc/settings.py"
+      },
+      {
+        "name": "PING_ENDPOINT",
+        "source": "docker/.env.example, hc/settings.py"
+      },
+      {
+        "name": "PROMETHEUS_ENABLED",
+        "source": "docker/.env.example"
+      },
+      {
+        "name": "PUSHBULLET_CLIENT_ID",
+        "source": "docker/.env.example, hc/settings.py"
+      },
+      {
+        "name": "PUSHBULLET_CLIENT_SECRET",
+        "source": "docker/.env.example"
+      },
+      {
+        "name": "PUSHOVER_API_TOKEN",
+        "source": "docker/.env.example"
+      },
+      {
+        "name": "PUSHOVER_EMERGENCY_EXPIRATION",
+        "source": "docker/.env.example, hc/settings.py"
+      },
+      {
+        "name": "PUSHOVER_EMERGENCY_RETRY_DELAY",
+        "source": "docker/.env.example, hc/settings.py"
+      },
+      {
+        "name": "PUSHOVER_SUBSCRIPTION_URL",
+        "source": "docker/.env.example, hc/settings.py"
+      },
+      {
+        "name": "REGISTRATION_OPEN",
+        "source": "docker/.env.example"
+      },
+      {
+        "name": "REMOTE_USER_HEADER",
+        "source": "docker/.env.example, hc/settings.py"
+      },
+      {
+        "name": "ROCKETCHAT_ENABLED",
+        "source": "docker/.env.example"
+      },
+      {
+        "name": "RP_ID",
+        "source": "docker/.env.example, hc/settings.py"
+      },
+      {
+        "name": "S3_ACCESS_KEY",
+        "source": "docker/.env.example, hc/settings.py"
+      },
+      {
+        "name": "S3_BUCKET",
+        "source": "docker/.env.example, hc/settings.py"
+      },
+      {
+        "name": "S3_ENDPOINT",
+        "wired_to": "env.S3_ENDPOINT",
+        "source": "docker/.env.example, hc/settings.py"
+      },
+      {
+        "name": "S3_REGION",
+        "source": "docker/.env.example, hc/settings.py"
+      },
+      {
+        "name": "S3_SECRET_KEY",
+        "source": "docker/.env.example"
+      },
+      {
+        "name": "S3_SECURE",
+        "source": "docker/.env.example"
+      },
+      {
+        "name": "S3_TIMEOUT",
+        "source": "docker/.env.example"
+      },
+      {
+        "name": "SECRET_KEY",
+        "source": "docker/.env.example"
+      },
+      {
+        "name": "SECURE_PROXY_SSL_HEADER",
+        "source": "hc/settings.py"
+      },
+      {
+        "name": "SHELL_ENABLED",
+        "source": "docker/.env.example"
+      },
+      {
+        "name": "SIGNAL_CLI_SOCKET",
+        "source": "docker/.env.example, hc/settings.py"
+      },
+      {
+        "name": "SITE_LOGO_URL",
+        "source": "docker/.env.example, hc/settings.py"
+      },
+      {
+        "name": "SITE_NAME",
+        "source": "docker/.env.example, hc/settings.py"
+      },
+      {
+        "name": "SITE_ROOT",
+        "source": "docker/.env.example, hc/settings.py"
+      },
+      {
+        "name": "SLACK_CLIENT_ID",
+        "source": "docker/.env.example, hc/settings.py"
+      },
+      {
+        "name": "SLACK_CLIENT_SECRET",
+        "source": "docker/.env.example"
+      },
+      {
+        "name": "SLACK_ENABLED",
+        "source": "docker/.env.example"
+      },
+      {
+        "name": "SMTPD_PORT",
+        "source": "docker/.env.example"
+      },
+      {
+        "name": "SPIKE_ENABLED",
+        "source": "docker/.env.example"
+      },
+      {
+        "name": "STATSD_HOST",
+        "source": "hc/settings.py"
+      },
+      {
+        "name": "SUPPORT_EMAIL",
+        "source": "hc/settings.py"
+      },
+      {
+        "name": "TELEGRAM_BOT_NAME",
+        "source": "docker/.env.example, hc/settings.py"
+      },
+      {
+        "name": "TELEGRAM_TOKEN",
+        "source": "docker/.env.example"
+      },
+      {
+        "name": "TRELLO_APP_KEY",
+        "source": "docker/.env.example"
+      },
+      {
+        "name": "TWILIO_ACCOUNT",
+        "source": "docker/.env.example, hc/settings.py"
+      },
+      {
+        "name": "TWILIO_AUTH",
+        "source": "docker/.env.example"
+      },
+      {
+        "name": "TWILIO_FROM",
+        "source": "docker/.env.example, hc/settings.py"
+      },
+      {
+        "name": "TWILIO_MESSAGING_SERVICE_SID",
+        "source": "docker/.env.example, hc/settings.py"
+      },
+      {
+        "name": "TWILIO_USE_WHATSAPP",
+        "source": "docker/.env.example"
+      },
+      {
+        "name": "VICTOROPS_ENABLED",
+        "source": "docker/.env.example"
+      },
+      {
+        "name": "WEBHOOKS_ENABLED",
+        "source": "docker/.env.example"
+      },
+      {
+        "name": "WHATSAPP_DOWN_CONTENT_SID",
+        "source": "docker/.env.example, hc/settings.py"
+      },
+      {
+        "name": "WHATSAPP_UP_CONTENT_SID",
+        "source": "docker/.env.example, hc/settings.py"
+      },
+      {
+        "name": "ZULIP_ENABLED",
+        "source": "docker/.env.example"
+      }
+    ],
+    "scripts": {},
+    "ready_path": "/health"
+  },
+  "files": [
+    {
+      "path": "doppel.json",
+      "kind": "config",
+      "action": "would_create"
+    },
+    {
+      "path": "doppel-seed.py",
+      "kind": "seed",
+      "action": "would_create"
+    },
+    {
+      "path": "doppel-scenario.py",
+      "kind": "scenario",
+      "action": "would_create"
+    }
+  ],
+  "config": {
+    "app": {
+      "command": [
+        "python3",
+        "manage.py",
+        "runserver",
+        "127.0.0.1:${DOPPEL_PORT}",
+        "--noreload"
+      ],
+      "env": {
+        "ALLOWED_HOSTS": "127.0.0.1,localhost",
+        "PORT": "${DOPPEL_PORT}"
+      },
+      "ready": {
+        "path": "/health",
+        "timeout": "30s"
+      }
+    },
+    "env": {
+      "DB_NAME": "${DOPPEL_SQLITE_PATH}",
+      "S3_ENDPOINT": "${DOPPEL_FAKE_S3_URL}"
+    },
+    "fakes": {
+      "github": {},
+      "s3": {
+        "buckets": [
+          "uploads"
+        ]
+      }
+    },
+    "name": "healthchecks",
+    "run": {
+      "setup": [
+        [
+          "python3",
+          "manage.py",
+          "migrate",
+          "--noinput"
+        ]
+      ]
+    },
+    "scenarios": {
+      "default": {
+        "command": [
+          "python3",
+          "doppel-scenario.py"
+        ],
+        "env": {
+          "APP_URL": "${DOPPEL_APP_URL}"
+        }
+      }
+    },
+    "snapshot": {
+      "seed": [
+        [
+          "python3",
+          "doppel-seed.py"
+        ]
+      ],
+      "setup": [
+        [
+          "python3",
+          "manage.py",
+          "migrate",
+          "--noinput"
+        ]
+      ]
+    },
+    "state": {
+      "databases": [
+        "healthchecks.db"
+      ],
+      "type": "sqlite"
+    }
+  },
+  "manual_steps": [
+    "Django settings hc.settings default to sqlite. To override, change state.type and the matching env mappings together (doppel help config).",
+    "Mapped env.DB_NAME to ${DOPPEL_SQLITE_PATH} for setup, app and scenarios.",
+    "Check that ALLOWED_HOSTS accepts comma-separated host names for local requests.",
+    "Confirm fakes.s3.buckets lists every S3 bucket your app uses.",
+    "Expand doppel-seed.py to seed realistic baseline data before snapshots are forked.",
+    "Expand doppel-scenario.py to exercise the critical user flows, database tables, and external services.",
+    "Review 89 unwired environment names in detected.env_vars with init --dry-run --json. Supply only required local values in doppel.json env.",
+    "After reviewing the config, run doppel snapshot from the project directory.",
+    "Run doppel check --code . --json twice. Verify both runs succeeded and coverage.endpoints shows the intended paths and statuses. See doppel help check to compare a second checkout."
+  ],
+  "warnings": [
+    "stopped scanning after 300 source/config files; review detected routes, env vars, and scripts"
+  ]
+}

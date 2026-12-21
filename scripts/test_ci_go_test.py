@@ -4,10 +4,12 @@ import io
 import json
 from pathlib import Path
 import re
+import tempfile
 import unittest
 from unittest.mock import patch
 
 import ci_go_test as ci
+import ci_verify_shards as verify
 
 
 class GoJobsTest(unittest.TestCase):
@@ -37,12 +39,7 @@ class GoJobsTest(unittest.TestCase):
                 self.assertCountEqual(assignments, names)
 
     def test_matrix_covers_all_packages_and_tests(self):
-        workflow = Path(__file__).resolve().parents[1] / ".github/workflows/ci.yml"
-        suites = re.findall(r"^ +- ((?:packages|e2e)-\d+)$", workflow.read_text(), re.MULTILINE)
-        self.assertEqual(suites, [
-            *(f"packages-{i + 1}" for i in range(ci.PACKAGE_JOBS)),
-            *(f"e2e-{i + 1}" for i in range(len(suites) - ci.PACKAGE_JOBS)),
-        ])
+        suites = verify.linux_suites()
         self.check_coverage(len(suites), ci.PACKAGE_JOBS)
 
     def test_nightly_coverage(self):
@@ -152,3 +149,86 @@ class PackageJobsTest(unittest.TestCase):
             with self.subTest(packages=packages, index=index, count=count):
                 with self.assertRaises(ValueError):
                     ci.select_packages(packages, index, count)
+
+
+class ShardVerificationTest(unittest.TestCase):
+    def setUp(self):
+        directory = tempfile.TemporaryDirectory()
+        self.addCleanup(directory.cleanup)
+        self.root = Path(directory.name)
+
+    def log(self, suite, *events):
+        path = self.root / f"{suite}.jsonl"
+        with path.open("w") as output:
+            for package, action, name in events:
+                print(json.dumps({"Package": package, "Action": action, "Test": name}), file=output)
+        return path
+
+    def test_same_name_in_different_packages_and_nested_subtests(self):
+        listing = [
+            json.dumps({"Package": pkg, "Action": "output", "Output": name + "\n"})
+            for pkg, name in [
+                ("a", "TestShared"), ("b", "TestShared"), ("b", "Example"), ("b", "FuzzDecode"),
+                ("a", "ok  a  0.1s"), ("c", "?  c  [no test files]"),
+            ]
+        ]
+        expected = verify.discover(listing)
+        logs = {
+            "packages-1": self.log("packages-1", ("a", "run", "TestShared"),
+                                   ("a", "pass", "TestShared/sqlite/nested"), ("a", "pass", "TestShared"),
+                                   ("a", "pass", "")),
+            "packages-2": self.log("packages-2", ("b", "skip", "TestShared"), ("b", "pass", "Example"),
+                                   ("b", "pass", "FuzzDecode/seed#0"), ("b", "pass", "FuzzDecode")),
+        }
+        self.assertEqual(verify.check_coverage(expected, logs), [])
+
+    def test_duplicate_assignment_cannot_hide_a_missing_test(self):
+        expected = {("p/e2e", "TestA"), ("p/e2e", "TestB")}
+        # Each job completes its own assignment, but both got TestA.
+        logs = {suite: self.log(suite, ("p/e2e", "pass", "TestA")) for suite in ("e2e-1", "e2e-2")}
+        self.assertCountEqual(verify.check_coverage(expected, logs), [
+            "duplicate: p/e2e TestA in e2e-1, e2e-2", "missing: p/e2e TestB",
+        ])
+
+    def test_subtest_needs_its_parent_on_the_same_shard(self):
+        logs = {
+            "e2e-1": self.log("e2e-1", ("p", "pass", "TestA")),
+            "e2e-2": self.log("e2e-2", ("p", "pass", "TestA/postgres"), ("p", "pass", "TestExtra")),
+        }
+        self.assertCountEqual(verify.check_coverage({("p", "TestA")}, logs), [
+            "subtest without parent in e2e-2: p TestA", "unexpected: p TestExtra in e2e-2",
+        ])
+
+    def test_duplicate_within_a_shard(self):
+        logs = {"one": self.log("one", ("p", "pass", "TestA"), ("p", "pass", "TestA"))}
+        self.assertEqual(verify.check_coverage({("p", "TestA")}, logs), ["duplicate: p TestA in one, one"])
+
+    def test_empty_discovery_is_an_error(self):
+        with self.assertRaisesRegex(ValueError, "no top-level tests"):
+            verify.discover([])
+
+    def test_failed_job_blocks_success_even_with_exact_coverage(self):
+        suites = verify.linux_suites()
+        listing = [json.dumps({"Package": "p", "Action": "output", "Output": f"Test{i}\n"})
+                   for i in range(len(suites))]
+        indices = []
+
+        def run(args, *, stdout):
+            i = int(args[-2])
+            self.assertEqual(args[-1], str(len(suites)))
+            indices.append(i)
+            action = "fail" if i == 0 else "pass"
+            print(json.dumps({"Package": "p", "Action": action, "Test": f"Test{i}"}), file=stdout)
+            return ci.subprocess.CompletedProcess(args, 1 if i == 0 else 0)
+
+        with (
+            patch.dict(verify.os.environ),
+            patch.object(ci, "go_lines", return_value=listing),
+            patch.object(verify.tempfile, "mkdtemp", return_value=str(self.root)),
+            patch.object(verify.subprocess, "run", side_effect=run),
+            contextlib.redirect_stdout(io.StringIO()),
+            self.assertRaisesRegex(SystemExit, r"packages-1 failed \(exit 1\)") as failure,
+        ):
+            verify.main([])
+        self.assertNotIn("missing", str(failure.exception))
+        self.assertEqual(indices, list(range(len(suites))))

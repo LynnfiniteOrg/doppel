@@ -90,6 +90,9 @@ flags HTTP errors so a bad host or missing route is visible. Other Python starte
 scenarios accept responses below 500 like the seed probe. Check both run results
 and the recorded statuses before treating a match as a successful baseline.
 
+Compare the [django CMS and Healthchecks previews](../examples/public/onboarding/django-previews/README.md)
+to see how each project passes its SQLite database location to Django.
+
 ### Init JSON fields
 
 | Field | Type | Meaning |
