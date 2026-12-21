@@ -441,6 +441,9 @@ func (a *Activity) Idle() bool {
 }
 
 func (a *Activity) WaitIdle(timeout time.Duration) bool {
+	if a.Idle() {
+		return true
+	}
 	done := make(chan struct{})
 	go func() {
 		a.mu.Lock()
@@ -486,6 +489,12 @@ func (g *Gate) Leave() {
 }
 
 func (g *Gate) Wait(limit time.Duration) {
+	g.mu.Lock()
+	open := g.inflight == 0
+	g.mu.Unlock()
+	if open {
+		return
+	}
 	done := make(chan struct{})
 	go func() {
 		g.mu.Lock()
