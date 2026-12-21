@@ -306,7 +306,6 @@ func (p *Project) setupAndSeed(ctx context.Context, fk *fakes.Set, in *inbox.Inb
 	}
 	defer cleanup()
 	transport := appTransport(url, socket)
-	defer transport.CloseIdleConnections()
 	appVars, toApp := connectAppHost(c, out, vars, transport)
 	mon, appVars, err := controlSocket(appVars, c.App.Idle.Waits())
 	if err != nil {
@@ -320,6 +319,7 @@ func (p *Project) setupAndSeed(ctx context.Context, fk *fakes.Set, in *inbox.Inb
 		return err
 	}
 	defer a.stop()
+	defer transport.CloseIdleConnections()
 	seedVars := maps.Clone(vars)
 	l, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {
@@ -361,6 +361,7 @@ func (p *Project) setupAndSeed(ctx context.Context, fk *fakes.Set, in *inbox.Inb
 		}
 	}
 	px.Settle("at the end of the seed")
+	flushNodeCompileCache(mon)
 	return nil
 }
 

@@ -30,6 +30,12 @@ type Monitor struct {
 	closed  bool
 	wg      sync.WaitGroup
 	dir     string
+	watch   *dirWatch
+
+	scan       sync.Mutex
+	settled    bool
+	settledGen int
+	listings   atomic.Int64
 }
 
 type conn struct {
@@ -91,8 +97,11 @@ func (m *Monitor) Close() error {
 	m.wg.Wait()
 	m.cleanup()
 	m.mu.Lock()
-	dir := m.dir
+	dir, watch := m.dir, m.watch
 	m.mu.Unlock()
+	if watch != nil {
+		watch.close()
+	}
 	if dir != "" {
 		os.RemoveAll(dir)
 	}
@@ -108,17 +117,34 @@ func (m *Monitor) AnnounceDir() (string, error) {
 			return "", err
 		}
 		m.dir = dir
+		m.watch = watchDir(dir)
 	}
 	return m.dir, nil
 }
 
-func (m *Monitor) starting(live map[string]bool) []string {
+func (m *Monitor) starting(live map[string]bool, gen int) []string {
 	m.mu.Lock()
-	dir := m.dir
+	dir, watch := m.dir, m.watch
 	m.mu.Unlock()
 	if dir == "" {
 		return nil
 	}
+	if watch != nil {
+		m.scan.Lock()
+		defer m.scan.Unlock()
+		if !watch.changed() && m.settled && m.settledGen == gen {
+			return nil
+		}
+	}
+	out := m.list(dir, live)
+	if watch != nil {
+		m.settled, m.settledGen = len(out) == 0, gen
+	}
+	return out
+}
+
+func (m *Monitor) list(dir string, live map[string]bool) []string {
+	m.listings.Add(1)
 	entries, err := os.ReadDir(dir)
 	if err != nil {
 		return nil
@@ -226,8 +252,13 @@ func isWriteTimeout(err error) bool {
 	return errors.As(err, &ne) && ne.Timeout()
 }
 
-func (c *conn) send(msg any, deadline time.Time) error {
-	b, _ := json.Marshal(msg)
+func (c *conn) send(op string, id int64, deadline time.Time) error {
+	frame := make([]byte, 0, 48)
+	frame = append(frame, `{"id":`...)
+	frame = strconv.AppendInt(frame, id, 10)
+	frame = append(frame, `,"op":`...)
+	frame = strconv.AppendQuote(frame, op)
+	frame = append(frame, '}', '\n')
 	if deadline.IsZero() {
 		select {
 		case <-c.wsem:
@@ -260,7 +291,6 @@ func (c *conn) send(msg any, deadline time.Time) error {
 		writeDeadline = deadline
 	}
 	_ = c.c.SetWriteDeadline(writeDeadline)
-	frame := append(b, '\n')
 	n, err := c.c.Write(frame)
 	if err != nil && n > 0 && n < len(frame) {
 		_ = c.c.Close()
@@ -300,7 +330,7 @@ func (m *Monitor) ask(c *conn, op string, deadline time.Time) (chan reply, func(
 	c.mu.Lock()
 	c.replies[id] = ch
 	c.mu.Unlock()
-	if err := c.send(map[string]any{"op": op, "id": id}, deadline); err != nil {
+	if err := c.send(op, id, deadline); err != nil {
 		c.mu.Lock()
 		delete(c.replies, id)
 		c.mu.Unlock()
@@ -349,8 +379,17 @@ func (m *Monitor) snapshot() ([]*conn, int, chan struct{}) {
 func (m *Monitor) Connected() int { return len(m.connected()) }
 
 func (m *Monitor) connected() map[string]bool {
+	live, _ := m.view()
+	return live
+}
+
+func (m *Monitor) view() (map[string]bool, int) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
+	return m.connectedLocked(), m.gen
+}
+
+func (m *Monitor) connectedLocked() map[string]bool {
 	out := make(map[string]bool, len(m.conns))
 	for c := range m.conns {
 		select {
@@ -421,7 +460,7 @@ func (m *Monitor) waitUntil(deadline time.Time, onTimeout func([]*conn) Result) 
 	confirmed := false
 	for {
 		conns, gen, changed := m.snapshot()
-		if len(conns) == 0 && len(m.starting(m.connected())) == 0 {
+		if len(conns) == 0 && len(m.starting(m.view())) == 0 {
 			return Result{Idle: true}
 		}
 		var replies []reply
@@ -431,8 +470,8 @@ func (m *Monitor) waitUntil(deadline time.Time, onTimeout func([]*conn) Result) 
 				return onTimeout(conns)
 			}
 		}
-		live := m.connected()
-		waiting := len(m.starting(live)) > 0
+		live, liveGen := m.view()
+		waiting := len(m.starting(live, liveGen)) > 0
 		for _, r := range replies {
 			for _, ch := range r.Children {
 				if !live[ch.Key] {
@@ -466,14 +505,50 @@ func (m *Monitor) waitUntil(deadline time.Time, onTimeout func([]*conn) Result) 
 	}
 }
 
+func (m *Monitor) Flush(limit time.Duration) {
+	conns, _, _ := m.snapshot()
+	greeted := conns[:0]
+	for _, c := range conns {
+		select {
+		case <-c.hello:
+			greeted = append(greeted, c)
+		default:
+		}
+	}
+	if len(greeted) > 0 {
+		m.round(greeted, "flush", time.Now().Add(limit))
+	}
+}
+
 func (m *Monitor) round(conns []*conn, op string, deadline time.Time) ([]reply, bool) {
 	type result struct {
 		r  reply
 		ok bool
 	}
-	results := make(chan result, len(conns))
 	timeout := time.NewTimer(max(time.Until(deadline), 0))
 	defer timeout.Stop()
+	if len(conns) == 1 {
+		c := conns[0]
+		ch, cleanup := m.ask(c, op, deadline)
+		if ch == nil {
+			select {
+			case <-c.gone:
+				return []reply{{}}, true
+			default:
+				return nil, false
+			}
+		}
+		defer cleanup()
+		select {
+		case r := <-ch:
+			return []reply{r}, true
+		case <-c.gone:
+			return []reply{{}}, true
+		case <-timeout.C:
+			return nil, false
+		}
+	}
+	results := make(chan result, len(conns))
 	stop := make(chan struct{})
 	defer close(stop)
 	for _, c := range conns {
@@ -587,7 +662,7 @@ func (m *Monitor) collectNotIdle(conns []*conn, diagDeadline time.Time, stop <-c
 		}()
 	}
 	wg.Wait()
-	for _, key := range m.starting(m.connected()) {
+	for _, key := range m.starting(m.view()) {
 		if !listed[key] {
 			add("process " + key + " has started and not yet connected to doppel")
 		}

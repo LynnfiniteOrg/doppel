@@ -21,9 +21,11 @@ const (
 )
 
 type Options struct {
-	ParallelCopyDir string
-	Skip            func(rel string, d fs.DirEntry) bool
-	regularBytes    *int64
+	ParallelCopyDir     string
+	ParallelCopyReserve bool
+	PerDirectory        bool
+	Skip                func(rel string, d fs.DirEntry) bool
+	regularBytes        *int64
 }
 
 func Dir(src, dst string) (Method, error) {
@@ -55,6 +57,9 @@ func DirWithOptions(src, dst string, opts Options) (Method, error) {
 		if opts.regularBytes != nil {
 			*opts.regularBytes = 0
 		}
+	}
+	if opts.PerDirectory && perDirectoryCopy && opts.ParallelCopyDir == "" {
+		return Copy, copyTree(src, dst, opts)
 	}
 	return Copy, copyDir(src, dst, opts)
 }
@@ -230,7 +235,7 @@ func copyDir(src, dst string, opts Options) error {
 				if f.size == 0 {
 					ferr = createEmptyFile(f.dst, f.mode)
 				} else if opts.ParallelCopyDir != "" && f.src == pending[0].src && f.size >= 64<<20 && f.size <= 1<<30 && filepath.Dir(f.rel) == opts.ParallelCopyDir {
-					ferr = copyLargeFile(f.src, f.dst, f.mode, f.size, &buf)
+					ferr = copyLargeFile(f.src, f.dst, f.mode, f.size, &buf, opts.ParallelCopyReserve)
 				} else {
 					ferr = copyFileFast(f.src, f.dst, f.mode, &buf)
 				}

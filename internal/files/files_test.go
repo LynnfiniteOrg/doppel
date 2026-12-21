@@ -4,10 +4,12 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"errors"
+	"fmt"
 	"io/fs"
 	"net"
 	"os"
 	"path/filepath"
+	"reflect"
 	"runtime"
 	"strings"
 	"testing"
@@ -161,5 +163,61 @@ func TestPrepareRejectsExternalLinks(t *testing.T) {
 	}
 	if _, err := Scan(filepath.Join(root, "external")); err == nil {
 		t.Fatal("scanned an external root")
+	}
+}
+
+func TestScanParallelDeterministic(t *testing.T) {
+	root := t.TempDir()
+	want := make(map[string]File, 130)
+	for i := range 160 {
+		rel := fmt.Sprintf("dir-%02d/file-%03d.dat", i%10, i)
+		var content string
+		var text bool
+		switch i % 4 {
+		case 0:
+			content = fmt.Sprintf("text payload %d\n", i)
+			text = true
+		case 1:
+			content = fmt.Sprintf("bin\x00payload %d", i)
+		case 2:
+			content = fmt.Sprintf("latin1 caf\xe9 %d", i)
+		case 3:
+			content = ""
+			text = true
+		}
+		write(t, filepath.Join(root, filepath.FromSlash(rel)), content)
+		want[rel] = File{Size: int64(len(content)), SHA256: sha(content), Text: text}
+	}
+	large := strings.Repeat("z", NoiseLimit+2048)
+	write(t, filepath.Join(root, "big.txt"), large)
+	want["big.txt"] = File{Size: int64(len(large)), SHA256: sha(large), Text: false}
+
+	symlink.Make(t, "dir-00/file-000.dat", filepath.Join(root, "alias"))
+	want["alias"] = File{Size: int64(len("dir-00/file-000.dat")), SHA256: sha("dir-00/file-000.dat"), Symlink: "dir-00/file-000.dat"}
+
+	first, err := Scan(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !reflect.DeepEqual(first.Files, want) {
+		t.Fatalf("scanned %d files, mismatch vs expected %d", len(first.Files), len(want))
+	}
+	second, err := Scan(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !reflect.DeepEqual(first, second) {
+		t.Fatal("parallel scan was not deterministic")
+	}
+
+	if runtime.GOOS != "windows" && os.Geteuid() != 0 {
+		unreadable := filepath.Join(root, "dir-05", "file-055.dat")
+		if err := os.Chmod(unreadable, 0); err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { _ = os.Chmod(unreadable, 0o644) })
+		if _, err := Scan(root); err == nil {
+			t.Fatal("parallel scan must report unreadable file error")
+		}
 	}
 }

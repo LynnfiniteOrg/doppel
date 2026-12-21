@@ -33,6 +33,7 @@ func (c *cmd) snapshot(ctx context.Context, args []string) int {
 	if done {
 		return exit
 	}
+	growFDTable()
 	m, err := p.Snapshot(ctx, name, engine.SnapshotOptions{Replace: *replace, RecordHTTP: *recordHTTP})
 	if err != nil {
 		return c.fail(err)
@@ -123,6 +124,7 @@ func (c *cmd) run(ctx context.Context, args []string) int {
 	if done {
 		return exit
 	}
+	growFDTable()
 	r, err := p.RunWithOptions(ctx, pos[0], engine.RunOptions{Scenario: *scenario, Code: *code, MaxConcurrentRuns: maxRuns})
 	if err != nil {
 		if r == nil {
@@ -330,6 +332,7 @@ func (c *cmd) check(ctx context.Context, args []string) int {
 	if done {
 		return exit
 	}
+	growFDTable()
 	r, err := p.Check(ctx, engine.CheckOptions{Snapshot: *snapshot, Scenarios: scenarios, Parallel: *parallel, Code: *code, Base: *base, Keep: *keep, Expect: expect, AllowStale: *allowStale, Control: string(control), MaxConcurrentRuns: maxRuns})
 	report := func(w io.Writer) {
 		if *format == "markdown" {

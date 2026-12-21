@@ -333,9 +333,12 @@ func (p *Project) runCoordinatedCached(ctx context.Context, forkName string, opt
 		res.Warnings = append(res.Warnings, "record active run marker: "+err.Error())
 	}
 	defer os.Remove(marker)
-	err = p.run(ctx, c, snap, fork, scenario, n, res, t, capture, hooks, cache)
+	err = p.run(ctx, c, snap, fork, scenario, n, res, t, capture, hooks, cache, co.nodeFlush(scenarioName))
 	_ = os.Remove(marker)
 	res.DurationMS = time.Since(start).Milliseconds()
+	if p.isEphemeral(forkName) {
+		res.Dir = filepath.Join(p.forksRoot(), forkName, "runs", filepath.Base(dir))
+	}
 	afterBytes := dirBytes(fork.Path)
 	res.Cost.DiskAfterBytes = afterBytes
 	res.Cost.DiskDeltaBytes = afterBytes - beforeBytes
@@ -348,7 +351,7 @@ func (p *Project) runCoordinatedCached(ctx context.Context, forkName string, opt
 		res.Error = err.Error()
 	}
 	if herr := p.recordRun(res); herr != nil {
-		res.Warnings = append(res.Warnings, "record run history: "+herr.Error())
+		res.Warnings = append(res.Warnings, runHistoryWarning(herr))
 	}
 	reportPath := filepath.Join(dir, "run.json")
 	_, statErr := os.Lstat(reportPath)
@@ -377,7 +380,7 @@ func (p *Project) runCoordinatedCached(ctx context.Context, forkName string, opt
 	return res, err
 }
 
-func (p *Project) run(ctx context.Context, c *config.Config, snap SnapshotMeta, fork *ForkMeta, scenario config.Scenario, n int, res *RunResult, t *ticket, capture *preparedFork, hooks *diskHooks, cache *preparedSnapshot) (err error) {
+func (p *Project) run(ctx context.Context, c *config.Config, snap SnapshotMeta, fork *ForkMeta, scenario config.Scenario, n int, res *RunResult, t *ticket, capture *preparedFork, hooks *diskHooks, cache *preparedSnapshot, nodeFlush func() bool) (err error) {
 	base, err := runClockBase(c, snap, fork)
 	if err != nil {
 		return err
@@ -439,16 +442,16 @@ func (p *Project) run(ctx context.Context, c *config.Config, snap SnapshotMeta, 
 	beforeOK := fromSnapshot
 	if fromSnapshot {
 		beforeTables = cache.tables
-		if capture != nil && snap.State.Type == "sqlite" && fork.Method == clone.Copy && !fork.Pooled &&
-			fork.DiskBytes >= 16<<20 && os.Getenv("DOPPEL_SQLITE_WRITEBACK") == "1" {
-			defer startSQLiteWriteback(forkStateDir, snap.State.Databases)()
+		if mode := sqliteWritebackMode(); capture != nil && snap.State.Type == "sqlite" && fork.Method == clone.Copy && !fork.Pooled &&
+			fork.DiskBytes >= 16<<20 && !p.isEphemeral(fork.Name) && mode != writebackOff {
+			defer startSQLiteWriteback(forkStateDir, snap.State.Databases, mode != writebackEager)()
 		}
 	}
 	rec, err := record.CreateRun(filepath.Join(res.Dir, "calls.jsonl"))
 	if err != nil {
 		return err
 	}
-	runErr := p.runSession(sessionCtx, c, fork, startup, dumpBefore, clk, scenario, n, res, t, hooks, &beforeTables, &beforeOK, rec)
+	runErr := p.runSession(sessionCtx, c, fork, startup, dumpBefore, clk, scenario, n, res, t, hooks, &beforeTables, &beforeOK, rec, nodeFlush)
 	if runErr != nil {
 		abort(runErr)
 	}
@@ -531,7 +534,7 @@ func dumpRunningBefore(ctx context.Context, stateType string, st state.State, ru
 	return running.Dump(ctx)
 }
 
-func (p *Project) runSession(ctx context.Context, c *config.Config, fork *ForkMeta, startup *stateStartup, dumpBefore func(context.Context) ([]state.Table, error), clk *clock.Clock, scenario config.Scenario, n int, res *RunResult, t *ticket, hooks *diskHooks, beforeTables *[]state.Table, beforeOK *bool, rec *record.Recorder) (err error) {
+func (p *Project) runSession(ctx context.Context, c *config.Config, fork *ForkMeta, startup *stateStartup, dumpBefore func(context.Context) ([]state.Table, error), clk *clock.Clock, scenario config.Scenario, n int, res *RunResult, t *ticket, hooks *diskHooks, beforeTables *[]state.Table, beforeOK *bool, rec *record.Recorder, nodeFlush func() bool) (err error) {
 	running := startup.running
 	var tdStart time.Time
 	defer func() {
@@ -666,7 +669,6 @@ func (p *Project) runSession(ctx context.Context, c *config.Config, fork *ForkMe
 	}
 	defer cleanup()
 	transport := appTransport(url, socket)
-	defer transport.CloseIdleConnections()
 	appVars, toApp := connectAppHost(c, out, vars, transport)
 	mon, appVars, err := controlSocket(appVars, c.App.Idle.Waits())
 	if err != nil {
@@ -713,6 +715,7 @@ func (p *Project) runSession(ctx context.Context, c *config.Config, fork *ForkMe
 	}
 	if err == nil {
 		defer a.stop()
+		defer transport.CloseIdleConnections()
 		err = startup.wait()
 		if err == nil {
 			err = context.Cause(ctx)
@@ -758,6 +761,9 @@ func (p *Project) runSession(ctx context.Context, c *config.Config, fork *ForkMe
 		samplePeak()
 	}
 	tdStart = time.Now()
+	if nodeFlush() {
+		flushNodeCompileCache(mon)
+	}
 	select {
 	case <-a.process.Done():
 

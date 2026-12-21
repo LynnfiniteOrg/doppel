@@ -1,6 +1,7 @@
 # frozen_string_literal: true
 
-# doppel's Ruby runtime shim, loaded via RUBYLIB and RUBYOPT="-rdoppel_shim".
+# doppel's Ruby runtime shim. The loader doppel_shim.rb, which RUBYLIB and
+# RUBYOPT="-rdoppel_shim" load, evaluates this file.
 # Fixes wall-clock APIs (leaving monotonic clocks untouched) and seeds
 # Random, Kernel#rand, Array#sample/shuffle, SecureRandom, and OpenSSL::Random
 # across macOS (including SIP-protected /usr/bin/ruby), Linux, and Windows.
@@ -19,6 +20,7 @@ module DoppelShim
   INSTALLED = true
   UNDEFINED = shareable(Object.new)
   SHIM_FILE = shareable(File.expand_path(__FILE__))
+  LOADER_FILE = shareable(File.join(File.dirname(SHIM_FILE), "doppel_shim.rb"))
   HAS_RACTOR = defined?(::Ractor) && ::Ractor.respond_to?(:current) && ::Ractor.respond_to?(:main)
   HAS_RACTOR_CLASS_STORE = HAS_RACTOR && ::Ractor.respond_to?(:[]) && ::Ractor.respond_to?(:[]=)
   HAS_RACTOR_INST_STORE = HAS_RACTOR && !HAS_RACTOR_CLASS_STORE &&
@@ -491,7 +493,7 @@ module DoppelShim
       return true if path.start_with?("<internal:")
 
       norm = File.expand_path(path)
-      return true if norm == SHIM_FILE
+      return true if norm == SHIM_FILE || norm == LOADER_FILE
       return false if norm.include?("/gems/") || norm.include?("/site_ruby/") || norm.include?("/vendor_ruby/")
 
       STDLIB_DIRS.any? { |dir| norm == dir || norm.start_with?(dir + "/") }
@@ -520,7 +522,7 @@ module DoppelShim
       locs.each do |loc|
         p = loc.absolute_path || loc.path
         next if p.nil? || p.empty?
-        next if p == SHIM_FILE || p.start_with?("<internal:")
+        next if p == SHIM_FILE || p == LOADER_FILE || p.start_with?("<internal:")
 
         cached = st.site_cache_get(p)
         unless cached.nil?
@@ -1186,6 +1188,9 @@ module DoppelShim
             case msg["op"]
             when "wait"
               waits << msg["id"]
+            when "flush"
+              # The monitor asks every runtime before shutdown. Only Node has a compile cache.
+              @socket.puts JSON.generate(id: msg["id"], idle: true)
             when "status"
               pending = @lock.synchronize { @pending.values }
               @socket.puts JSON.generate(id: msg["id"], idle: pending.empty?, pending: pending)

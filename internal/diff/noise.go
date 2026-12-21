@@ -4,9 +4,12 @@ import (
 	"encoding/json"
 	"fmt"
 	"math/big"
+	"runtime"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 )
 
@@ -49,7 +52,7 @@ func (e *entry) leafJSON(leaf string) string {
 }
 
 func sameLeaf(x, y *entry, leaf string) bool {
-	return identicalValue(x.leaves[leaf], y.leaves[leaf]) || x.leafJSON(leaf) == y.leafJSON(leaf)
+	return equalCanonical(x.leaves[leaf], y.leaves[leaf])
 }
 
 func (e *entry) sortedPaths() []string {
@@ -60,30 +63,60 @@ func (e *entry) sortedPaths() []string {
 }
 
 func newEntry(key, group string, value map[string]any) *entry {
-	e := &entry{key: key, group: group, value: value, leaves: map[string]any{}, ids: map[int]bool{}}
-	flatten(value, "", e.leaves)
+	return newEntryWithCache(key, group, value, nil)
+}
+
+func newEntryWithCache(key, group string, value map[string]any, cache map[joinKey]string) *entry {
+	e := &entry{key: key, group: group, value: value, leaves: make(map[string]any, shallowLeafEstimate(value))}
 	if p, ok := value["path"].(string); ok {
 		e.path = strings.Split(p, "/")
 	}
+	flattenEntry(value, "", e.leaves, e.path, cache)
 	return e
 }
 
 func score(x, y *entry) float64 {
-	equal, partial := 0, 0.0
-	for _, k := range x.sortedPaths() {
+	equal := 0
+	partialCount := 0
+	var firstKey string
+	var firstPartial float64
+	var stackMulti [8]string
+	var multi []string
+	for k, v := range x.leaves {
 		w, ok := y.leaves[k]
 		if !ok {
 			continue
 		}
-		if sameLeaf(x, y, k) {
+		if equalCanonical(v, w) {
 			equal++
 			continue
 		}
-		a, aok := x.leaves[k].(string)
+		a, aok := v.(string)
 		b, bok := w.(string)
 		if aok && bok {
-			partial += 0.9 * likeness(a, b)
+			switch partialCount {
+			case 0:
+				firstKey = k
+				firstPartial = 0.9 * likeness(a, b)
+				partialCount = 1
+			case 1:
+				multi = append(stackMulti[:0], firstKey, k)
+				partialCount = 2
+			default:
+				multi = append(multi, k)
+				partialCount++
+			}
 		}
+	}
+	if partialCount <= 1 {
+		return float64(equal) + firstPartial
+	}
+	slices.Sort(multi)
+	partial := 0.0
+	for _, k := range multi {
+		a := x.leaves[k].(string)
+		b := y.leaves[k].(string)
+		partial += 0.9 * likeness(a, b)
 	}
 	return float64(equal) + partial
 }
@@ -296,11 +329,21 @@ func noiseOf(x, y *entry) string {
 }
 
 func (r *Report) learn(where string, a, c []*entry, compatible func(x, y *entry) bool) {
+	r.learnWithPartners(where, a, c, compatible)
+}
+
+func (r *Report) learnWithPartners(where string, a, c []*entry, compatible func(x, y *entry) bool) ([]int, []bool) {
 	partner, ambiguous := pairUp(a, c, compatible)
 	unpaired, unclear, reorderedLists := 0, 0, 0
+	type tmplJob struct {
+		x      *entry
+		leaf   string
+		as, cs string
+	}
+	var largeJobs []tmplJob
 	for i, x := range a {
-		x.noise = map[string]bool{}
-		x.strNoise = map[string]*template{}
+		x.noise = nil
+		x.strNoise = nil
 		switch {
 		case partner[i] < 0:
 			unpaired++
@@ -310,26 +353,71 @@ func (r *Report) learn(where string, a, c []*entry, compatible func(x, y *entry)
 			continue
 		}
 		y := c[partner[i]]
-		reordered := map[string]bool{}
-		misaligned(x.value, y.value, "", reordered)
+		var reordered map[string]bool
+		misalignedInto(x.value, y.value, "", &reordered)
 		if len(reordered) > 0 {
 			reorderedLists++
 		}
 		for leaf, v := range x.leaves {
 			w, ok := y.leaves[leaf]
-			if !ok || sameLeaf(x, y, leaf) || underAny(leaf, reordered) {
+			if !ok || equalCanonical(v, w) || (len(reordered) > 0 && underAny(leaf, reordered)) {
 				continue
 			}
 			if x.learnable != nil && !x.learnable(y, leaf) {
 				continue
 			}
+			if x.noise == nil {
+				x.noise = map[string]bool{}
+			}
 			x.noise[leaf] = true
 			if as, ok := v.(string); ok {
 				if cs, ok := w.(string); ok {
-					if t := newTemplate(as, cs); t != nil {
+					if len(as)+len(cs) >= 4096 {
+						largeJobs = append(largeJobs, tmplJob{x: x, leaf: leaf, as: as, cs: cs})
+					} else if t := newTemplate(as, cs); t != nil {
+						if x.strNoise == nil {
+							x.strNoise = map[string]*template{}
+						}
 						x.strNoise[leaf] = t
 					}
 				}
+			}
+		}
+	}
+	if len(largeJobs) == 1 {
+		job := largeJobs[0]
+		if t := newTemplate(job.as, job.cs); t != nil {
+			if job.x.strNoise == nil {
+				job.x.strNoise = map[string]*template{}
+			}
+			job.x.strNoise[job.leaf] = t
+		}
+	} else if len(largeJobs) > 1 {
+		results := make([]*template, len(largeJobs))
+		workers := min(runtime.GOMAXPROCS(0), len(largeJobs))
+		var wg sync.WaitGroup
+		ch := make(chan int, len(largeJobs))
+		for idx := range largeJobs {
+			ch <- idx
+		}
+		close(ch)
+		wg.Add(workers)
+		for range workers {
+			go func() {
+				defer wg.Done()
+				for idx := range ch {
+					results[idx] = newTemplate(largeJobs[idx].as, largeJobs[idx].cs)
+				}
+			}()
+		}
+		wg.Wait()
+		for idx, t := range results {
+			if t != nil {
+				job := largeJobs[idx]
+				if job.x.strNoise == nil {
+					job.x.strNoise = map[string]*template{}
+				}
+				job.x.strNoise[job.leaf] = t
 			}
 		}
 	}
@@ -345,9 +433,14 @@ func (r *Report) learn(where string, a, c []*entry, compatible func(x, y *entry)
 	if unclear > 0 {
 		r.Warnings = append(r.Warnings, fmt.Sprintf("%s: for %d of %s's the control fork did something different or matched several equally well, so nothing is ignored for them", where, unclear, r.A))
 	}
+	return partner, ambiguous
 }
 
 func misaligned(av, cv any, prefix string, out map[string]bool) {
+	misalignedInto(av, cv, prefix, &out)
+}
+
+func misalignedInto(av, cv any, prefix string, out *map[string]bool) {
 	switch a := av.(type) {
 	case map[string]any:
 		c, ok := cv.(map[string]any)
@@ -355,12 +448,15 @@ func misaligned(av, cv any, prefix string, out map[string]bool) {
 			return
 		}
 		for k, v := range a {
-			if w, ok := c[k]; ok {
-				p := k
-				if prefix != "" {
-					p = prefix + "." + k
+			switch v.(type) {
+			case map[string]any, []any:
+				if w, ok := c[k]; ok {
+					p := k
+					if prefix != "" {
+						p = prefix + "." + k
+					}
+					misalignedInto(v, w, p, out)
 				}
-				misaligned(v, w, p, out)
 			}
 		}
 	case []any:
@@ -369,12 +465,18 @@ func misaligned(av, cv any, prefix string, out map[string]bool) {
 			return
 		}
 		if len(a) > 1 && len(a) == len(c) && reordered(a, c) {
-			out[prefix] = true
+			if *out == nil {
+				*out = map[string]bool{}
+			}
+			(*out)[prefix] = true
 			return
 		}
 		for i := range a {
 			if i < len(c) {
-				misaligned(a[i], c[i], prefix+"["+strconv.Itoa(i)+"]", out)
+				switch a[i].(type) {
+				case map[string]any, []any:
+					misalignedInto(a[i], c[i], prefix+bracketKey(i), out)
+				}
 			}
 		}
 	}
@@ -449,8 +551,11 @@ func (l *controlList) matchingNonStringLeaf(x *entry) []*entry {
 		if l.byLeaf == nil {
 			l.indexLeaves()
 		}
-		if matches := l.byLeaf[listLeaf{path, x.leafJSON(path)}]; len(matches) < len(fewest) {
+		if matches := l.byLeaf[listLeaf{path, canonical(v)}]; len(matches) < len(fewest) {
 			fewest = matches
+			if len(fewest) == 0 {
+				return nil
+			}
 		}
 	}
 	return fewest
@@ -459,8 +564,11 @@ func (l *controlList) matchingNonStringLeaf(x *entry) []*entry {
 func (l *controlList) indexLeaves() {
 	l.byLeaf = make(map[listLeaf][]*entry)
 	for _, y := range l.entries {
-		for p := range y.leaves {
-			k := listLeaf{p, y.leafJSON(p)}
+		for p, v := range y.leaves {
+			if _, ok := v.(string); ok {
+				continue
+			}
+			k := listLeaf{p, canonical(v)}
 			l.byLeaf[k] = append(l.byLeaf[k], y)
 		}
 	}
@@ -507,15 +615,29 @@ func isRef(v any) bool {
 }
 
 func markIds(es []*entry) {
+	maxSegLen := 0
+	for _, e := range es {
+		for _, seg := range e.path {
+			if len(seg) > maxSegLen {
+				maxSegLen = len(seg)
+			}
+		}
+	}
+	if maxSegLen == 0 {
+		return
+	}
 	seen := map[string]bool{}
 	for _, e := range es {
 		for i, seg := range e.path {
 			if seg != "" && (idLike(seg) || seen[seg]) {
+				if e.ids == nil {
+					e.ids = map[int]bool{}
+				}
 				e.ids[i] = true
 			}
 		}
 		for leaf, v := range e.leaves {
-			if s, ok := v.(string); ok && !strings.HasPrefix(leaf, "path/") {
+			if s, ok := v.(string); ok && len(s) > 0 && len(s) <= maxSegLen && !strings.HasPrefix(leaf, "path/") {
 				seen[s] = true
 			}
 		}
@@ -539,20 +661,44 @@ type template struct {
 	json  bool
 }
 
+var (
+	wordByteTable [256]bool
+	wildByteTable [256]bool
+)
+
+func init() {
+	for c := 'a'; c <= 'z'; c++ {
+		wordByteTable[c] = true
+		wildByteTable[c] = true
+	}
+	for c := 'A'; c <= 'Z'; c++ {
+		wordByteTable[c] = true
+		wildByteTable[c] = true
+	}
+	for c := '0'; c <= '9'; c++ {
+		wordByteTable[c] = true
+		wildByteTable[c] = true
+	}
+	wordByteTable['_'] = true
+	for _, c := range []byte{'_', '-', '+', '/', '=', '.', '~', '%', '$'} {
+		wildByteTable[c] = true
+	}
+}
+
 func isWordByte(b byte) bool {
-	return (b >= 'a' && b <= 'z') || (b >= 'A' && b <= 'Z') || (b >= '0' && b <= '9') || b == '_'
+	return wordByteTable[b]
 }
 
 func scanTokens(s string) []string {
 	if s == "" {
 		return nil
 	}
-	out := make([]string, 0, min(len(s)/6+1, 256))
+	out := make([]string, 0, len(s)/3+1)
 	for i := 0; i < len(s); {
 		start := i
-		word := isWordByte(s[i])
+		word := wordByteTable[s[i]]
 		i++
-		for i < len(s) && isWordByte(s[i]) == word {
+		for i < len(s) && wordByteTable[s[i]] == word {
 			i++
 		}
 		out = append(out, s[start:i])
@@ -608,14 +754,39 @@ func advanceJSONQuote(s string, quoted, escaped *bool) {
 	}
 }
 
+func looksLikeJSON(s string) bool {
+	i := 0
+	for i < len(s) && (s[i] == ' ' || s[i] == '\t' || s[i] == '\n' || s[i] == '\r') {
+		i++
+	}
+	if i == len(s) {
+		return false
+	}
+	switch s[i] {
+	case '{', '[', '"', 't', 'f', 'n', '-', '0', '1', '2', '3', '4', '5', '6', '7', '8', '9':
+		return true
+	}
+	return false
+}
+
+func isValidJSONString(s string) bool {
+	return looksLikeJSON(s) && json.Valid([]byte(s))
+}
+
 func jsonNumber(s string) bool {
+	if isSimpleJSONInt(s) {
+		return true
+	}
 	return len(s) > 0 && (s[0] == '-' || (s[0] >= '0' && s[0] <= '9')) && json.Valid([]byte(s))
 }
 
+func isWildByte(b byte) bool {
+	return wildByteTable[b]
+}
+
 func isWildChars(t string) bool {
-	for _, r := range t {
-		if !(r == '_' || r == '-' || r == '+' || r == '/' || r == '=' || r == '.' || r == '~' || r == '%' || r == '$' ||
-			(r >= '0' && r <= '9') || (r >= 'a' && r <= 'z') || (r >= 'A' && r <= 'Z')) {
+	for i := 0; i < len(t); i++ {
+		if !isWildByte(t[i]) {
 			return false
 		}
 	}
@@ -628,78 +799,164 @@ func newTemplate(a, c string) *template {
 			return nil
 		}
 	}
-	structured := json.Valid([]byte(a)) && json.Valid([]byte(c))
+	structured := isValidJSONString(a) && isValidJSONString(c)
+	if !structured && a != c && isASCII(a) && isASCII(c) {
+		return newASCIITemplate(a, c, true)
+	}
 	ta, tc := fileTokens(a, structured), fileTokens(c, structured)
 	if !structured && len(ta) <= 1 && len(tc) <= 1 && a != "" && c != "" {
 		return nil
 	}
-	return templateFromTokens(ta, tc, structured)
+	return templateFromTokensWithSource(a, ta, tc, structured)
+}
+
+func newFileTemplate(a, c string) *template {
+	structured := isValidJSONString(a) && isValidJSONString(c)
+	if !structured && a != c && isASCII(a) && isASCII(c) {
+		return newASCIITemplate(a, c, false)
+	}
+	return templateFromTokensWithSource(a, fileTokens(a, structured), fileTokens(c, structured), structured)
+}
+
+func newASCIITemplate(a, c string, rejectSingleToken bool) *template {
+	p := 0
+	for p < len(a) && p < len(c) && a[p] == c[p] {
+		p++
+	}
+	for p > 0 && ((p < len(a) && isWordByte(a[p-1]) == isWordByte(a[p])) || (p < len(c) && isWordByte(c[p-1]) == isWordByte(c[p]))) {
+		p--
+	}
+	q := 0
+	for q < len(a)-p && q < len(c)-p && a[len(a)-1-q] == c[len(c)-1-q] {
+		q++
+	}
+	for q > 0 && ((len(a)-q > p && isWordByte(a[len(a)-q-1]) == isWordByte(a[len(a)-q])) || (len(c)-q > p && isWordByte(c[len(c)-q-1]) == isWordByte(c[len(c)-q]))) {
+		q--
+	}
+	ma, mc := a[p:len(a)-q], c[p:len(c)-q]
+	ta, tc := scanTokens(ma), scanTokens(mc)
+	if rejectSingleToken && p == 0 && q == 0 && len(ta) <= 1 && len(tc) <= 1 && a != "" && c != "" {
+		return nil
+	}
+	t := templateFromTokensWithSource(ma, ta, tc, false)
+	if p == 0 && q == 0 {
+		return t
+	}
+	parts := make([]part, 0, len(t.parts)+2)
+	if p > 0 {
+		parts = append(parts, part{lit: a[:p]})
+	}
+	for _, pt := range t.parts {
+		if !pt.gap && len(parts) > 0 && !parts[len(parts)-1].gap {
+			parts[len(parts)-1].lit += pt.lit
+			parts[len(parts)-1].x = nil
+		} else {
+			parts = append(parts, pt)
+		}
+	}
+	if q > 0 {
+		if len(parts) > 0 && !parts[len(parts)-1].gap {
+			parts[len(parts)-1].lit += a[len(a)-q:]
+			parts[len(parts)-1].x = nil
+		} else {
+			parts = append(parts, part{lit: a[len(a)-q:]})
+		}
+	}
+	t.parts = parts
+	return t
 }
 
 func templateFromTokens(ta, tc []string, structured bool) *template {
-	parts := alignTokens(ta, tc)
+	return templateFromTokensWithSource("", ta, tc, structured)
+}
+
+func templateFromTokensWithSource(rawA string, ta, tc []string, structured bool) *template {
+	chunks := alignChunks(ta, tc)
+	type chunkMeta struct {
+		alignChunk
+		wide   bool
+		number bool
+	}
+	meta := make([]chunkMeta, len(chunks))
 	var aq, ae, cq, ce bool
-	for i := range parts {
-		p := &parts[i]
-		p.number = structured && !aq && !cq && p.gap && len(p.x) == 1 && len(p.y) == 1 && jsonNumber(p.x[0]) && jsonNumber(p.y[0])
+	for i, c := range chunks {
+		num := structured && !aq && !cq && c.gap && (c.a1-c.a0 == 1) && (c.b1-c.b0 == 1) && jsonNumber(ta[c.a0]) && jsonNumber(tc[c.b0])
+		meta[i] = chunkMeta{alignChunk: c, number: num}
 		if structured {
-			if p.gap {
-				for _, token := range p.x {
+			if c.gap {
+				for _, token := range ta[c.a0:c.a1] {
 					advanceJSONQuote(token, &aq, &ae)
 				}
-				for _, token := range p.y {
+				for _, token := range tc[c.b0:c.b1] {
 					advanceJSONQuote(token, &cq, &ce)
 				}
 			} else {
-				advanceJSONQuote(p.lit, &aq, &ae)
-				advanceJSONQuote(p.lit, &cq, &ce)
+				for _, token := range ta[c.a0:c.a1] {
+					advanceJSONQuote(token, &aq, &ae)
+					advanceJSONQuote(token, &cq, &ce)
+				}
 			}
 		}
 	}
-	merged := make([]part, 0, len(parts))
-	for i := 0; i < len(parts); i++ {
-		if i+1 < len(parts) && len(merged) > 0 {
+	merged := make([]chunkMeta, 0, len(meta))
+	for i := 0; i < len(meta); i++ {
+		if i+1 < len(meta) && len(merged) > 0 {
 			prev := &merged[len(merged)-1]
-			cur, next := parts[i], parts[i+1]
-			lit := cur.lit
-			punct := len(lit) <= 2 && !isWordToken(lit) && isWildChars(lit)
-			if !cur.gap && prev.gap && next.gap && !prev.number && !next.number && (punct || lit == " ") {
-				prev.wide = prev.wide || next.wide || lit == " "
-				prev.x = append(append(prev.x, lit), next.x...)
-				prev.y = append(append(prev.y, lit), next.y...)
-				i++
-				continue
+			cur, next := meta[i], meta[i+1]
+			if !cur.gap && cur.a1-cur.a0 == 1 && prev.gap && next.gap && !prev.number && !next.number {
+				lit := ta[cur.a0]
+				punct := len(lit) <= 2 && !isWordToken(lit) && isWildChars(lit)
+				if punct || lit == " " {
+					prev.wide = prev.wide || next.wide || lit == " "
+					prev.a1 = next.a1
+					prev.b1 = next.b1
+					i++
+					continue
+				}
 			}
 		}
-		p := parts[i]
-		if p.gap {
-			p.x = append([]string(nil), p.x...)
-			p.y = append([]string(nil), p.y...)
-		}
-		merged = append(merged, p)
+		merged = append(merged, meta[i])
 	}
-	parts = merged
-	compact := make([]part, 0, min(len(parts), 64))
-	for _, p := range parts {
-		if !p.gap && len(compact) > 0 && !compact[len(compact)-1].gap {
-			compact[len(compact)-1].x = append(compact[len(compact)-1].x, p.lit)
+	compact := make([]part, 0, len(merged))
+	byteOff := 0
+	for _, mc := range merged {
+		if !mc.gap {
+			toks := ta[mc.a0:mc.a1]
+			var lit string
+			if rawA != "" {
+				n := 0
+				for _, tok := range toks {
+					n += len(tok)
+				}
+				lit = rawA[byteOff : byteOff+n]
+				byteOff += n
+			} else if len(toks) == 1 {
+				lit = toks[0]
+			} else {
+				lit = strings.Join(toks, "")
+			}
+			compact = append(compact, part{lit: lit, x: toks})
 		} else {
-			if !p.gap {
-				p.x = []string{p.lit}
+			toks := ta[mc.a0:mc.a1]
+			if rawA != "" {
+				for _, tok := range toks {
+					byteOff += len(tok)
+				}
 			}
-			compact = append(compact, p)
-		}
-	}
-	for i := range compact {
-		if !compact[i].gap {
-			compact[i].lit = strings.Join(compact[i].x, "")
+			compact = append(compact, part{
+				gap:    true,
+				wide:   mc.wide,
+				number: mc.number,
+				x:      toks,
+				y:      tc[mc.b0:mc.b1],
+			})
 		}
 	}
 	return &template{parts: compact, json: structured}
 }
 
 func (t *template) captures(s string) []string {
-	if t.json && !json.Valid([]byte(s)) {
+	if t.json && !isValidJSONString(s) {
 		return nil
 	}
 	var out []string
@@ -735,66 +992,86 @@ func (t *template) fits(p part, v string) bool {
 	if v == "" && len(p.x) > 0 && len(p.y) > 0 {
 		return false
 	}
-	chars := v
-	if p.wide {
-		chars = strings.ReplaceAll(chars, " ", "")
-	}
-	return fileWildChars(chars) && (!p.number || jsonNumber(v))
+	return fileWildCharsAllowSpace(v, p.wide) && (!p.number || jsonNumber(v))
 }
 
 func (t *template) accepts(b string) bool { return t.captures(b) != nil }
+
+func tokensEqualString(toks []string, s string) bool {
+	off := 0
+	for _, tok := range toks {
+		end := off + len(tok)
+		if end > len(s) || s[off:end] != tok {
+			return false
+		}
+		off = end
+	}
+	return off == len(s)
+}
 
 func (t *template) masked(a, b string) (string, string) {
 	if strings.Contains(a, noiseValue) || strings.Contains(b, noiseValue) {
 		return a, b
 	}
-	var ta []string
-	var gapOf []int
+	est := len(a)/3 + 1
+	ta := make([]string, 0, est)
+	gapOf := make([]int, 0, est)
 	for i, p := range t.parts {
 		g := -1
 		if p.gap {
 			g = i
 		}
-		for _, tok := range p.x {
+		toks := p.x
+		if !p.gap && len(toks) == 0 && p.lit != "" {
+			toks = fileTokens(p.lit, t.json)
+		}
+		for _, tok := range toks {
 			ta = append(ta, tok)
 			gapOf = append(gapOf, g)
 		}
 	}
-	if strings.Join(ta, "") != a || (t.json && !json.Valid([]byte(b))) {
+	if !tokensEqualString(ta, a) || (t.json && !isValidJSONString(b)) {
 		return noiseValue, b
 	}
+	tb := fileTokens(b, t.json)
 	var am, bm maskedString
+	am.Grow(len(a))
+	bm.Grow(len(b))
 	i := 0
-	for _, p := range alignTokens(ta, fileTokens(b, t.json)) {
-		if !p.gap {
-			if gapOf[i] >= 0 {
-				am.noise()
-				bm.noise()
-			} else {
-				am.lit(p.lit)
-				bm.lit(p.lit)
+	for _, c := range alignChunks(ta, tb) {
+		if !c.gap {
+			for k := c.a0; k < c.a1; k++ {
+				if gapOf[i] >= 0 {
+					am.noise()
+					bm.noise()
+				} else {
+					am.lit(ta[k])
+					bm.lit(ta[k])
+				}
+				i++
 			}
-			i++
 			continue
 		}
+		px := ta[c.a0:c.a1]
+		py := tb[c.b0:c.b1]
 		g := -1
-		if len(p.x) > 0 {
+		if len(px) > 0 {
 			g = gapOf[i]
-			for k := range p.x {
+			for k := range px {
 				if gapOf[i+k] != g {
 					g = -1
 				}
 			}
 		}
-		for k, tok := range p.x {
+		for k, tok := range px {
 			if gapOf[i+k] >= 0 {
 				am.noise()
 			} else {
 				am.lit(tok)
 			}
 		}
-		i += len(p.x)
-		if v := strings.Join(p.y, ""); g >= 0 && t.fits(t.parts[g], v) {
+		i += len(px)
+		if v := strings.Join(py, ""); g >= 0 && t.fits(t.parts[g], v) {
 			bm.noise()
 		} else {
 			bm.lit(v)
@@ -832,38 +1109,58 @@ type part struct {
 	x, y   []string
 }
 
-func alignTokens(tx, ty []string) []part {
-	parts := make([]part, 0, min(min(len(tx), len(ty))+16, 256))
-	alignInto(&parts, tx, ty, nil)
-	return parts
+type alignChunk struct {
+	gap    bool
+	a0, a1 int
+	b0, b1 int
+}
+
+type aligner struct {
+	chunks []alignChunk
+	budget *int
+	lcs    []int32
+}
+
+func alignChunks(tx, ty []string) []alignChunk {
+	al := aligner{chunks: make([]alignChunk, 0, 32)}
+	al.alignInto(tx, ty, 0, 0)
+	return al.chunks
 }
 
 const alignBudget = 1 << 24
 
-func alignTokensWithin(tx, ty []string) []part {
-	parts := make([]part, 0, min(min(len(tx), len(ty))+16, 256))
+func alignChunksWithin(tx, ty []string) []alignChunk {
 	budget := alignBudget
-	alignInto(&parts, tx, ty, &budget)
-	return parts
+	al := aligner{chunks: make([]alignChunk, 0, 32), budget: &budget}
+	al.alignInto(tx, ty, 0, 0)
+	return al.chunks
 }
 
-func addGap(parts *[]part, x, y []string) {
-	if n := len(*parts); n > 0 && (*parts)[n-1].gap {
-		last := &(*parts)[n-1]
-		last.x = append(last.x, x...)
-		last.y = append(last.y, y...)
+func (al *aligner) addLit(a0, a1, b0, b1 int) {
+	if a0 == a1 {
 		return
 	}
-	*parts = append(*parts, part{gap: true, x: append([]string{}, x...), y: append([]string{}, y...)})
-}
-
-func addLiterals(parts *[]part, ts []string) {
-	for _, t := range ts {
-		*parts = append(*parts, part{lit: t})
+	if n := len(al.chunks); n > 0 && !al.chunks[n-1].gap && al.chunks[n-1].a1 == a0 && al.chunks[n-1].b1 == b0 {
+		al.chunks[n-1].a1 = a1
+		al.chunks[n-1].b1 = b1
+		return
 	}
+	al.chunks = append(al.chunks, alignChunk{gap: false, a0: a0, a1: a1, b0: b0, b1: b1})
 }
 
-func alignInto(parts *[]part, ta, tc []string, budget *int) {
+func (al *aligner) addGap(a0, a1, b0, b1 int) {
+	if a0 == a1 && b0 == b1 {
+		return
+	}
+	if n := len(al.chunks); n > 0 && al.chunks[n-1].gap {
+		al.chunks[n-1].a1 = a1
+		al.chunks[n-1].b1 = b1
+		return
+	}
+	al.chunks = append(al.chunks, alignChunk{gap: true, a0: a0, a1: a1, b0: b0, b1: b1})
+}
+
+func (al *aligner) alignInto(ta, tc []string, aOff, bOff int) {
 	p := 0
 	for p < len(ta) && p < len(tc) && ta[p] == tc[p] {
 		p++
@@ -872,28 +1169,44 @@ func alignInto(parts *[]part, ta, tc []string, budget *int) {
 	for q < len(ta)-p && q < len(tc)-p && ta[len(ta)-1-q] == tc[len(tc)-1-q] {
 		q++
 	}
-	addLiterals(parts, ta[:p])
+	al.addLit(aOff, aOff+p, bOff, bOff+p)
 	ma, mc := ta[p:len(ta)-q], tc[p:len(tc)-q]
+	maOff, mcOff := aOff+p, bOff+p
 	switch {
 	case len(ma) == 0 && len(mc) == 0:
 	case len(ma) == 0 || len(mc) == 0:
-		addGap(parts, ma, mc)
-	case budget != nil && *budget < min(len(ma)*len(mc), len(ma)+len(mc)):
-		resync(parts, ma, mc)
-	case len(ma)*len(mc) <= maxAlign && (budget == nil || *budget >= len(ma)*len(mc)):
-		if budget != nil {
-			*budget -= len(ma) * len(mc)
+		al.addGap(maOff, maOff+len(ma), mcOff, mcOff+len(mc))
+	case al.budget != nil && *al.budget < min(len(ma)*len(mc), len(ma)+len(mc)):
+		al.resync(ma, mc, maOff, mcOff)
+	case len(ma)*len(mc) <= maxAlign && (al.budget == nil || *al.budget >= len(ma)*len(mc)):
+		if al.budget != nil {
+			*al.budget -= len(ma) * len(mc)
 		}
-		lcs := make([][]int32, len(ma)+1)
-		for i := range lcs {
-			lcs[i] = make([]int32, len(mc)+1)
+		rows, cols := len(ma)+1, len(mc)+1
+		need := rows * cols
+		if cap(al.lcs) < need {
+			al.lcs = make([]int32, need)
+		} else {
+			al.lcs = al.lcs[:need]
 		}
+		lcs := al.lcs
+		clear(lcs[len(ma)*cols:])
 		for i := len(ma) - 1; i >= 0; i-- {
+			curRow := lcs[i*cols : (i+1)*cols]
+			nextRow := lcs[(i+1)*cols : (i+2)*cols]
+			curRow[len(mc)] = 0
+			ai := ma[i]
 			for j := len(mc) - 1; j >= 0; j-- {
-				if ma[i] == mc[j] {
-					lcs[i][j] = lcs[i+1][j+1] + 1
+				if ai == mc[j] {
+					curRow[j] = nextRow[j+1] + 1
 				} else {
-					lcs[i][j] = max(lcs[i+1][j], lcs[i][j+1])
+					down := nextRow[j]
+					right := curRow[j+1]
+					if down >= right {
+						curRow[j] = down
+					} else {
+						curRow[j] = right
+					}
 				}
 			}
 		}
@@ -901,38 +1214,38 @@ func alignInto(parts *[]part, ta, tc []string, budget *int) {
 		for i < len(ma) || j < len(mc) {
 			switch {
 			case i < len(ma) && j < len(mc) && ma[i] == mc[j]:
-				addLiterals(parts, ma[i:i+1])
+				al.addLit(maOff+i, maOff+i+1, mcOff+j, mcOff+j+1)
 				i++
 				j++
-			case j >= len(mc) || (i < len(ma) && lcs[i+1][j] >= lcs[i][j+1]):
-				addGap(parts, ma[i:i+1], nil)
+			case j >= len(mc) || (i < len(ma) && lcs[(i+1)*cols+j] >= lcs[i*cols+j+1]):
+				al.addGap(maOff+i, maOff+i+1, mcOff+j, mcOff+j)
 				i++
 			default:
-				addGap(parts, nil, mc[j:j+1])
+				al.addGap(maOff+i, maOff+i, mcOff+j, mcOff+j+1)
 				j++
 			}
 		}
 	default:
-		if budget != nil {
-			*budget -= len(ma) + len(mc)
+		if al.budget != nil {
+			*al.budget -= len(ma) + len(mc)
 		}
 		anchors := uniqueAnchors(ma, mc)
 		if len(anchors) == 0 {
-			resync(parts, ma, mc)
+			al.resync(ma, mc, maOff, mcOff)
 			break
 		}
 		pi, pj := 0, 0
 		for _, an := range anchors {
-			alignInto(parts, ma[pi:an[0]], mc[pj:an[1]], budget)
-			addLiterals(parts, ma[an[0]:an[0]+1])
+			al.alignInto(ma[pi:an[0]], mc[pj:an[1]], maOff+pi, mcOff+pj)
+			al.addLit(maOff+an[0], maOff+an[0]+1, mcOff+an[1], mcOff+an[1]+1)
 			pi, pj = an[0]+1, an[1]+1
 		}
-		alignInto(parts, ma[pi:], mc[pj:], budget)
+		al.alignInto(ma[pi:], mc[pj:], maOff+pi, mcOff+pj)
 	}
-	addLiterals(parts, ta[len(ta)-q:])
+	al.addLit(aOff+len(ta)-q, aOff+len(ta), bOff+len(tc)-q, bOff+len(tc))
 }
 
-func resync(parts *[]part, ma, mc []string) {
+func (al *aligner) resync(ma, mc []string, maOff, mcOff int) {
 	const window, confirm = 32, 4
 	agree := func(i, j int) bool {
 		for k := 0; k < confirm; k++ {
@@ -948,7 +1261,7 @@ func resync(parts *[]part, ma, mc []string) {
 	i, j := 0, 0
 	for i < len(ma) && j < len(mc) {
 		if ma[i] == mc[j] {
-			addLiterals(parts, ma[i:i+1])
+			al.addLit(maOff+i, maOff+i+1, mcOff+j, mcOff+j+1)
 			i++
 			j++
 			continue
@@ -968,36 +1281,74 @@ func resync(parts *[]part, ma, mc []string) {
 		if di < 0 {
 			break
 		}
-		addGap(parts, ma[i:i+di], mc[j:j+dj])
+		al.addGap(maOff+i, maOff+i+di, mcOff+j, mcOff+j+dj)
 		i, j = i+di, j+dj
 	}
 	if i < len(ma) || j < len(mc) {
-		addGap(parts, ma[i:], mc[j:])
+		al.addGap(maOff+i, maOff+len(ma), mcOff+j, mcOff+len(mc))
 	}
 }
 
 func uniqueAnchors(ma, mc []string) [][2]int {
-	count := func(ts []string) map[string]int {
-		m := map[string]int{}
-		for _, t := range ts {
-			m[t]++
+	capHint := len(mc)
+	if capHint > 256 {
+		const sample = 64
+		seen := make(map[string]struct{}, sample)
+		step := len(mc) / sample
+		for k := range sample {
+			seen[mc[k*step]] = struct{}{}
 		}
-		return m
+		switch {
+		case len(seen) == sample:
+			capHint = len(mc)
+		case len(seen)*4 >= sample*3:
+			capHint = len(mc) / 4
+		default:
+			capHint = max(len(seen)*4, 64)
+		}
 	}
-	ca, cc := count(ma), count(mc)
-	posC := map[string]int{}
+	posC := make(map[string]int, capHint)
+	uniqueInC := 0
 	for j, t := range mc {
-		if cc[t] == 1 {
+		if v, exists := posC[t]; !exists {
 			posC[t] = j
+			uniqueInC++
+		} else if v != -1 {
+			posC[t] = -1
+			uniqueInC--
 		}
+	}
+	if uniqueInC == 0 {
+		return nil
 	}
 	var pairs [][2]int
+	hasDupA := false
 	for i, t := range ma {
-		if ca[t] == 1 {
-			if j, ok := posC[t]; ok {
-				pairs = append(pairs, [2]int{i, j})
+		v, ok := posC[t]
+		if !ok || v == -1 {
+			continue
+		}
+		if v >= 0 {
+			pairs = append(pairs, [2]int{i, v})
+			posC[t] = -(len(pairs) + 1)
+		} else {
+			pairs[-(v + 2)][0] = -1
+			posC[t] = -1
+			hasDupA = true
+		}
+	}
+	if hasDupA {
+		w := 0
+		for _, pr := range pairs {
+			if pr[0] >= 0 {
+				pairs[w] = pr
+				w++
 			}
 		}
+		pairs = pairs[:w]
+	}
+	if len(pairs) == 0 {
+		return nil
 	}
 	var tails []int
 	prev := make([]int, len(pairs))
@@ -1101,43 +1452,91 @@ func parseTime(s string) (time.Time, bool) {
 	return time.Time{}, false
 }
 
+func equalCanonicalEntry(x, y *entry) bool {
+	return identicalObject(x.value, y.value) || x.canonical() == y.canonical()
+}
+
 func sameUnderNoise(x, y *entry) bool {
 	if len(x.noise) == 0 {
-		return x.canonical() == y.canonical()
+		return equalCanonicalEntry(x, y)
 	}
-	return len(differingLeaves(x, y)) == 0
+	if len(x.leaves) != len(y.leaves) {
+		return false
+	}
+	for p, av := range x.leaves {
+		bv, bok := y.leaves[p]
+		if !bok {
+			return false
+		}
+		if !equalCanonical(av, bv) && !ignorable(x, y, p, av, bv) {
+			return false
+		}
+	}
+	return true
 }
 
 type sameIndex struct {
 	ys     []*entry
-	exact  map[string][]int
-	masked map[string]map[string][]int
+	exact  map[uint64][]int
+	masked map[string]map[uint64][]int
 }
 
 func newSameIndex(ys []*entry) *sameIndex {
-	s := &sameIndex{ys: ys, exact: map[string][]int{}, masked: map[string]map[string][]int{}}
-	for j, y := range ys {
-		s.exact[y.canonical()] = append(s.exact[y.canonical()], j)
+	return &sameIndex{ys: ys}
+}
+
+func (s *sameIndex) exactOf(x *entry) []int {
+	if s.exact == nil {
+		s.exact = make(map[uint64][]int, len(s.ys))
+		for j, y := range s.ys {
+			h := hashCanonical(y.value)
+			s.exact[h] = append(s.exact[h], j)
+		}
 	}
-	return s
+	bucket := s.exact[hashCanonical(x.value)]
+	if len(bucket) == 0 {
+		return nil
+	}
+	if len(bucket) == 1 {
+		if equalCanonicalEntry(x, s.ys[bucket[0]]) {
+			return bucket
+		}
+		return nil
+	}
+	var out []int
+	allMatch := true
+	for _, j := range bucket {
+		if equalCanonicalEntry(x, s.ys[j]) {
+			out = append(out, j)
+		} else {
+			allMatch = false
+		}
+	}
+	if allMatch {
+		return bucket
+	}
+	return out
 }
 
 func (s *sameIndex) of(x *entry) []int {
 	if len(x.noise) == 0 {
-		return s.exact[x.canonical()]
+		return s.exactOf(x)
 	}
 	sig := noiseSignature(x.noise)
+	if s.masked == nil {
+		s.masked = map[string]map[uint64][]int{}
+	}
 	index, ok := s.masked[sig]
 	if !ok {
-		index = map[string][]int{}
+		index = make(map[uint64][]int, len(s.ys))
 		for j, y := range s.ys {
-			k := maskedKey(y, x.noise)
+			k := maskedHash(y, x.noise)
 			index[k] = append(index[k], j)
 		}
 		s.masked[sig] = index
 	}
 	var out []int
-	for _, j := range index[maskedKey(x, x.noise)] {
+	for _, j := range index[maskedHash(x, x.noise)] {
 		if sameUnderNoise(x, s.ys[j]) {
 			out = append(out, j)
 		}
@@ -1146,42 +1545,61 @@ func (s *sameIndex) of(x *entry) []int {
 }
 
 func noiseSignature(noisy map[string]bool) string {
+	if len(noisy) == 0 {
+		return ""
+	}
+	var stackKeys [8]string
+	var keys []string
+	if len(noisy) <= len(stackKeys) {
+		keys = stackKeys[:0]
+	} else {
+		keys = make([]string, 0, len(noisy))
+	}
+	for k := range noisy {
+		keys = append(keys, k)
+	}
+	slices.Sort(keys)
 	var b strings.Builder
-	for _, leaf := range sortedKeys(noisy) {
-		b.WriteString(strconv.Quote(leaf))
+	var qbuf [128]byte
+	for _, leaf := range keys {
+		b.Write(strconv.AppendQuote(qbuf[:0], leaf))
 	}
 	return b.String()
 }
 
-func maskedKey(e *entry, noisy map[string]bool) string {
-	var b strings.Builder
-	for _, p := range e.sortedPaths() {
-		b.WriteString(strconv.Quote(p))
+const maskedNoisyTag uint64 = 0x9e3779b97f4a7c15
+
+func maskedHash(e *entry, noisy map[string]bool) uint64 {
+	var sum uint64
+	for p, v := range e.leaves {
+		kh := hashTagString('K', p)
+		var vh uint64
 		if noisy[p] {
-			b.WriteString(" *\n")
+			vh = maskedNoisyTag
 		} else {
-			b.WriteString(" " + e.leafJSON(p) + "\n")
+			vh = hashCanonical(v)
 		}
+		sum += mix64(kh ^ mix64(vh))
 	}
-	return b.String()
+	return sum ^ uint64(len(e.leaves))*0x517cc1b727220a95
 }
 
 func differingLeaves(x, y *entry) []Field {
-	paths := map[string]bool{}
-	for p := range x.leaves {
-		paths[p] = true
-	}
-	for p := range y.leaves {
-		paths[p] = true
-	}
 	var out []Field
-	for _, p := range sortedKeys(paths) {
-		av, aok := x.leaves[p]
+	for p, av := range x.leaves {
 		bv, bok := y.leaves[p]
-		if aok && bok && (sameLeaf(x, y, p) || ignorable(x, y, p, av, bv)) {
+		if bok && (equalCanonical(av, bv) || ignorable(x, y, p, av, bv)) {
 			continue
 		}
 		out = append(out, Field{Path: p, A: av, B: bv})
+	}
+	for p, bv := range y.leaves {
+		if _, aok := x.leaves[p]; !aok {
+			out = append(out, Field{Path: p, A: nil, B: bv})
+		}
+	}
+	if len(out) > 1 {
+		sort.Slice(out, func(i, j int) bool { return out[i].Path < out[j].Path })
 	}
 	return out
 }

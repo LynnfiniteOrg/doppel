@@ -13,6 +13,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -20,6 +21,7 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgtype"
 
 	"github.com/LynnfiniteOrg/doppel/internal/clone"
@@ -215,7 +217,7 @@ func (s State) dumpCopy(ctx context.Context, dir string, log io.Writer, mode cop
 	}
 	defer os.RemoveAll(tmp)
 	work := filepath.Join(tmp, "state")
-	if _, err := clone.DirWithOptions(dir, work, clone.Options{Skip: state.SkipPostgresTransient}); err != nil {
+	if _, err := clone.DirWithOptions(dir, work, clone.Options{Skip: state.SkipPostgresTransient, PerDirectory: true}); err != nil {
 		return nil, false, err
 	}
 	running, err := s.Start(ctx, work, log)
@@ -1341,6 +1343,12 @@ func dumpConnMode(ctx context.Context, conn *pgx.Conn, readOnly bool) ([]state.T
 		return nil, nil
 	}
 	tables := make([]state.Table, 0, len(rels))
+	decoder := newRowDecoder()
+	type pendingRows struct {
+		table   int
+		collect func() ([]state.Row, error)
+	}
+	var pending []pendingRows
 	for start := 0; start < len(rels); start += dumpBatchSize {
 		chunk := rels[start:min(start+dumpBatchSize, len(rels))]
 		var batch pgx.Batch
@@ -1380,7 +1388,10 @@ func dumpConnMode(ctx context.Context, conn *pgx.Conn, readOnly bool) ([]state.T
 			}
 			var data []state.Row
 			if r.projection != "" {
-				data, err = readDirectRows(qrows, r.cols, r.types)
+				var collect func() ([]state.Row, error)
+				if collect, err = decoder.readDirect(qrows, r.cols, r.types); err == nil {
+					pending = append(pending, pendingRows{table: len(tables), collect: collect})
+				}
 			} else {
 				data, err = readDumpRows(qrows)
 			}
@@ -1406,6 +1417,13 @@ func dumpConnMode(ctx context.Context, conn *pgx.Conn, readOnly bool) ([]state.T
 			}
 			return nil, err
 		}
+	}
+	for _, p := range pending {
+		data, err := p.collect()
+		if err != nil {
+			return nil, fmt.Errorf("table %s: %w", tables[p.table].Name, err)
+		}
+		tables[p.table].Rows = data
 	}
 	return tables, nil
 }
@@ -1480,9 +1498,37 @@ func directDumpProjection(cols []string, types []uint32) string {
 	return strings.Join(projection, ",")
 }
 
+const (
+	dumpChunkRows  = 1024
+	dumpChunkBytes = 256 << 10
+)
+
+type dumpChunk struct {
+	data    []byte
+	cellEnd []int32
+	rows    int
+}
+
+const nullCell = -1
+
 func readDirectRows(rows pgx.Rows, cols []string, types []uint32) ([]state.Row, error) {
+	collect, err := newRowDecoder().readDirect(rows, cols, types)
+	if err != nil {
+		return nil, err
+	}
+	return collect()
+}
+
+type rowDecoder struct {
+	slots chan struct{}
+}
+
+func newRowDecoder() *rowDecoder {
+	return &rowDecoder{slots: make(chan struct{}, dumpDecodeWorkers())}
+}
+
+func (p *rowDecoder) readDirect(rows pgx.Rows, cols []string, types []uint32) (func() ([]state.Row, error), error) {
 	defer rows.Close()
-	out := []state.Row{}
 	fields := rows.FieldDescriptions()
 	if len(fields) != len(cols) {
 		return nil, errors.New("column count changed during dump")
@@ -1492,49 +1538,128 @@ func readDirectRows(rows pgx.Rows, cols []string, types []uint32) ([]state.Row, 
 			return nil, fmt.Errorf("column %s changed type during dump", cols[i])
 		}
 	}
-	prev := make([]any, len(cols))
+	d := directDecoder{cols: cols, fields: slices.Clone(fields)}
+	type decoded struct {
+		rows []state.Row
+		err  error
+	}
+	var results []*decoded
+	var wg sync.WaitGroup
+	dispatch := func(c *dumpChunk) {
+		res := &decoded{}
+		results = append(results, res)
+		p.slots <- struct{}{}
+		wg.Go(func() {
+			defer func() { <-p.slots }()
+			res.rows, res.err = d.decode(c)
+		})
+	}
+	var c *dumpChunk
+	total, lastBytes := 0, 4096
 	for rows.Next() {
-		row := make(state.Row, len(cols))
-		for i, b := range rows.RawValues() {
+		if c == nil {
+			c = &dumpChunk{data: make([]byte, 0, lastBytes+lastBytes/8), cellEnd: make([]int32, 0, dumpChunkRows*len(cols))}
+		}
+		for _, b := range rows.RawValues() {
 			if b == nil {
-				row[cols[i]] = nil
+				c.cellEnd = append(c.cellEnd, nullCell)
 				continue
 			}
-			switch fields[i].DataTypeOID {
+			c.data = append(c.data, b...)
+			c.cellEnd = append(c.cellEnd, int32(len(c.data)))
+		}
+		c.rows++
+		total++
+		if c.rows == dumpChunkRows || len(c.data) >= dumpChunkBytes {
+			lastBytes = min(len(c.data), dumpChunkBytes)
+			dispatch(c)
+			c = nil
+		}
+	}
+	if c != nil {
+		dispatch(c)
+	}
+	if err := rows.Err(); err != nil {
+		wg.Wait()
+		return nil, err
+	}
+	return func() ([]state.Row, error) {
+		wg.Wait()
+		out := make([]state.Row, 0, total)
+		for _, res := range results {
+			if res.err != nil {
+				return nil, res.err
+			}
+			if len(results) == 1 {
+				return res.rows, nil
+			}
+			out = append(out, res.rows...)
+		}
+		return out, nil
+	}, nil
+}
+
+func dumpDecodeWorkers() int {
+	return max(1, min(4, runtime.GOMAXPROCS(0)/2))
+}
+
+type directDecoder struct {
+	cols   []string
+	fields []pgconn.FieldDescription
+}
+
+func (d directDecoder) decode(c *dumpChunk) ([]state.Row, error) {
+	data := string(c.data)
+	out := make([]state.Row, c.rows)
+	prev := make([]any, len(d.cols))
+	start := int32(0)
+	k := 0
+	for r := range out {
+		row := make(state.Row, len(d.cols))
+		for i, col := range d.cols {
+			end := c.cellEnd[k]
+			k++
+			if end == nullCell {
+				row[col] = nil
+				continue
+			}
+			b := data[start:end]
+			start = end
+			switch d.fields[i].DataTypeOID {
 			case pgtype.BoolOID:
-				row[cols[i]] = b[0] == 1 || b[0] == 't'
+				row[col] = b[0] == 1 || b[0] == 't'
 				continue
 			case pgtype.Int2OID, pgtype.Int4OID, pgtype.Int8OID:
-				if fields[i].Format == pgx.TextFormatCode {
-					row[cols[i]] = json.Number(b)
+				if d.fields[i].Format == pgx.TextFormatCode {
+					row[col] = json.Number(b)
 				} else {
 					var n int64
 					switch len(b) {
 					case 2:
-						n = int64(int16(binary.BigEndian.Uint16(b)))
+						n = int64(int16(binary.BigEndian.Uint16([]byte(b))))
 					case 4:
-						n = int64(int32(binary.BigEndian.Uint32(b)))
+						n = int64(int32(binary.BigEndian.Uint32([]byte(b))))
 					case 8:
-						n = int64(binary.BigEndian.Uint64(b))
+						n = int64(binary.BigEndian.Uint64([]byte(b)))
 					default:
-						return nil, fmt.Errorf("invalid integer for column %s", cols[i])
+						return nil, fmt.Errorf("invalid integer for column %s", col)
 					}
-					row[cols[i]] = json.Number(strconv.FormatInt(n, 10))
+					row[col] = json.Number(strconv.FormatInt(n, 10))
 				}
 				continue
 			case pgtype.JSONOID:
 				if len(b) < 2 || b[0] != '"' {
-					row[cols[i]] = json.Number(b)
+					row[col] = json.Number(b)
 					continue
 				}
 				b = b[1 : len(b)-1]
 			}
-			if s, ok := prev[i].(string); !ok || s != string(b) {
-				prev[i] = string(b)
+			if s, ok := prev[i].(string); !ok || s != b {
+				prev[i] = b
 			}
-			row[cols[i]] = prev[i]
+			row[col] = prev[i]
 		}
-		out = append(out, row)
+		out[r] = row
 	}
-	return out, rows.Err()
+	return out, nil
 }

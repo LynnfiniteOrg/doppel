@@ -7,6 +7,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"time"
 )
 
 func TestForm(t *testing.T) {
@@ -195,5 +196,54 @@ func TestObserveServices(t *testing.T) {
 	calls, err := Load(rec.file.Name())
 	if err != nil || len(calls) != 3 || calls[0].Service != "upstash" || calls[1].Path != "doppel-app" || calls[2].Seq != 3 {
 		t.Fatalf("recorded calls: %+v, %v", calls, err)
+	}
+}
+
+func TestActivityWaitIdle(t *testing.T) {
+	a := NewActivity()
+	if !a.Idle() || !a.WaitIdle(0) {
+		t.Fatal("nothing has begun: idle at once, whatever the limit")
+	}
+	a.Begin()
+	a.Begin()
+	start := time.Now()
+	if a.Idle() || a.WaitIdle(30*time.Millisecond) {
+		t.Fatal("idle with two things in flight")
+	}
+	if took := time.Since(start); took < 30*time.Millisecond {
+		t.Fatalf("gave up after %s, before the limit", took)
+	}
+	a.End()
+	time.AfterFunc(30*time.Millisecond, a.End)
+	start = time.Now()
+	if !a.WaitIdle(10 * time.Second) {
+		t.Fatal("never idle")
+	}
+	if took := time.Since(start); took < 30*time.Millisecond || took > 5*time.Second {
+		t.Fatalf("idle after %s: want it when the last thing ended", took)
+	}
+	if !a.WaitIdle(0) {
+		t.Fatal("idle again")
+	}
+}
+
+func TestGateWait(t *testing.T) {
+	g := NewGate()
+	start := time.Now()
+	g.Wait(10 * time.Second)
+	if took := time.Since(start); took > time.Second {
+		t.Fatalf("an open gate held for %s", took)
+	}
+	g.Enter()
+	start = time.Now()
+	g.Wait(30 * time.Millisecond)
+	if took := time.Since(start); took < 30*time.Millisecond {
+		t.Fatalf("passed a closed gate after %s, before the limit", took)
+	}
+	time.AfterFunc(30*time.Millisecond, g.Leave)
+	start = time.Now()
+	g.Wait(10 * time.Second)
+	if took := time.Since(start); took < 30*time.Millisecond || took > 5*time.Second {
+		t.Fatalf("passed after %s: want it when the request left", took)
 	}
 }

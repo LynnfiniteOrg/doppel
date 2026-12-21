@@ -15,6 +15,7 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/LynnfiniteOrg/doppel/internal/appidle"
 	"github.com/LynnfiniteOrg/doppel/internal/clock"
 	"github.com/LynnfiniteOrg/doppel/internal/config"
 	"github.com/LynnfiniteOrg/doppel/internal/envvars"
@@ -121,6 +122,12 @@ func (p *Project) env(c *config.Config, role string, vars map[string]string, lay
 		env = append(env, k+"="+v)
 	}
 	return env, lookup, nil
+}
+
+func flushNodeCompileCache(mon *appidle.Monitor) {
+	if os.Getenv("DOPPEL_NODE_COMPILE_CACHE") != "0" {
+		mon.Flush(time.Second)
+	}
 }
 
 func (p *Project) preload() (shim.Preload, error) {
@@ -305,7 +312,7 @@ func (a *app) waitReady(parent context.Context, r config.Ready) error {
 		case <-ctx.Done():
 		}
 	}()
-	poll := 3 * time.Millisecond
+	start := time.Now()
 	for {
 		select {
 		case <-a.process.Done():
@@ -350,8 +357,7 @@ func (a *app) waitReady(parent context.Context, r config.Ready) error {
 		}
 		select {
 		case <-ctx.Done():
-		case <-time.After(poll):
-			poll = min(poll*2, 10*time.Millisecond)
+		case <-time.After(readyPoll(time.Since(start))):
 			continue
 		}
 		select {
@@ -370,8 +376,12 @@ func (a *app) waitReady(parent context.Context, r config.Ready) error {
 	}
 }
 
+func readyPoll(elapsed time.Duration) time.Duration {
+	return min(max(elapsed/50, time.Millisecond), 10*time.Millisecond)
+}
+
 func (a *app) listening() string {
-	if a.socket != "" {
+	if a.socket != "" && (runtime.GOOS == "windows" || socketExists(a.socket)) {
 		ctx, cancel := context.WithTimeout(context.Background(), 200*time.Millisecond)
 		defer cancel()
 		if c, err := dialSocket(ctx, a.socket); err == nil {

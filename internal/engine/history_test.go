@@ -3,6 +3,7 @@ package engine
 import (
 	"os"
 	"path/filepath"
+	"slices"
 	"testing"
 	"time"
 
@@ -141,5 +142,112 @@ func TestDurableHistoryRetainsRunCost(t *testing.T) {
 	}
 	if h.Cost == nil || !h.Cost.Pooled || h.Cost.DiskDeltaBytes != 500 || h.Cost.PeakDiskBytes != 1800 || h.Cost.Timings.WaitMS != 3 {
 		t.Fatalf("run history cost = %#v", h.Cost)
+	}
+}
+
+func historyNames(t *testing.T, p *Project, kind string) []string {
+	t.Helper()
+	entries, err := os.ReadDir(filepath.Join(p.Store, "history", kind))
+	if err != nil && !os.IsNotExist(err) {
+		t.Fatal(err)
+	}
+	var names []string
+	for _, e := range entries {
+		names = append(names, e.Name())
+	}
+	return names
+}
+
+func TestDeferredHistoryKeepsTheEventAsRecorded(t *testing.T) {
+	p := &Project{Store: t.TempDir(), history: &historyWrites{}}
+	r := &RunResult{Fork: "a", Run: 1, StartedAt: time.Now().UTC(), OK: true, Warnings: []string{"first"}}
+	if err := p.recordRun(r); err != nil {
+		t.Fatal(err)
+	}
+	r.OK = false
+	r.Warnings[0] = "changed later"
+	report := &diff.Report{A: "a", B: "b", Equal: true}
+	p.saveComparison(report, time.Second)
+	report.Equal = false
+	p.history.wait()
+	p.history.wait()
+
+	runs := historyNames(t, p, "runs")
+	if len(runs) != 1 {
+		t.Fatalf("run history = %v, want one event", runs)
+	}
+	var h RunHistory
+	if err := readJSON(filepath.Join(p.Store, "history", "runs", runs[0]), &h); err != nil || !h.OK || len(h.Warnings) != 1 || h.Warnings[0] != "first" {
+		t.Fatalf("run history holds a later state: %+v %v", h, err)
+	}
+	comparisons := historyNames(t, p, "comparisons")
+	if len(comparisons) != 1 {
+		t.Fatalf("comparison history = %v, want one event", comparisons)
+	}
+	var c ComparisonHistory
+	if err := readJSON(filepath.Join(p.Store, "history", "comparisons", comparisons[0]), &c); err != nil || !c.Equal || c.Report == nil || !c.Report.Equal {
+		t.Fatalf("comparison history holds a later state: %+v %v", c, err)
+	}
+	if len(r.Warnings) != 1 || len(report.Warnings) != 0 {
+		t.Fatalf("successful history writes added warnings: %v %v", r.Warnings, report.Warnings)
+	}
+}
+
+func TestDeferredHistoryFailureWarnsLikeAnImmediateOne(t *testing.T) {
+	blocked := func(t *testing.T) string {
+		store := t.TempDir()
+		if err := os.WriteFile(filepath.Join(store, "history"), nil, 0o600); err != nil {
+			t.Fatal(err)
+		}
+		return store
+	}
+	immediate := &Project{Store: blocked(t)}
+	want := immediate.recordRun(&RunResult{Fork: "a", Run: 1})
+	if want == nil {
+		t.Fatal("history was written through a file named history")
+	}
+	plain := &diff.Report{A: "a", B: "b"}
+	immediate.saveComparison(plain, time.Second)
+	if len(plain.Warnings) != 1 {
+		t.Fatalf("immediate comparison warnings = %v", plain.Warnings)
+	}
+
+	p := &Project{Store: blocked(t), history: &historyWrites{}}
+	dir := t.TempDir()
+	r := &RunResult{Fork: "a", Run: 1, Dir: dir, Warnings: []string{"before"}}
+	if err := p.recordRun(r); err != nil {
+		t.Fatalf("a deferred write reported %v before it was waited for", err)
+	}
+	r.Warnings = append(r.Warnings, "after")
+	if err := writeJSON(filepath.Join(dir, "run.json"), r); err != nil {
+		t.Fatal(err)
+	}
+	unsaved := &RunResult{Fork: "b", Run: 1, Dir: t.TempDir()}
+	if err := p.recordRun(unsaved); err != nil {
+		t.Fatal(err)
+	}
+	first, second := &diff.Report{A: "a", B: "b"}, &diff.Report{A: "c", B: "d", Warnings: []string{"kept"}}
+	p.saveComparison(first, time.Second)
+	p.saveComparison(second, time.Second)
+	p.history.wait()
+
+	if got := []string{"before", runHistoryWarning(want), "after"}; !slices.Equal(r.Warnings, got) {
+		t.Fatalf("run warnings = %q, want %q", r.Warnings, got)
+	}
+	var saved RunResult
+	if err := readJSON(filepath.Join(dir, "run.json"), &saved); err != nil || !slices.Equal(saved.Warnings, r.Warnings) {
+		t.Fatalf("run.json warnings = %q (%v), want %q", saved.Warnings, err, r.Warnings)
+	}
+	if _, err := os.Stat(filepath.Join(unsaved.Dir, "run.json")); !os.IsNotExist(err) {
+		t.Fatalf("a failed history write created run.json for a run that had none: %v", err)
+	}
+	if len(unsaved.Warnings) != 1 || unsaved.Warnings[0] != runHistoryWarning(want) {
+		t.Fatalf("second run warnings = %q", unsaved.Warnings)
+	}
+	if !slices.Equal(first.Warnings, plain.Warnings) {
+		t.Fatalf("deferred comparison warnings = %q, immediate = %q", first.Warnings, plain.Warnings)
+	}
+	if got := append([]string{"kept"}, plain.Warnings...); !slices.Equal(second.Warnings, got) {
+		t.Fatalf("second comparison warnings = %q, want %q", second.Warnings, got)
 	}
 }

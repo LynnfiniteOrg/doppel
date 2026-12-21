@@ -7,15 +7,18 @@ import (
 	"os"
 	"runtime"
 	"sync"
+	"sync/atomic"
 
 	"golang.org/x/sys/unix"
 )
 
 var mappedCopies = make(chan struct{}, 2)
 
-func copyLargeFile(src, dst string, mode fs.FileMode, size int64, buf *[]byte) (err error) {
+var rangeCopies atomic.Int64
+
+func copyLargeFile(src, dst string, mode fs.FileMode, size int64, buf *[]byte, reserve bool) (err error) {
 	workers := min(6, runtime.GOMAXPROCS(0)/2)
-	if workers < 2 {
+	if workers < 2 || !reserve && workers < 3 {
 		return copyFileFast(src, dst, mode, buf)
 	}
 	select {
@@ -39,7 +42,26 @@ func copyLargeFile(src, dst string, mode fs.FileMode, size int64, buf *[]byte) (
 			err = closeErr
 		}
 	}()
-	return copyToFile(in, out, size, workers, mapDestination)
+	if reserve {
+		return copyToFile(in, out, size, workers, mapDestination, false)
+	}
+	if !extendsLikeOrdinaryCopy(int(out.Fd())) {
+		_, err = io.Copy(out, in)
+		return err
+	}
+	return copyToFile(in, out, size, workers, mapExtended, true)
+}
+
+func extendsLikeOrdinaryCopy(fd int) bool {
+	var st unix.Statfs_t
+	if err := unix.Fstatfs(fd, &st); err != nil {
+		return false
+	}
+	switch int64(st.Type) {
+	case unix.EXT4_SUPER_MAGIC, unix.XFS_SUPER_MAGIC, unix.BTRFS_SUPER_MAGIC, unix.TMPFS_MAGIC:
+		return true
+	}
+	return false
 }
 
 func mapDestination(fd int, size int64) ([]byte, error) {
@@ -49,14 +71,26 @@ func mapDestination(fd int, size int64) ([]byte, error) {
 	return unix.Mmap(fd, 0, int(size), unix.PROT_WRITE, unix.MAP_SHARED)
 }
 
-func copyToFile(in, out *os.File, size int64, workers int, reserve func(int, int64) ([]byte, error)) error {
+func mapExtended(fd int, size int64) ([]byte, error) {
+	if err := unix.Ftruncate(fd, size); err != nil {
+		return nil, err
+	}
+	return unix.Mmap(fd, 0, int(size), unix.PROT_WRITE, unix.MAP_SHARED)
+}
+
+func copyToFile(in, out *os.File, size int64, workers int, reserve func(int, int64) ([]byte, error), retry bool) error {
 	data, err := reserve(int(out.Fd()), size)
-	if err == nil {
+	mapped := err == nil
+	if mapped {
 		err = readRanges(in, data, workers)
 		if unmapErr := unix.Munmap(data); err == nil {
 			err = unmapErr
 		}
-	} else {
+		if err == nil {
+			rangeCopies.Add(1)
+		}
+	}
+	if !mapped || err != nil && retry {
 		if err := out.Truncate(0); err != nil {
 			return err
 		}

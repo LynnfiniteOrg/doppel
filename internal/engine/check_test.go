@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/LynnfiniteOrg/doppel/internal/config"
+	"github.com/LynnfiniteOrg/doppel/internal/diff"
 )
 
 func TestLateControlForkUsesTheChecksBuild(t *testing.T) {
@@ -299,5 +300,148 @@ func TestCheckAndRunCostAccounting(t *testing.T) {
 		if sc.Base == nil || sc.Base.Cost == nil || sc.Branch == nil || sc.Branch.Cost == nil {
 			t.Fatalf("scenario %s missing run cost", sc.Name)
 		}
+	}
+}
+
+func TestCheckFinishesItsHistoryBeforeItReturns(t *testing.T) {
+	dir := t.TempDir()
+	rawCfg, err := json.Marshal(map[string]any{
+		"name":  "history-check",
+		"state": map[string]any{"type": "sqlite"},
+		"app": map[string]any{
+			"command": []string{os.Args[0], "-test.run=^TestConcurrencyHelperApp$"},
+			"ready":   map[string]any{"path": "/health", "timeout": "10s"},
+		},
+		"scenarios": map[string]any{
+			"a": map[string]any{"command": []string{os.Args[0], "-test.run=^TestConcurrencyHelperScenario$"}},
+			"b": map[string]any{"command": []string{os.Args[0], "-test.run=^TestConcurrencyHelperScenario$"}},
+		},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	cfgPath := filepath.Join(dir, "doppel.json")
+	if err := os.WriteFile(cfgPath, rawCfg, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	p, err := Open(cfgPath, filepath.Join(dir, "store"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
+	defer cancel()
+	if _, err := p.Snapshot(ctx, "base", SnapshotOptions{}); err != nil {
+		t.Fatal(err)
+	}
+	check := func() *CheckResult {
+		t.Helper()
+		res, err := p.Check(ctx, CheckOptions{Code: dir, Scenarios: []string{"all"}, Parallel: 2})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(res.Scenarios) != 2 || res.Scenarios[0].Name != "a" || res.Scenarios[1].Name != "b" {
+			t.Fatalf("scenarios = %+v", res.Scenarios)
+		}
+		return res
+	}
+	if p.history != nil {
+		t.Fatal("the opened project defers its history")
+	}
+	res := check()
+	if p.history != nil {
+		t.Fatal("the check left its deferred history on the caller's project")
+	}
+	if runs := historyNames(t, p, "runs"); len(runs) != 4 {
+		t.Fatalf("run history = %v, want four events", runs)
+	}
+	names := historyNames(t, p, "comparisons")
+	if len(names) != 2 {
+		t.Fatalf("comparison history = %v, want two events", names)
+	}
+	created := map[string]time.Time{}
+	for _, name := range names {
+		if strings.HasSuffix(name, ".tmp") {
+			t.Fatalf("unfinished history event %s", name)
+		}
+		var c ComparisonHistory
+		if err := readJSON(filepath.Join(p.Store, "history", "comparisons", name), &c); err != nil || c.Report == nil {
+			t.Fatalf("comparison history %s = %+v, %v", name, c, err)
+		}
+		created[c.A] = c.CreatedAt
+	}
+	first, second := created[res.Scenarios[0].Base.Fork], created[res.Scenarios[1].Base.Fork]
+	if first.IsZero() || second.IsZero() || second.Before(first) {
+		t.Fatalf("comparisons were stamped out of scenario order: a at %v, b at %v", first, second)
+	}
+	for _, s := range res.Scenarios {
+		for _, r := range []*RunResult{s.Base, s.Branch} {
+			for _, w := range r.Warnings {
+				if strings.Contains(w, "history") {
+					t.Fatalf("scenario %s: unexpected warning %q", s.Name, w)
+				}
+			}
+		}
+	}
+
+	if err := os.RemoveAll(filepath.Join(p.Store, "history")); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(p.Store, "history"), nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	res = check()
+	for _, s := range res.Scenarios {
+		for _, r := range []*RunResult{s.Base, s.Branch} {
+			found := 0
+			for _, w := range r.Warnings {
+				if strings.HasPrefix(w, "record run history: ") {
+					found++
+				}
+			}
+			if found != 1 {
+				t.Fatalf("scenario %s fork %s: warnings = %q, want one about run history", s.Name, r.Fork, r.Warnings)
+			}
+		}
+		found := 0
+		for _, w := range s.Diff.Warnings {
+			if strings.HasPrefix(w, "record comparison history: ") {
+				found++
+			}
+		}
+		if found != 1 {
+			t.Fatalf("scenario %s: diff warnings = %q, want one about comparison history", s.Name, s.Diff.Warnings)
+		}
+	}
+}
+
+func TestCheckSavesComparisonsInScenarioOrder(t *testing.T) {
+	p := newStore(t)
+	saves := &comparisonSaves{p: p, reports: make([]*savedComparison, 4)}
+	count := func() int {
+		entries, _ := os.ReadDir(filepath.Join(p.Store, "history", "comparisons"))
+		return len(entries)
+	}
+	report := func(name string) *diff.Report { return &diff.Report{A: name, B: name + "-branch", Equal: true} }
+	saves.done(1, report("b"), time.Millisecond)
+	if n := count(); n != 0 {
+		t.Fatalf("saved %d comparisons before the first scenario finished", n)
+	}
+	saves.done(0, report("a"), time.Millisecond)
+	if n := count(); n != 2 {
+		t.Fatalf("saved %d comparisons, want 2", n)
+	}
+	saves.done(3, report("d"), time.Millisecond)
+	if n := count(); n != 2 {
+		t.Fatalf("saved %d comparisons past an unfinished scenario", n)
+	}
+	saves.done(2, nil, 0)
+	if n := count(); n != 3 {
+		t.Fatalf("saved %d comparisons, want 3", n)
+	}
+	late := &comparisonSaves{p: p, reports: make([]*savedComparison, 2)}
+	late.done(1, report("f"), time.Millisecond)
+	late.flush()
+	if n := count(); n != 4 {
+		t.Fatalf("flush saved %d comparisons in all, want 4", n)
 	}
 }

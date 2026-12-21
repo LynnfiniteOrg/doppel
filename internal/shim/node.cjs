@@ -9,6 +9,73 @@
 const crypto = require("node:crypto");
 const { syncBuiltinESMExports } = require("node:module");
 
+// The compile cache. Node can keep the code it compiles for each module (CommonJS, ES module or
+// TypeScript) in a directory and reuse it in a later process, which then skips parsing and
+// compiling that module again. An entry is used only for the same absolute path, the same Node
+// build and V8 flags, and a source of the same length and CRC32 checksum; anything else is
+// compiled from source as before and replaces the entry. Base and branch, every fork and every
+// scenario share doppel's cache, node-cache next to this file in the store. The cache only skips
+// work: modules run the same code either way.
+//
+// It is left alone when the process already has a cache (NODE_COMPILE_CACHE, or a preload that
+// enabled one before this file), and not enabled with NODE_DISABLE_COMPILE_CACHE=1 or
+// DOPPEL_NODE_COMPILE_CACHE=0, or while V8 collects coverage, which functions from a cache would
+// make less precise. Node writes new entries as a process exits, which an app doppel stops with a
+// signal never does, so doppel asks the app's threads to write them first ("flush" in the idle
+// signal below). A write that fails, as in a read-only store, leaves the module uncached.
+//
+// Preloads given on the command line (-r, --require) run after this file, and one of them may
+// enable the app's own cache, as a loader that keeps compiled TypeScript might. So when there are
+// any, doppel's cache waits: it is enabled once they have all loaded, or as soon as one of them
+// loads a file that isn't built into Node, so that the code such a preload brings (a TypeScript
+// compiler, instrumentation) is still cached. A preload that enables its own cache before loading
+// any other file keeps it. The main module of a program is always loaded with a cache. Worker
+// threads enable it at once.
+const flushCompileCache = (() => {
+  const modules = require("node:module");
+  if (typeof modules.flushCompileCache !== "function" || process.env.DOPPEL_NODE_COMPILE_CACHE === "0") return undefined;
+  const flush = () => { if (modules.getCompileCacheDir() !== undefined) modules.flushCompileCache(); };
+  if (modules.getCompileCacheDir() !== undefined) return flush;
+  if (process.env.NODE_V8_COVERAGE || process.execArgv.includes("--experimental-test-coverage")) return undefined;
+  const enable = () => {
+    if (modules.getCompileCacheDir() !== undefined) return;
+    try { modules.enableCompileCache(require("node:path").join(__dirname, "node-cache")); } catch {}
+  };
+  let later = 0;
+  if (require("node:worker_threads").isMainThread) {
+    const args = process.execArgv;
+    for (let i = 0; i < args.length; i++) {
+      if (args[i] === "-r" || args[i] === "--require") { later++; i++; }
+      else if (args[i].startsWith("--require=")) later++;
+    }
+  }
+  if (later === 0) {
+    enable();
+    return flush;
+  }
+  const realLoad = modules._load;
+  let depth = 0;
+  const done = () => {
+    later = 0;
+    if (modules._load === waitingLoad) modules._load = realLoad;
+    enable();
+  };
+  const waitingLoad = function (request, parent, isMain) {
+    const preload = parent?.id === "internal/preload";
+    if (later > 0 && !preload && (isMain || (depth > 0 && typeof request === "string" && !modules.isBuiltin(request)))) done();
+    if (later === 0 || !preload) return Reflect.apply(realLoad, this, arguments);
+    depth++;
+    try {
+      return Reflect.apply(realLoad, this, arguments);
+    } finally {
+      depth--;
+      if (depth === 0 && later > 0 && --later === 0) done();
+    }
+  };
+  modules._load = waitingLoad;
+  return flush;
+})();
+
 const clock = Date.parse(process.env.DOPPEL_CLOCK ?? "");
 
 // Which seeded stream this thread draws from: its key. This is the one place that chooses it.
@@ -711,9 +778,12 @@ if (outbound) {
   // Deterministic offline DNS results for routed hosts (including doppel-fake-* and enabled real
   // hosts) and app.host. Assigned from RFC 5737 TEST-NET-2/3/1 (IPv4) and RFC 3849 (IPv6) so SSRF
   // filters that block loopback, RFC1918, link-local and CGNAT pass without touching real DNS.
+  // An IPv6 address always has a colon. Asking net.isIPv6 only then keeps its large regular
+  // expression, which takes milliseconds to compile on first use, out of startup and out of
+  // connections to names and IPv4 addresses.
   const canonIP = (raw) => {
     let h = bare(raw);
-    if (net.isIPv6(h)) {
+    if (h.includes(":") && net.isIPv6(h)) {
       try { h = new URL(`http://[${h}]`).hostname.slice(1, -1); } catch {}
     }
     return h;
@@ -746,8 +816,11 @@ if (outbound) {
     usedV4.add(v4);
     let v = fnv1a("v6:" + host), v6;
     for (;;) {
-      const raw6 = `2001:db8:d099:${(v >>> 16).toString(16)}:${(v & 0xffff).toString(16)}::1`;
-      const cand = canonIP(raw6);
+      const high = v >>> 16, low = v & 0xffff;
+      const raw6 = `2001:db8:d099:${high.toString(16)}:${low.toString(16)}::1`;
+      // With both groups non-zero the address is already written the way a URL writes it: lower
+      // case, no leading zeros, and its only run of zero groups shortened. Otherwise ask.
+      const cand = high !== 0 && low !== 0 ? raw6 : canonIP(raw6);
       if (!usedV6.has(cand)) {
         v6 = cand;
         break;
@@ -876,14 +949,14 @@ if (outbound) {
     .filter(Boolean);
   const local = (host) => {
     host = host.toLowerCase().replace(/^\[(.*)\]$/, "$1").replace(/\.$/, "");
-    if (net.isIPv6(host)) {
+    if (host.includes(":") && net.isIPv6(host)) {
       // Canonicalize expanded loopback and IPv4-mapped IPv6 spellings. Scoped addresses may not
       // parse as URLs; those remain external and are refused below.
       try { host = new URL(`http://[${host}]`).hostname.slice(1, -1); } catch {}
     }
     if (/^::ffff:7f[0-9a-f]{2}:/.test(host)) return true;
     if (host === "localhost" || host.endsWith(".localhost") || host === "::1" || host === "::" || host === "0.0.0.0") return true;
-    if (net.isIP(host) && /^(::ffff:)?127\./.test(host)) return true;
+    if (/^(::ffff:)?127\./.test(host) && net.isIP(host)) return true;
     return noProxy.some((h) => h === "*" || host === h || host.endsWith("." + h));
   };
   // A name written with a trailing dot (api.stripe.com.) would be sent as an SNI that Go's TLS
@@ -956,7 +1029,7 @@ if (outbound) {
       return Reflect.apply(connect, this, callback ? [moved, callback] : [moved]);
     }
     if ((!appHost || bare(host) !== appHost) && local(host)) return connect.apply(this, args);
-    const target = net.isIPv6(host) ? `[${host}]:${options.port}` : `${host}:${options.port}`;
+    const target = host.includes(":") && net.isIPv6(host) ? `[${host}]:${options.port}` : `${host}:${options.port}`;
     // The app's stable host reaches the app only from the app's own processes (the listener
     // redirect below); here it is refused like any other host, saying what to use instead.
     const why = appHost && bare(host) === appHost
@@ -1368,6 +1441,12 @@ if (controlAddress) {
     schedule();
   };
   const handle = (msg) => {
+    if (msg.op === "flush") {
+      // doppel is about to stop the process: write the compile cache's new entries, then answer.
+      try { flushCompileCache?.(); } catch {}
+      send({ id: msg.id, idle: true });
+      return;
+    }
     ready = true;
     if (msg.op === "wait") {
       waits.push(msg.id);

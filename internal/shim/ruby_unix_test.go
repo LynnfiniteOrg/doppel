@@ -54,6 +54,24 @@ end
 	}
 }
 
+func TestRubyAcknowledgesCompileCacheFlush(t *testing.T) {
+	ruby := findRuby(t)
+	a := startIdleProcess(t, func(_ string, env []string) *exec.Cmd {
+		return rubyCommand(t, ruby, "STDIN.gets", env...)
+	})
+	for deadline := time.Now().Add(5 * time.Second); a.mon.Connected() == 0; time.Sleep(time.Millisecond) {
+		if time.Now().After(deadline) {
+			t.Fatal("Ruby never connected to the control socket")
+		}
+	}
+	const limit = 2 * time.Second
+	start := time.Now()
+	a.mon.Flush(limit)
+	if time.Since(start) >= limit || a.mon.Connected() != 1 {
+		t.Fatal("Ruby failed to acknowledge flush on the live control socket")
+	}
+}
+
 func TestRubyHTTPIdle(t *testing.T) {
 	ruby := findRuby(t)
 	for _, server := range []string{"webrick", "puma"} {

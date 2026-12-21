@@ -173,11 +173,11 @@ or `for=sql&query=...` with optional `db` naming a SQLite file/stem or the Postg
 
 ### Reading saved state
 
-Each fork uses the exact snapshot build it came from. On large SQLite databases, doppel can compare table pages and overflow data to locate rows that might have changed. SQLite reads those rows. If a single database has committed changes in a write-ahead log, doppel can ask SQLite to checkpoint a private copy before comparing pages. This leaves the original database and its sidecars untouched. Tables without a suitable primary key use a full read. Different schemas, unresolved journals and unsupported database layouts can also trigger a full read.
+Each fork uses the exact snapshot build it came from. On large SQLite databases, doppel can compare table pages and overflow data to locate rows that might have changed. SQLite reads those rows. For each database with committed changes in a write-ahead log, doppel can ask SQLite to checkpoint a private copy before comparing pages. With an empty or header-only log, doppel reads the database directly only when the shared memory file (`-shm`) is absent. Otherwise doppel falls back to a full read because another process may still have the database open. This leaves the original database and its sidecars untouched. Tables without a suitable primary key use a full read. Different schemas, unresolved journals and unsupported database layouts can also trigger a full read.
 
 After a first run, doppel can save the fork's database changes in `state.delta.json.gz` for a later `diff`. This applies to standalone runs and `check --keep` when a suitable baseline and final state are available. SQLite requires a run without `run.setup`. Postgres can include setup changes when it captures the final state before shutdown and has a valid snapshot dump. The cache has owner-only permissions on Unix and a 4 MiB uncompressed limit. It can contain row values. A second run invalidates it. Calls and files are still read from the saved forks during `diff`.
 
-Before reusing the changes, doppel checks the snapshot and fork identities, state settings, relevant Postgres environment variables and both state directories. For Postgres it checks file names, sizes and modification times, as with the snapshot dump. For SQLite it also hashes the file contents and limits this cache to state directories up to 16 MiB each. A missing, unreadable or stale cache triggers a database read. If you manually restore a Postgres cluster while preserving file metadata, remove the affected snapshot dump and fork change caches first.
+Before reusing the changes, doppel checks the snapshot and fork identities, state settings, relevant Postgres environment variables and both state directories. For Postgres it checks file names, sizes and modification times, as with the snapshot dump. For SQLite it also hashes the file contents and limits this cache to state directories up to 64 MiB each. A missing, unreadable or stale cache triggers a database read. If you manually restore a Postgres cluster while preserving file metadata, remove the affected snapshot dump and fork change caches first.
 
 An older Postgres snapshot may lack `state.dump.json.gz`. An eligible first `run` or `check --keep` can create it from a disposable copy, without reseeding or starting the original cluster. Ordinary scalar enums with the built-in output function are supported. Custom casts, domains and arrays of user-defined enums still take the full read path. An existing unreadable or stale dump is left alone.
 
@@ -244,7 +244,11 @@ when `--config` selects a custom name. Copy the config and referenced scripts in
 both directories and install dependencies in both. Inspect `summary` and `diff` for
 changes. With `--expect`, inspect `expectations.unexpected` and `expectations.unmet`.
 
-`doppel check --code dir [--base dir] [--snapshot name] [--scenario s|all]... [--parallel N] [--max-concurrent-runs N] [--keep] [--expect file.json] [--allow-stale] [--control[=auto|always|off]] [--format text|markdown] [--json]`. Auto-rebuilds stale snapshots unless `--allow-stale` is set (fails on stale `--record` HTTP cassettes without `--allow-stale`), creates/claims isolated forks, runs base and branch code, and diffs them (reporting top-level & per-scenario `summary`, `coverage`, and `cost`). Exit `0` unchanged/as expected, `1` behavior changed/unexpected, `2` failure.
+`doppel check --code dir [--base dir] [--snapshot name] [--scenario s|all]... [--parallel N] [--max-concurrent-runs N] [--keep] [--expect file.json] [--allow-stale] [--control[=auto|always|off]] [--format text|markdown] [--json]`. Auto-rebuilds stale snapshots unless `--allow-stale` is set (fails on stale `--record` HTTP cassettes without `--allow-stale`), creates/claims isolated forks, runs base and branch code, and diffs them (reporting top-level & per-scenario `summary`, `coverage`, and `cost`). With `DOPPEL_EPHEMERAL_DIR` set, SQLite forks of a check without `--keep` can live in that directory instead of the store ([RAM-backed check forks](performance.md#ram-backed-check-forks)). Exit `0` unchanged/as expected, `1` behavior changed/unexpected, `2` failure.
+
+Each scenario checks the project inputs again when comparing its forks. If setup changes a tracked input such as a lockfile, the scenario diff can report a stale snapshot even when the check started with a fresh one.
+
+The `peak_disk_bytes` value is an estimate. Concurrent samples may share an in-progress directory scan and miss short-lived writes.
 
 ### Several scenarios
 
@@ -258,6 +262,8 @@ Pass `--scenario s1 --scenario s2` or `--scenario all` (with `--parallel N`) to 
 - `off`: skips control runs.
 Note: control runs cannot detect noise in `only_in_b` items that lack a counterpart in `a`.
 
+With a control run, doppel can compare Engine.IO polling packets and server-sent events individually. It reports volatile session IDs, keepalives, and ordering noise in `noise`. A reordered event stream must follow the base or control order. The comparison preserves SSE connection boundaries when base and control agree on the connection count. It also checks stable portions of variable event IDs and distinguishes repeated IDs from distinct IDs. Engine.IO packets with duplicate JSON keys fall back to the recorded HTTP exchange. For valid JSON objects, the order of keys does not affect equality. Static GET and HEAD assets can arrive in any order within a group when the control shows a reorder. Ordinary HTTP responses separate those groups and the event streams. A directory name such as `/assets/` alone does not make a document a static asset. Use `--control=off` to compare the recorded HTTP exchanges directly.
+
 ## list
 
 `doppel list [--json]` (alias `ls`). Lists snapshots, forks, and optional `pool` entries (`PoolStatus`) with backend, counts, timestamps, disk usage, and staleness.
@@ -268,7 +274,7 @@ Note: control runs cannot detect noise in `only_in_b` items that lack a counterp
 
 ## prune
 
-`doppel prune --older-than <dur> [--dry-run] [--json]`. Deletes unused forks older than `<dur>` (e.g. `7d`, `12h`), skipping busy forks.
+`doppel prune --older-than <dur> [--dry-run] [--json]`. Deletes unused forks older than `<dur>` (e.g. `7d`, `12h`), skipping busy forks. With `DOPPEL_EPHEMERAL_DIR` set, it also deletes check forks there that a killed doppel process left behind.
 
 ## version
 

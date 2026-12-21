@@ -736,6 +736,27 @@ func copyRegularFileContext(ctx context.Context, src, dst string) error {
 }
 
 func copyWithContext(ctx context.Context, dst io.Writer, src io.Reader) error {
+	if f, ok := dst.(*os.File); ok {
+		if _, ok := src.(*os.File); ok {
+			if ctx.Done() == nil {
+				_, err := io.Copy(f, src)
+				return err
+			}
+			const chunk = 8 << 20
+			for {
+				if err := ctx.Err(); err != nil {
+					return err
+				}
+				_, err := io.CopyN(f, src, chunk)
+				if errors.Is(err, io.EOF) {
+					return nil
+				}
+				if err != nil {
+					return err
+				}
+			}
+		}
+	}
 	buf := make([]byte, 64<<10)
 	for {
 		if err := ctx.Err(); err != nil {

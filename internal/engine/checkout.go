@@ -14,6 +14,9 @@ type checkout struct {
 	settingUp bool
 
 	apps int
+
+	flushMu sync.Mutex
+	flushed map[string]bool
 }
 
 func newCheckout(setup bool) *checkout {
@@ -111,5 +114,23 @@ func (c *checkout) wait(ctx context.Context, ready func() bool) error {
 			return nil
 		}
 		c.changed.Wait()
+	}
+}
+
+func (c *checkout) nodeFlush(scenario string) func() bool {
+	if c == nil {
+		return func() bool { return true }
+	}
+	return func() bool {
+		c.flushMu.Lock()
+		defer c.flushMu.Unlock()
+		if c.flushed[scenario] {
+			return false
+		}
+		if c.flushed == nil {
+			c.flushed = map[string]bool{}
+		}
+		c.flushed[scenario] = true
+		return true
 	}
 }

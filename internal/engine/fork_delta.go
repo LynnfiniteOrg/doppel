@@ -1,6 +1,7 @@
 package engine
 
 import (
+	"cmp"
 	"context"
 	"crypto/sha256"
 	"encoding/binary"
@@ -12,7 +13,10 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"runtime"
+	"slices"
 	"sync"
+	"sync/atomic"
 	"time"
 	"unicode/utf8"
 
@@ -22,7 +26,10 @@ import (
 	"github.com/LynnfiniteOrg/doppel/internal/state/postgres"
 )
 
-const forkDeltaName = "state.delta.json.gz"
+const (
+	forkDeltaName          = "state.delta.json.gz"
+	maxDeltaSignatureBytes = 64 << 20
+)
 
 type forkDelta struct {
 	Version  int               `json:"version"`
@@ -66,12 +73,15 @@ type deltaProof struct {
 }
 
 func (b *comparisonBuild) beginDelta(f *ForkMeta) *deltaProof {
-	before, err := b.signature()
-	if err != nil {
-		return nil
-	}
-	after, err := deltaSignature(f.Path, b.snapshot.State)
-	if err != nil {
+	var (
+		before    string
+		beforeErr error
+		wg        sync.WaitGroup
+	)
+	wg.Go(func() { before, beforeErr = b.signature() })
+	after, afterErr := deltaSignature(f.Path, b.snapshot.State)
+	wg.Wait()
+	if beforeErr != nil || afterErr != nil {
 		return nil
 	}
 	return &deltaProof{before: before, after: after}
@@ -109,15 +119,24 @@ func (b *comparisonBuild) readPostgresChanges(ctx context.Context, f *ForkMeta) 
 	return diff.Compute(base, after), verified && b.verifiedPG
 }
 
+type deltaSigFile struct {
+	name    string
+	size    int64
+	modTime int64
+	digest  [sha256.Size]byte
+}
+
 func deltaSignature(dir string, st config.State) (string, error) {
 	r, err := openStateRoot(filepath.Join(dir, "state"))
 	if err != nil {
 		return "", err
 	}
 	defer r.Close()
-	h := sha256.New()
-	var record [24]byte
-	budget := int64(16 << 20)
+	var (
+		files   []deltaSigFile
+		maxSize int64
+	)
+	budget := int64(maxDeltaSignatureBytes)
 	err = fs.WalkDir(r.FS(), ".", func(name string, d fs.DirEntry, err error) error {
 		if err != nil || d.IsDir() {
 			return err
@@ -129,32 +148,102 @@ func deltaSignature(dir string, st config.State) (string, error) {
 		if err != nil {
 			return err
 		}
-		binary.LittleEndian.PutUint64(record[:], uint64(len(name)))
-		binary.LittleEndian.PutUint64(record[8:], uint64(info.Size()))
-		binary.LittleEndian.PutUint64(record[16:], uint64(info.ModTime().UnixNano()))
-		h.Write(record[:])
-		io.WriteString(h, name)
+		size := info.Size()
 		if st.Type == "sqlite" {
-			budget -= info.Size()
+			if size < 0 {
+				return fs.ErrInvalid
+			}
+			budget -= size
 			if budget < 0 {
 				return errStateDumpTooLarge
 			}
-			f, err := r.Open(filepath.FromSlash(name))
-			if err != nil {
-				return err
-			}
-			n, err := io.Copy(h, io.LimitReader(f, info.Size()+1))
-			f.Close()
-			if err != nil || n != info.Size() {
-				return fs.ErrInvalid
+			if size > maxSize {
+				maxSize = size
 			}
 		}
+		files = append(files, deltaSigFile{
+			name:    name,
+			size:    size,
+			modTime: info.ModTime().UnixNano(),
+		})
 		return nil
 	})
 	if err != nil {
 		return "", err
 	}
+	slices.SortFunc(files, func(a, b deltaSigFile) int {
+		return cmp.Compare(a.name, b.name)
+	})
+	if st.Type == "sqlite" && len(files) > 0 {
+		if err := hashDeltaSigFiles(r, files, maxSize); err != nil {
+			return "", err
+		}
+	}
+	h := sha256.New()
+	var record [24]byte
+	for i := range files {
+		f := &files[i]
+		binary.LittleEndian.PutUint64(record[:], uint64(len(f.name)))
+		binary.LittleEndian.PutUint64(record[8:], uint64(f.size))
+		binary.LittleEndian.PutUint64(record[16:], uint64(f.modTime))
+		h.Write(record[:])
+		io.WriteString(h, f.name)
+		if st.Type == "sqlite" {
+			h.Write(f.digest[:])
+		}
+	}
 	return hex.EncodeToString(h.Sum(nil)), nil
+}
+
+func hashDeltaSigFiles(r *os.Root, files []deltaSigFile, maxSize int64) error {
+	bufSize := int(max(int64(4<<10), min(maxSize, int64(128<<10))))
+	hashOne := func(f *deltaSigFile, buf []byte) error {
+		file, err := r.Open(filepath.FromSlash(f.name))
+		if err != nil {
+			return err
+		}
+		defer file.Close()
+		info, err := file.Stat()
+		if err != nil || !info.Mode().IsRegular() || info.Size() != f.size {
+			return fs.ErrInvalid
+		}
+		fh := sha256.New()
+		n, err := io.CopyBuffer(fh, io.LimitReader(file, f.size+1), buf)
+		if err != nil || n != f.size {
+			return fs.ErrInvalid
+		}
+		fh.Sum(f.digest[:0])
+		return nil
+	}
+	if len(files) == 1 {
+		return hashOne(&files[0], make([]byte, bufSize))
+	}
+	workers := min(len(files), 4, max(1, runtime.GOMAXPROCS(0)))
+	var (
+		next     atomic.Int64
+		failed   atomic.Bool
+		errOnce  sync.Once
+		firstErr error
+		wg       sync.WaitGroup
+	)
+	for range workers {
+		wg.Go(func() {
+			buf := make([]byte, bufSize)
+			for !failed.Load() {
+				idx := int(next.Add(1) - 1)
+				if idx >= len(files) {
+					return
+				}
+				if err := hashOne(&files[idx], buf); err != nil {
+					failed.Store(true)
+					errOnce.Do(func() { firstErr = err })
+					return
+				}
+			}
+		})
+	}
+	wg.Wait()
+	return firstErr
 }
 
 func cacheableChanges(changes diff.Changes) bool {
@@ -258,12 +347,18 @@ func saveForkDelta(s *SnapshotMeta, f *ForkMeta, changes diff.Changes, setup *fo
 	if stateDumpEnvBypassed(s.State) || !cacheableChanges(changes) || !setup.valid() {
 		return false
 	}
-	before, err := deltaSignature(s.Path, s.State)
-	if err != nil || initial != nil && initial.before != before {
+	var (
+		before    string
+		beforeErr error
+		wg        sync.WaitGroup
+	)
+	wg.Go(func() { before, beforeErr = deltaSignature(s.Path, s.State) })
+	after, afterErr := deltaSignature(f.Path, s.State)
+	wg.Wait()
+	if beforeErr != nil || initial != nil && initial.before != before {
 		return false
 	}
-	after, err := deltaSignature(f.Path, s.State)
-	if err != nil || initial != nil && initial.after != after {
+	if afterErr != nil || initial != nil && initial.after != after {
 		return false
 	}
 	return publishDumpFile(f.Path, forkDeltaName, forkDelta{

@@ -126,7 +126,7 @@ def benchmark(binary, iterations):
 def metadata(binary, storage):
     inputs = hashlib.sha256()
     for path in sorted(HERE.glob("**/*.py")):
-        if path.name.startswith("test_") or path.name == "applications.py":
+        if path.name.startswith("test_") or path.name in ("applications.py", "booking_pairs.py"):
             continue
         inputs.update(path.relative_to(HERE).as_posix().encode())
         inputs.update(path.read_bytes().replace(b"\r\n", b"\n"))

@@ -1,0 +1,18 @@
+{
+  "name": "realtime",
+  "state": { "type": "sqlite", "databases": ["realtime.db"] },
+  "env": {
+    "DATABASE_PATH": "${DOPPEL_SQLITE_PATH}"
+  },
+  "app": {
+    "command": ["node", "--experimental-sqlite", "--no-warnings", "realtime/server.mjs"],
+    "env": { "PORT": "${DOPPEL_PORT}" },
+    "ready": { "path": "/health", "timeout": "30s" }
+  },
+  "scenarios": {
+    "default": {
+      "command": ["node", "--no-warnings", "realtime/scenario.mjs"],
+      "env": { "APP_URL": "${DOPPEL_APP_URL}" }
+    }
+  }
+}

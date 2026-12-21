@@ -68,7 +68,19 @@ func (p *Project) forkSnapshot(snap *SnapshotMeta, name string) (*ForkMeta, erro
 		return nil, err
 	}
 	if !claimed {
-		meta, err = p.cloneFork(snap, name, dir, stale, staleInputs, staleKnown)
+		var size int64
+		if p.ephemeral != nil && !copiesOnWrite(snap.Path, filepath.Dir(dir)) {
+			if size = snap.DiskBytes; size == 0 {
+				size = dirBytes(snap.Path)
+			}
+		}
+		if eph, placed := p.ephemeral.reserve(name, size); placed != nil {
+			dir = eph
+			meta, err = p.cloneFork(snap, name, dir, stale, staleInputs, staleKnown)
+			placed(err == nil)
+		} else {
+			meta, err = p.cloneFork(snap, name, dir, stale, staleInputs, staleKnown)
+		}
 	}
 	if err != nil {
 		removeAll(dir)

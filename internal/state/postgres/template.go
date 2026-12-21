@@ -140,7 +140,7 @@ func cloneTemplateStaged(src, manifestPath, dst string) error {
 	}
 	defer os.RemoveAll(stageParent)
 	staged := filepath.Join(stageParent, "state")
-	if _, err := clone.Dir(src, staged); err != nil {
+	if _, err := clone.DirWithOptions(src, staged, clone.Options{PerDirectory: true}); err != nil {
 		return err
 	}
 	if !verifyTemplate(staged, manifestPath) {

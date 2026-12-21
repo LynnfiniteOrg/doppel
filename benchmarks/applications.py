@@ -144,8 +144,8 @@ def planted_change(ghost, diff):
                     for m in diff["emails"] or []))
 
 
-def validate(data, ghost, name, changed=False):
-    if (data["changed"] is not changed or data["snapshot_built"] or data["stale"]
+def validate(data, ghost, name, changed=False, *, cold=False):
+    if (data["changed"] is not changed or data["snapshot_built"] is not cold or data["stale"]
             or (changed and not planted_change(ghost, data["diff"]))):
         raise ValueError(f"{name}: unexpected diff or snapshot state")
     for side in ("base", "branch"):

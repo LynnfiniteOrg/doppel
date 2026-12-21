@@ -1,0 +1,11 @@
+{
+  "state": { "type": "sqlite" },
+  "snapshot": { "seed": [["node", "hit.cjs"]] },
+  "app": {
+    "command": ["node", "--experimental-sqlite", "app.cjs", "--log-only"],
+    "ready": { "path": "/health", "timeout": "10s" }
+  },
+  "scenarios": {
+    "default": { "command": ["node", "hit.cjs"] }
+  }
+}

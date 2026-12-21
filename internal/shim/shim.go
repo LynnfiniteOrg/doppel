@@ -26,6 +26,7 @@ func NodeOptions(dir string) (string, error) {
 			return "", err
 		}
 	}
+	prepareNodeCache(dir)
 	abs, err := filepath.Abs(path)
 	if err != nil {
 		return "", err
