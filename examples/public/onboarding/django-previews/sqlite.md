@@ -89,5 +89,5 @@ doppel snapshot --store "$store" --json > "$store/result.json" &&
 
 Both runs returned `true`. The Healthchecks snapshot contained `api_check`
 and the CMS snapshot contained `cms_page`. Both served `/` successfully.
-This checks database setup and startup. Repeatable comparisons and detecting
-a changed response are tracked in [#36](https://github.com/LynnfiniteOrg/doppel/issues/36).
+Continue with [two baseline checks and a changed response](baselines.md)
+to verify that Doppel notices a change in the running app.
