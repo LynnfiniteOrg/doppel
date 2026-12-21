@@ -12,6 +12,33 @@ job differed across the three newer runs, so there is no consistent late
 shard in this sample. Track wait for the verdict first when tuning the split.
 More parallel jobs can queue when runners are busy.
 
+## What happens when a job fails or skips
+
+The timing sample only includes successful runs. To check failure handling
+separately, [the verdict tests](../scripts/test_ci_paths.py) use the real
+path selector and run the Python step from [`pr-check`](../.github/workflows/ci.yml)
+with simulated job results. Reproduce locally with
+`python -m unittest discover -s scripts -p 'test_ci_paths.py' -v`.
+
+| Change | Simulated outcome | Observed verdict |
+| --- | --- | --- |
+| `README.md` only | All four test jobs skipped as planned | Pass (exit 0) |
+| `README.md` only | Linux ran unexpectedly and succeeded | Fail (exit 1) |
+| `go.mod` | Linux succeeded, other jobs skipped as planned | Pass (exit 0) |
+| `go.mod` | Required Linux job failed, skipped or was cancelled | Fail (exit 1) for each case |
+| `README.md` only | Planning failed, skipped or was cancelled | Fail (exit 1) for each case |
+
+A failed Linux result produced `test-linux: failure (expected success)`.
+These are local verdicts using the combined Linux result. No live pull
+request was made to fail.
+
+The [PR Linux jobs](../.github/workflows/ci.yml) and [nightly Linux sweep](../.github/workflows/nightly.yml)
+both require PostgreSQL and run discovery and tests with only loopback
+networking and `GOPROXY=off`. The nightly sweep sets `DOPPEL_ALL_BACKENDS=1`
+for [SQLite and PostgreSQL](../e2e/helpers_test.go). A manual CI run can
+enable the same setting with `all_backends` even though it skips PR planning.
+These settings were checked in the workflows without dispatching new runs.
+
 ## How to repeat the comparison
 
 Run [ci_timings.py](../scripts/ci_timings.py) with Python 3.11+ and an
