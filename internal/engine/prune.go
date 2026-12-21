@@ -105,6 +105,7 @@ func (p *Project) Prune(olderThan time.Duration, dryRun bool) (*PruneResult, err
 		p.collectRetired()
 		p.tidyForks()
 		p.sweepStalePools()
+		p.sweepEphemeralDir()
 	}
 	return res, withFilesLeft(failed, left)
 }

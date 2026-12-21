@@ -87,6 +87,23 @@ When a single check fingerprints large inputs several times, doppel keeps up to 
 
 See [reading saved state](cli.md#reading-saved-state) for cache eligibility and fallback behavior. The benchmark scripts use synthetic data. The timings are workload specific.
 
+## RAM-backed check forks
+
+A check without `--keep` deletes its forks when it finishes, so on Linux their SQLite state does not need to reach the disk. Set `DOPPEL_EPHEMERAL_DIR` to an absolute path on a RAM-backed filesystem, for example `/dev/shm`, to place those forks there. It is off by default.
+
+```sh
+DOPPEL_EPHEMERAL_DIR=/dev/shm doppel check --code ../branch
+```
+
+- doppel creates `doppel-<uid>` in the directory with mode `0700`, and one subdirectory and lock file per check, named after a hash of the store path and a random token. Several stores and several concurrent checks can share the directory. If `doppel-<uid>` belongs to another user or is readable by others, the setting is not used.
+- Each fork is copied there only if the filesystem then still has a tenth of its size free, plus a quarter of the fork's size, at least 64 MiB, for the run's own writes. Copies already in progress count. A fork that does not fit is created in the store as usual, so one check can use both places.
+- The setting applies to forks that `check` copies from a SQLite snapshot. Forks claimed from a pool stay in the store, and so do all forks of a store that clones files copy-on-write, and `pool warm`, `fork` and `run` ignore the setting, because their forks can live long. PostgreSQL forks stay in the store: their clusters already run without synchronous writes, and a data directory takes more memory than the database it holds.
+- `check --keep` creates its forks in the store. When a check keeps forks because a scenario could not run, the check was interrupted or a fork could not be removed, doppel copies them into the store before it reports them, and `diff`, `run`, `fork` and `rm` use them like any other fork. Run directories in the report always name the fork's place in the store.
+- The check removes its directory on every exit, including after SIGINT or SIGTERM. A process killed outright leaves its directory behind. The next check that uses the setting, or `prune`, removes directories whose lock no process holds, without touching other checks that are still running.
+- If the directory is missing, relative or unusable, or on a system other than Linux, the check adds a warning and uses the store. The setting is not passed into `runtime.image` containers.
+
+While a check runs, its forks in that directory do not appear in `doppel list` or in the dashboard's live runs, and another doppel process cannot open them. The forks use memory until they are removed. A run that fills the filesystem fails as it would on a full disk. Report timings with the setting separately from default results.
+
 ## Measurements for issue 22
 
 These are warm CLI wall-clock medians on Ubuntu 24.04, Ryzen 7 3800X, Go 1.26.12, Node.js 22.24.0, PostgreSQL 16 and Python 3.12. Each full check runs both sides from fresh forks with automatic controls disabled. An existing snapshot is required. Installation, snapshot creation and the warmup pair are outside the measurements.

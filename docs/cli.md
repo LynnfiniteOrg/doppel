@@ -241,7 +241,7 @@ when `--config` selects a custom name. Copy the config and referenced scripts in
 both directories and install dependencies in both. Inspect `summary` and `diff` for
 changes. With `--expect`, inspect `expectations.unexpected` and `expectations.unmet`.
 
-`doppel check --code dir [--base dir] [--snapshot name] [--scenario s|all]... [--parallel N] [--max-concurrent-runs N] [--keep] [--expect file.json] [--allow-stale] [--control[=auto|always|off]] [--format text|markdown] [--json]`. Auto-rebuilds stale snapshots unless `--allow-stale` is set (fails on stale `--record` HTTP cassettes without `--allow-stale`), creates/claims isolated forks, runs base and branch code, and diffs them (reporting top-level & per-scenario `summary`, `coverage`, and `cost`). Exit `0` unchanged/as expected, `1` behavior changed/unexpected, `2` failure.
+`doppel check --code dir [--base dir] [--snapshot name] [--scenario s|all]... [--parallel N] [--max-concurrent-runs N] [--keep] [--expect file.json] [--allow-stale] [--control[=auto|always|off]] [--format text|markdown] [--json]`. Auto-rebuilds stale snapshots unless `--allow-stale` is set (fails on stale `--record` HTTP cassettes without `--allow-stale`), creates/claims isolated forks, runs base and branch code, and diffs them (reporting top-level & per-scenario `summary`, `coverage`, and `cost`). With `DOPPEL_EPHEMERAL_DIR` set, SQLite forks of a check without `--keep` can live in that directory instead of the store ([RAM-backed check forks](performance.md#ram-backed-check-forks)). Exit `0` unchanged/as expected, `1` behavior changed/unexpected, `2` failure.
 
 ### Several scenarios
 
@@ -265,7 +265,7 @@ Note: control runs cannot detect noise in `only_in_b` items that lack a counterp
 
 ## prune
 
-`doppel prune --older-than <dur> [--dry-run] [--json]`. Deletes unused forks older than `<dur>` (e.g. `7d`, `12h`), skipping busy forks.
+`doppel prune --older-than <dur> [--dry-run] [--json]`. Deletes unused forks older than `<dur>` (e.g. `7d`, `12h`), skipping busy forks. With `DOPPEL_EPHEMERAL_DIR` set, it also deletes check forks there that a killed doppel process left behind.
 
 ## version
 

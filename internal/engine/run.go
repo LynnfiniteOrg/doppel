@@ -336,6 +336,9 @@ func (p *Project) runCoordinatedCached(ctx context.Context, forkName string, opt
 	err = p.run(ctx, c, snap, fork, scenario, n, res, t, capture, hooks, cache)
 	_ = os.Remove(marker)
 	res.DurationMS = time.Since(start).Milliseconds()
+	if p.isEphemeral(forkName) {
+		res.Dir = filepath.Join(p.forksRoot(), forkName, "runs", filepath.Base(dir))
+	}
 	afterBytes := dirBytes(fork.Path)
 	res.Cost.DiskAfterBytes = afterBytes
 	res.Cost.DiskDeltaBytes = afterBytes - beforeBytes
@@ -440,7 +443,7 @@ func (p *Project) run(ctx context.Context, c *config.Config, snap SnapshotMeta, 
 	if fromSnapshot {
 		beforeTables = cache.tables
 		if mode := sqliteWritebackMode(); capture != nil && snap.State.Type == "sqlite" && fork.Method == clone.Copy && !fork.Pooled &&
-			fork.DiskBytes >= 16<<20 && mode != writebackOff {
+			fork.DiskBytes >= 16<<20 && !p.isEphemeral(fork.Name) && mode != writebackOff {
 			defer startSQLiteWriteback(forkStateDir, snap.State.Databases, mode != writebackEager)()
 		}
 	}

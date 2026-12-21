@@ -300,6 +300,12 @@ func (p *Project) Check(ctx context.Context, o CheckOptions) (*CheckResult, erro
 		return res, err
 	}
 	res.Stale, res.StaleInputs = p.staleness(snap.Inputs)
+	eph, warning := p.openEphemeral(snap, o.Keep)
+	if warning != "" {
+		res.Warnings = append(res.Warnings, warning)
+	}
+	p.ephemeral = eph
+	defer eph.close()
 	token := make([]byte, 4)
 	if _, err := rand.Read(token); err != nil {
 		unlockSnapshot()
@@ -436,6 +442,26 @@ func (p *Project) Check(ctx context.Context, o CheckOptions) (*CheckResult, erro
 			if errs[i] == nil {
 				errs[i] = err
 			}
+		}
+	}
+	if eph != nil {
+		for i := range res.Scenarios {
+			s := &res.Scenarios[i]
+			if !s.Kept {
+				continue
+			}
+			kept := []string{}
+			for _, name := range s.Forks {
+				if err := p.keepEphemeral(name); err != nil {
+					disks.drop(name)
+					if errs[i] == nil {
+						errs[i] = err
+					}
+					continue
+				}
+				kept = append(kept, name)
+			}
+			s.Forks, s.Kept = kept, len(kept) > 0
 		}
 	}
 

@@ -29,6 +29,7 @@ import (
 type Project struct {
 	inputDigests *inputs.DigestCache
 	history      *historyWrites
+	ephemeral    *ephemeralForks
 	Config       *config.Config
 	ConfigFile   string
 	Store        string
@@ -74,10 +75,16 @@ func checkName(kind, name string) error {
 
 func ForkLockRelPath(name string) string          { return filepath.Join("forks", ".locks", ForkLockName(name)) }
 func (p *Project) snapshotDir(name string) string { return filepath.Join(p.Store, "snapshots", name) }
-func (p *Project) forkDir(name string) string     { return filepath.Join(p.Store, "forks", name) }
 func (p *Project) forksRoot() string              { return filepath.Join(p.Store, "forks") }
 func (p *Project) forkLocksDir() string           { return filepath.Join(p.Store, "forks", ".locks") }
 func (p *Project) forkTrashDir() string           { return filepath.Join(p.Store, "forks", ".trash") }
+
+func (p *Project) forkDir(name string) string {
+	if dir, ok := p.ephemeral.path(name); ok {
+		return dir
+	}
+	return filepath.Join(p.Store, "forks", name)
+}
 
 type SnapshotMeta struct {
 	HTTPRecorded bool                `json:"http_recorded"`
@@ -463,6 +470,9 @@ func removeDatabaseDirs(trash string) {
 }
 
 func (p *Project) moveToTrash(name string) (trash string, err error) {
+	if trash, ok, err := p.ephemeral.discard(name); ok {
+		return trash, err
+	}
 	trashes, err := p.ownDir(".trash", true)
 	if err != nil {
 		return "", fmt.Errorf("remove fork %q: %w", name, err)
