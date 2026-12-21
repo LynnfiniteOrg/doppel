@@ -594,3 +594,63 @@ func TestRealtimeDeterminism(t *testing.T) {
 		}
 	}
 }
+
+func TestControlRetainsHTTPMutationBoundaries(t *testing.T) {
+	add := assetCall("POST", "/cart/add", 200, "ok")
+	js := assetCall("GET", "/assets/app.js", 200, "v1")
+	empty := assetCall("GET", "/cart", 200, "empty")
+	empty.Traffic = &record.Traffic{ResponseHeaders: http.Header{"Content-Type": {"text/html"}}}
+	full := empty
+	full.Response = "full"
+	a := &Side{Calls: []record.Call{empty, add, full, js}}
+	c := &Side{Calls: []record.Call{empty, add, js, full}}
+	b := &Side{Calls: []record.Call{full, add, empty, js}}
+	if Compare(a, b, c).Equal {
+		t.Fatal("cart states reversed across POST")
+	}
+	side := func(sid string, early bool) *Side {
+		push := eioCall("GET", "4", sid, "t", nil, 200, nil, `42["order",{"state":"paid"}]`)
+		calls := []record.Call{add, push}
+		if early {
+			calls[0], calls[1] = calls[1], calls[0]
+		}
+		return &Side{Calls: calls}
+	}
+	if Compare(side("a", false), side("b", true), side("c", false)).Equal {
+		t.Fatal("socket push moved before POST")
+	}
+}
+
+func TestControlOnlyAcceptsObservedStreamOrders(t *testing.T) {
+	side := func(sid, events string) *Side {
+		return &Side{Calls: []record.Call{eioCall("GET", "4", sid, "t", nil, 200, nil, events)}}
+	}
+	p1, p2 := `42["presence",1]`+"\x1e", `42["presence",2]`+"\x1e"
+	created, cancelled := `42["order","created"]`, `42["order","cancelled"]`
+	a := side("a", p1+p2+created+"\x1e"+cancelled)
+	c := side("c", p2+p1+created+"\x1e"+cancelled)
+	if Compare(a, side("b", p1+p2+cancelled+"\x1e"+created), c).Equal {
+		t.Fatal("presence reorder hid an unrelated order transition")
+	}
+	if Compare(a, side("b", p1+p2+created+"\x1e"+cancelled+"\x1e2"), c).Equal {
+		t.Fatal("new keepalive without control evidence")
+	}
+}
+
+func TestControlRetainsSSEStructure(t *testing.T) {
+	side := func(ids ...string) *Side {
+		body := ""
+		for i, id := range ids {
+			body += fmt.Sprintf("id: %s\ndata: %d\n\n", id, i)
+		}
+		return &Side{Calls: []record.Call{sseCall("/events", 200, body, true)}}
+	}
+	a, c := side("101", "102"), side("201", "202")
+	if Compare(a, side("x", "x"), c).Equal {
+		t.Fatal("distinct SSE ids collapsed")
+	}
+	b := &Side{Calls: []record.Call{sseCall("/events", 200, "id: 301\ndata: 0\n\n", true), sseCall("/events", 200, "id: 302\ndata: 1\n\n", true)}}
+	if Compare(a, b, c).Equal {
+		t.Fatal("extra SSE connection without control evidence")
+	}
+}

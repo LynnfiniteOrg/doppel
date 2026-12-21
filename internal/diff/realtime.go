@@ -28,7 +28,6 @@ type responseMeta struct {
 	kind       responseKind
 	bucket     string
 	orderLabel string
-	strictKey  bool
 }
 
 type eioPathPlan struct {
@@ -41,9 +40,9 @@ type eioPathPlan struct {
 }
 
 type ssePathPlan struct {
-	stripComments bool
-	stripID       bool
-	stripRetry    bool
+	keepConnections bool
+	stripID         bool
+	stripRetry      bool
 }
 
 type eioPacket struct {
@@ -85,7 +84,6 @@ type parsedSSECall struct {
 	method      string
 	path        string
 	events      []sseEvent
-	comments    []string
 	hasComments bool
 }
 
@@ -102,7 +100,7 @@ func (r *Report) compareResponses(a, b, c []map[string]any, aCalls, bCalls, cCal
 	ssePlans := r.detectSSEPlans(a, c, aApp, cApp, eioPlans)
 
 	aItems, aMeta := transformResponses(a, aApp, eioPlans, ssePlans)
-	cItems, _ := transformResponses(c, cApp, eioPlans, ssePlans)
+	cItems, cMeta := transformResponses(c, cApp, eioPlans, ssePlans)
 	bItems, bMeta := transformResponses(b, bApp, eioPlans, ssePlans)
 
 	hasRealtime := len(eioPlans) > 0 || len(ssePlans) > 0
@@ -124,12 +122,7 @@ func (r *Report) compareResponses(a, b, c []map[string]any, aCalls, bCalls, cCal
 		return "responses: " + itemWhere(e) + " " + leaf
 	}, ea)
 
-	unorderedBuckets, isolatedBuckets := r.detectOrderInstability(ea, ec, aMeta, partner, ambiguous, eioPlans, ssePlans)
-	if len(unorderedBuckets) == 0 && len(isolatedBuckets) == 0 {
-		return r.compareEntrySlices("responses", ea, eb, responseIdentity)
-	}
-
-	return r.comparePartitionedResponses(ea, eb, aMeta, bMeta, unorderedBuckets, isolatedBuckets)
+	return r.compareResponseGroups(ea, eb, ec, aMeta, bMeta, cMeta, partner, ambiguous)
 }
 
 func appResponseCalls(calls []record.Call) []record.Call {
@@ -344,8 +337,14 @@ func parseEIOPacket(raw string) (eioPacket, bool) {
 		}
 		return eioPacket{packetType: "close", namespace: "/"}, true
 	case '2':
+		if len(raw) != 1 {
+			return eioPacket{}, false
+		}
 		return eioPacket{keepalive: true, packetType: "ping"}, true
 	case '3':
+		if len(raw) != 1 {
+			return eioPacket{}, false
+		}
 		return eioPacket{keepalive: true, packetType: "pong"}, true
 	case '5':
 		if len(raw) != 1 {
@@ -580,7 +579,7 @@ func (r *Report) detectEIOPlans(a, c []map[string]any) map[string]*eioPathPlan {
 			continue
 		}
 		plan := &eioPathPlan{
-			stripKeepalives:   true,
+			stripKeepalives:   sa.kaCount > 0 || sc.kaCount > 0,
 			noisyQuerySid:     (len(sa.qSids) > 0 || len(sc.qSids) > 0) && (!slices.Equal(sa.qSids, sc.qSids) || len(sa.parsed) != len(sc.parsed)),
 			noisyQueryT:       (len(sa.qTs) > 0 || len(sc.qTs) > 0) && (!slices.Equal(sa.qTs, sc.qTs) || len(sa.parsed) != len(sc.parsed)),
 			noisyHandshakeSid: len(sa.openSids) > 0 && len(sc.openSids) > 0 && !slices.Equal(sa.openSids, sc.openSids),
@@ -599,7 +598,7 @@ func (r *Report) detectEIOPlans(a, c []map[string]any) map[string]*eioPathPlan {
 		if plan.noisyHandshakeSid || plan.noisyConnectSid {
 			r.addNoise("responses: " + p + " realtime.sid")
 		}
-		if sa.kaCount > 0 || sc.kaCount > 0 {
+		if plan.stripKeepalives {
 			r.addNoise("responses: " + p + " realtime.keepalive")
 		}
 	}
@@ -691,13 +690,12 @@ func unpackEIOCall(item map[string]any, parsed parsedEIOCall, plan *eioPathPlan)
 		if len(hdrs) > 0 {
 			out["headers"] = maps.Clone(hdrs)
 		}
-		meta := responseMeta{kind: respStrict, strictKey: true}
+		meta := responseMeta{kind: respStrict}
 		if parsed.method == "GET" {
 			meta = responseMeta{
 				kind:       respRealtimeGET,
 				bucket:     "rt:socketio:" + parsed.path,
 				orderLabel: "GET " + parsed.path,
-				strictKey:  true,
 			}
 		}
 		items = append(items, out)
@@ -730,14 +728,16 @@ func callContentType(item map[string]any, call *record.Call) string {
 
 func parseSSECall(item map[string]any, call *record.Call) (parsedSSECall, bool) {
 	status, ok := item["status"].(int)
-	if !ok || status != 200 {
+	if !ok || status != 200 || item["method"] != "GET" || item["request"] != nil {
 		return parsedSSECall{}, false
 	}
 	body, ok := item["response"].(string)
 	if !ok || body == "" {
 		return parsedSSECall{}, false
 	}
-	isEventStreamHeader := callContentType(item, call) == "text/event-stream"
+	if ct := callContentType(item, call); ct != "" && ct != "text/event-stream" {
+		return parsedSSECall{}, false
+	}
 
 	body = strings.TrimPrefix(body, "\uFEFF")
 	body = strings.ReplaceAll(body, "\r\n", "\n")
@@ -806,7 +806,6 @@ func parseSSECall(item map[string]any, call *record.Call) (parsedSSECall, bool) 
 		if strings.HasPrefix(line, ":") {
 			sawSSELine = true
 			parsed.hasComments = true
-			parsed.comments = append(parsed.comments, line)
 			continue
 		}
 		field, val, hasColon := strings.Cut(line, ":")
@@ -845,7 +844,7 @@ func parseSSECall(item map[string]any, call *record.Call) (parsedSSECall, bool) 
 		return parsedSSECall{}, false
 	}
 
-	if !isEventStreamHeader && len(parsed.events) == 0 {
+	if len(parsed.events) == 0 {
 		return parsedSSECall{}, false
 	}
 	return parsed, true
@@ -856,7 +855,6 @@ func (r *Report) detectSSEPlans(a, c []map[string]any, aApp, cApp []record.Call,
 		raw         []map[string]any
 		parsed      []parsedSSECall
 		events      []sseEvent
-		comments    []string
 		hasComments bool
 		bad         bool
 	}
@@ -898,7 +896,6 @@ func (r *Report) detectSSEPlans(a, c []map[string]any, aApp, cApp []record.Call,
 			sd.events = append(sd.events, parsed.events...)
 			if parsed.hasComments {
 				sd.hasComments = true
-				sd.comments = append(sd.comments, parsed.comments...)
 			}
 		}
 		return byPath
@@ -917,13 +914,13 @@ func (r *Report) detectSSEPlans(a, c []map[string]any, aApp, cApp []record.Call,
 		idsDiffer := sseIDsDiffer(sa.events, sc.events)
 		retriesDiffer := sseRetriesDiffer(sa.events, sc.events)
 		commentsPresent := sa.hasComments || sc.hasComments
-		commentsDiffer := !slices.Equal(sa.comments, sc.comments)
+
 		framingDiffer := len(sa.parsed) != len(sc.parsed)
 
 		plan := &ssePathPlan{
-			stripComments: commentsPresent || commentsDiffer || framingDiffer || idsDiffer || retriesDiffer,
-			stripID:       idsDiffer,
-			stripRetry:    retriesDiffer,
+			keepConnections: !framingDiffer,
+			stripID:         idsDiffer,
+			stripRetry:      retriesDiffer,
 		}
 		plans[p] = plan
 
@@ -1021,13 +1018,12 @@ func unpackSSECall(item map[string]any, parsed parsedSSECall, plan *ssePathPlan)
 		if h, ok := item["headers"]; ok && h != nil {
 			out["headers"] = h
 		}
-		meta := responseMeta{kind: respStrict, strictKey: true}
+		meta := responseMeta{kind: respStrict}
 		if parsed.method == "GET" {
 			meta = responseMeta{
 				kind:       respRealtimeGET,
 				bucket:     "rt:sse:" + parsed.path,
 				orderLabel: "GET " + parsed.path,
-				strictKey:  true,
 			}
 		}
 		items = append(items, out)
@@ -1041,7 +1037,7 @@ var staticAssetExts = map[string]bool{
 	".svg": true, ".png": true, ".jpg": true, ".jpeg": true,
 	".gif": true, ".webp": true, ".avif": true, ".ico": true, ".bmp": true,
 	".woff": true, ".woff2": true, ".ttf": true, ".otf": true, ".eot": true,
-	".map": true, ".wasm": true, ".html": true, ".htm": true,
+	".map": true, ".wasm": true,
 	".txt": true, ".xml": true, ".pdf": true,
 	".mp3": true, ".mp4": true, ".webm": true, ".ogg": true, ".wav": true,
 	".webmanifest": true,
@@ -1061,6 +1057,9 @@ func isStaticAsset(item map[string]any, call *record.Call) bool {
 		return false
 	}
 	p, _ := item["path"].(string)
+	if callContentType(item, call) == "text/html" {
+		return false
+	}
 	lowerPath := strings.ToLower(p)
 	ext := strings.ToLower(path.Ext(lowerPath))
 	if staticAssetExts[ext] {
@@ -1078,7 +1077,7 @@ func isStaticAsset(item map[string]any, call *record.Call) bool {
 	ct := callContentType(item, call)
 	switch {
 	case ct == "application/javascript", ct == "text/javascript", ct == "text/css",
-		ct == "application/wasm", ct == "text/html", ct == "application/manifest+json",
+		ct == "application/wasm", ct == "application/manifest+json",
 		strings.HasPrefix(ct, "image/"), strings.HasPrefix(ct, "font/"),
 		strings.HasPrefix(ct, "application/font-"), strings.HasPrefix(ct, "audio/"),
 		strings.HasPrefix(ct, "video/"):
@@ -1103,6 +1102,8 @@ func staticAssetBucket(method, p string) (bucket, label string) {
 func transformResponses(items []map[string]any, calls []record.Call, eioPlans map[string]*eioPathPlan, ssePlans map[string]*ssePathPlan) ([]map[string]any, []responseMeta) {
 	out := make([]map[string]any, 0, len(items))
 	metas := make([]responseMeta, 0, len(items))
+	streamIDs := map[string]map[string]int{}
+	connections := map[string]int{}
 	for i, item := range items {
 		var callPtr *record.Call
 		if i < len(calls) {
@@ -1122,6 +1123,22 @@ func transformResponses(items []map[string]any, calls []record.Call, eioPlans ma
 		if plan := ssePlans[p]; plan != nil {
 			if parsed, ok := parseSSECall(item, callPtr); ok {
 				unpacked, uMetas := unpackSSECall(item, parsed, plan)
+				connections[p]++
+				for j, event := range parsed.events {
+					if plan.keepConnections {
+						unpacked[j]["connection"] = connections[p]
+					}
+					if plan.stripID && event.hasID {
+						if streamIDs[p] == nil {
+							streamIDs[p] = map[string]int{}
+						}
+						ids := streamIDs[p]
+						if _, ok := ids[event.id]; !ok {
+							ids[event.id] = len(ids) + 1
+						}
+						unpacked[j]["id_group"] = ids[event.id]
+					}
+				}
 				out = append(out, unpacked...)
 				metas = append(metas, uMetas...)
 				continue
@@ -1136,6 +1153,14 @@ func transformResponses(items []map[string]any, calls []record.Call, eioPlans ma
 		}
 		out = append(out, item)
 		metas = append(metas, meta)
+	}
+	segment := 0
+	for i, item := range out {
+		if metas[i].bucket != "" {
+			metas[i].bucket = strconv.Itoa(segment) + ":" + metas[i].bucket
+		} else if item["protocol"] == nil && item["method"] != "GET" && item["method"] != "HEAD" {
+			segment++
+		}
 	}
 	return out, metas
 }
@@ -1177,162 +1202,85 @@ func responseIdentity(item map[string]any) string {
 	return strings.Join(parts, " ")
 }
 
-func (r *Report) detectOrderInstability(
-	ea, ec []*entry,
-	aMeta []responseMeta,
-	partner []int,
-	ambiguous []bool,
-	eioPlans map[string]*eioPathPlan,
-	ssePlans map[string]*ssePathPlan,
-) (unorderedBuckets, isolatedBuckets map[string]bool) {
-	unorderedBuckets = map[string]bool{}
-	isolatedBuckets = map[string]bool{}
-	bucketLabel := map[string]string{}
-
-	validPair := func(i int) bool {
-		return partner[i] >= 0 && !ambiguous[i] && ea[i].shape == ec[partner[i]].shape
+func (r *Report) compareResponseGroups(a, b, c []*entry, am, bm, cm []responseMeta, partner []int, ambiguous []bool) []ItemDiff {
+	paired := func(i int) bool {
+		j := partner[i]
+		return j >= 0 && !ambiguous[i] && a[i].shape == c[j].shape && am[i].bucket == cm[j].bucket
 	}
-
-	var paired []int
-	for i := range ea {
-		if aMeta[i].bucket != "" {
-			bucketLabel[aMeta[i].bucket] = aMeta[i].orderLabel
-		}
-		if validPair(i) {
-			paired = append(paired, i)
-		}
-	}
-
-	for xIdx := 0; xIdx < len(paired); xIdx++ {
-		i := paired[xIdx]
-		pi := partner[i]
-		mi := aMeta[i]
-		for yIdx := xIdx + 1; yIdx < len(paired); yIdx++ {
-			k := paired[yIdx]
-			pk := partner[k]
-			if pi <= pk {
+	unstable := map[string]bool{}
+	labels := map[string]string{}
+	for _, step := range []int{1, -1} {
+		maxSeen := -len(c) - 1
+		for k := range a {
+			i := k
+			if step < 0 {
+				i = len(a) - 1 - k
+			}
+			if !paired(i) {
 				continue
 			}
-
-			mk := aMeta[k]
-			if mi.kind == respStaticAsset {
-				unorderedBuckets[mi.bucket] = true
+			pos := step * partner[i]
+			if pos < maxSeen && am[i].bucket != "" {
+				unstable[am[i].bucket] = true
+				labels[am[i].bucket] = am[i].orderLabel
 			}
-			if mk.kind == respStaticAsset {
-				unorderedBuckets[mk.bucket] = true
-			}
-			if mi.kind == respRealtimeGET && mk.kind == respRealtimeGET && mi.bucket == mk.bucket {
-				unorderedBuckets[mi.bucket] = true
-			} else {
-				if mi.kind == respRealtimeGET {
-					isolatedBuckets[mi.bucket] = true
-				}
-				if mk.kind == respRealtimeGET {
-					isolatedBuckets[mk.bucket] = true
-				}
-			}
+			maxSeen = max(maxSeen, pos)
 		}
 	}
-
-	for _, p := range sortedKeys(eioPlans) {
-		b := "rt:socketio:" + p
-		if !unorderedBuckets[b] {
-			isolatedBuckets[b] = true
-			if bucketLabel[b] == "" {
-				bucketLabel[b] = "GET " + p
-			}
+	type group struct {
+		left, right []*entry
+		positions   []int
+		realtime    bool
+	}
+	groups := map[string]*group{}
+	groupFor := func(m responseMeta) *group {
+		key := m.bucket
+		if m.kind == respStaticAsset && !unstable[key] {
+			key = ""
+		}
+		if groups[key] == nil {
+			groups[key] = &group{realtime: m.kind == respRealtimeGET}
+		}
+		return groups[key]
+	}
+	for i, x := range a {
+		g := groupFor(am[i])
+		g.left = append(g.left, x)
+		if g.realtime && paired(i) {
+			g.positions = append(g.positions, i)
 		}
 	}
-	for _, p := range sortedKeys(ssePlans) {
-		b := "rt:sse:" + p
-		if !unorderedBuckets[b] {
-			isolatedBuckets[b] = true
-			if bucketLabel[b] == "" {
-				bucketLabel[b] = "GET " + p
-			}
-		}
+	for i, y := range b {
+		g := groupFor(bm[i])
+		g.right = append(g.right, y)
 	}
-
-	for _, b := range sortedKeys(unorderedBuckets) {
-		delete(isolatedBuckets, b)
-		if lbl := bucketLabel[b]; lbl != "" {
-			r.addNoise("responses: " + lbl + " (order)")
+	var out []ItemDiff
+	for _, key := range sortedKeys(groups) {
+		g := groups[key]
+		if key != "" && !g.realtime {
+			r.addNoise("responses: " + labels[key] + " (order)")
+			out = append(out, r.compareUnorderedEntries("responses", g.left, g.right, responseIdentity)...)
+			continue
 		}
-	}
-	for _, b := range sortedKeys(isolatedBuckets) {
-
-		if strings.HasPrefix(b, "rt:") && bucketLabel[b] != "" {
-			hasCrossInversion := false
-			for xIdx := 0; xIdx < len(paired) && !hasCrossInversion; xIdx++ {
-				i := paired[xIdx]
-				for yIdx := xIdx + 1; yIdx < len(paired); yIdx++ {
-					k := paired[yIdx]
-					if partner[i] > partner[k] && (aMeta[i].bucket == b || aMeta[k].bucket == b) {
-						hasCrossInversion = true
-						break
+		if g.realtime && unstable[key] {
+			label := " (stream order)"
+			if len(g.positions) == len(g.left) {
+				slices.SortFunc(g.positions, func(i, j int) int { return partner[i] - partner[j] })
+				controlOrder := make([]*entry, len(g.left))
+				for j, i := range g.positions {
+					controlOrder[j] = a[i]
+					if controlOrder[j] != g.left[j] {
+						label = " (order)"
 					}
 				}
+				if slices.EqualFunc(controlOrder, g.right, sameUnderNoise) {
+					g.left = controlOrder
+				}
 			}
-			if hasCrossInversion {
-				r.addNoise("responses: " + bucketLabel[b] + " (stream order)")
-			}
+			r.addNoise("responses: " + labels[key] + label)
 		}
+		out = append(out, r.compareEntrySlices("responses", g.left, g.right, responseIdentity)...)
 	}
-
-	return unorderedBuckets, isolatedBuckets
-}
-
-func (r *Report) comparePartitionedResponses(
-	ea, eb []*entry,
-	aMeta, bMeta []responseMeta,
-	unorderedBuckets, isolatedBuckets map[string]bool,
-) []ItemDiff {
-	var mainA, mainB []*entry
-	isoA := map[string][]*entry{}
-	isoB := map[string][]*entry{}
-	unA := map[string][]*entry{}
-	unB := map[string][]*entry{}
-
-	for i, e := range ea {
-		b := aMeta[i].bucket
-		switch {
-		case b != "" && unorderedBuckets[b]:
-			unA[b] = append(unA[b], e)
-		case b != "" && isolatedBuckets[b]:
-			isoA[b] = append(isoA[b], e)
-		default:
-			mainA = append(mainA, e)
-		}
-	}
-	for j, e := range eb {
-		b := bMeta[j].bucket
-		switch {
-		case b != "" && unorderedBuckets[b]:
-			unB[b] = append(unB[b], e)
-		case b != "" && isolatedBuckets[b]:
-			isoB[b] = append(isoB[b], e)
-		default:
-			mainB = append(mainB, e)
-		}
-	}
-
-	out := []ItemDiff{}
-	out = append(out, r.compareEntrySlices("responses", mainA, mainB, responseIdentity)...)
-
-	for _, b := range sortedKeys(isolatedBuckets) {
-		if len(isoA[b]) == 0 && len(isoB[b]) == 0 {
-			continue
-		}
-		out = append(out, r.compareEntrySlices("responses", isoA[b], isoB[b], responseIdentity)...)
-	}
-
-	for _, b := range sortedKeys(unorderedBuckets) {
-		if len(unA[b]) == 0 && len(unB[b]) == 0 {
-			continue
-		}
-		out = append(out, r.compareUnorderedEntries("responses", unA[b], unB[b], responseIdentity)...)
-	}
-
 	return out
 }
 

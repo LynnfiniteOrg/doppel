@@ -178,6 +178,18 @@ func TestRealtimeControlCatchesRegressions(t *testing.T) {
 			},
 		},
 		{
+			name:        "MissingSSEReconnect",
+			file:        "realtime/server.mjs",
+			old:         "const sseSplit = true;",
+			replacement: "const sseSplit = false;",
+			verify: func(t *testing.T, c checkOut) {
+				raw, _ := json.Marshal(c.Diff.Responses)
+				if !strings.Contains(string(raw), `"path":"connection"`) {
+					t.Fatalf("missing SSE reconnect should be visible: %s", raw)
+				}
+			},
+		},
+		{
 			name:        "ChangedStaticAssetBodyWhenReordered",
 			file:        "realtime/server.mjs",
 			old:         `const APP_JS_BODY = 'export const appVersion = "1.0.0";\nconsole.log("realtime app ready");\n';`,

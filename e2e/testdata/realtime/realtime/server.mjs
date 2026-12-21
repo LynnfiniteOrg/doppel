@@ -1,7 +1,7 @@
 // Synthetic realtime app using Node stdlib only:
 // - Engine.IO v4 / Socket.IO v4 HTTP long-polling with volatile sid/t, variable coalescing,
 //   timing-dependent ping/pong/noop keepalives, and jittered telemetry payloads.
-// - SSE (/events) with variable keepalive comments, volatile event ids, and variable framing.
+// - SSE (/events) with variable keepalive comments, volatile event ids, and a reconnect.
 // - Concurrent static assets (/assets/*) with nondeterministic response arrival order.
 // - Deterministic mutating POST endpoints (/api/actions/*).
 import { createHash } from "node:crypto";
@@ -127,7 +127,7 @@ function buildSocketSession() {
   return session;
 }
 
-const sseSplit = entropyInt("sse-split", 2) === 1;
+const sseSplit = true;
 const sseIdBase = 1000 + entropyInt("sse-id-base", 50000);
 let sseCallCount = 0;
 

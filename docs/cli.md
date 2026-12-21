@@ -255,6 +255,8 @@ Pass `--scenario s1 --scenario s2` or `--scenario all` (with `--parallel N`) to 
 - `off`: skips control runs.
 Note: control runs cannot detect noise in `only_in_b` items that lack a counterpart in `a`.
 
+With a control run, doppel can compare Engine.IO polling packets and server-sent events individually. It reports volatile session IDs, keepalives, and ordering noise in `noise`. A reordered event stream must follow the base or control order. The comparison preserves SSE connection boundaries when base and control agree on the connection count. It also distinguishes repeated event IDs from distinct IDs when the values vary. Static GET and HEAD assets can arrive in any order within a group when the control shows a reorder. Ordinary HTTP mutations separate those groups and the event streams. Use `--control=off` to compare the recorded HTTP exchanges directly.
+
 ## list
 
 `doppel list [--json]` (alias `ls`). Lists snapshots, forks, and optional `pool` entries (`PoolStatus`) with backend, counts, timestamps, disk usage, and staleness.
