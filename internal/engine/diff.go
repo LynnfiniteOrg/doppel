@@ -135,16 +135,14 @@ func (p *Project) saveComparison(r *diff.Report, took time.Duration) {
 }
 
 type forkRead struct {
-	sides        []*diff.Side
-	forks        []*ForkMeta
-	warnings     []string
-	stale        inputs.Staleness
-	changes      []inputs.Change
-	snapName     string
-	snapCreated  time.Time
-	singleBuild  bool
-	warnedBuilds map[string]bool
-	seenChanges  map[inputs.Change]bool
+	sides       []*diff.Side
+	forks       []*ForkMeta
+	warnings    []string
+	stale       inputs.Staleness
+	changes     []inputs.Change
+	snapName    string
+	snapCreated time.Time
+	singleBuild bool
 }
 
 func (p *Project) withForkRead(ctx context.Context, names []string, prepared *preparedSnapshot, fn func(*forkRead) error) (err error) {
@@ -184,7 +182,10 @@ func (p *Project) withForkReadCached(ctx context.Context, names []string, prepar
 	stale := inputs.Fresh
 	var changes []inputs.Change
 	seenChanges := map[inputs.Change]bool{}
-	projectFor := cache.projectResolver(p)
+	project, _, fingerprintErr := p.fingerprint()
+	if fingerprintErr != nil {
+		project = nil
+	}
 	warnedBuilds := map[string]bool{}
 	for i, name := range names {
 		f, err := p.readForkMeta(name, p.canonicalForkName(name))
@@ -224,7 +225,7 @@ func (p *Project) withForkReadCached(ctx context.Context, names []string, prepar
 		}
 		snaps[s.Path] = s
 		forkSnapshots[f.Name] = s
-		status, changed := inputs.Check(s.Inputs, projectFor(current))
+		status, changed := inputs.Check(s.Inputs, project)
 		stale = inputs.Worse(stale, status)
 		for _, change := range changed {
 			if !seenChanges[change] {
@@ -337,14 +338,12 @@ func (p *Project) withForkReadCached(ctx context.Context, names []string, prepar
 		sides[i].BaseFiles = builds[forkSnapshots[f.Name].Path].tree
 	}
 	fr := &forkRead{
-		sides:        sides,
-		forks:        forks,
-		warnings:     warnings,
-		stale:        stale,
-		changes:      changes,
-		singleBuild:  len(snaps) == 1,
-		warnedBuilds: warnedBuilds,
-		seenChanges:  seenChanges,
+		sides:       sides,
+		forks:       forks,
+		warnings:    warnings,
+		stale:       stale,
+		changes:     changes,
+		singleBuild: len(snaps) == 1,
 	}
 	if len(snaps) == 1 {
 		for _, s := range snaps {

@@ -301,7 +301,7 @@ func (p *Project) Check(ctx context.Context, o CheckOptions) (*CheckResult, erro
 		return res, err
 	}
 	cache := newCheckCache(snap)
-	res.Stale, res.StaleInputs = cache.staleness(p, snap.Inputs)
+	res.Stale, res.StaleInputs = p.staleness(snap.Inputs)
 	eph, warning := p.openEphemeral(snap, o.Keep)
 	if warning != "" {
 		res.Warnings = append(res.Warnings, warning)

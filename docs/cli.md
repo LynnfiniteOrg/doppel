@@ -170,7 +170,7 @@ or `for=sql&query=...` with optional `db` naming a SQLite file/stem or the Postg
 
 ### Reading saved state
 
-Each fork uses the exact snapshot build it came from. On large SQLite databases, doppel can compare table pages and overflow data to locate rows that might have changed. SQLite reads those rows. If a single database has committed changes in a write-ahead log, doppel can ask SQLite to checkpoint a private copy before comparing pages. This leaves the original database and its sidecars untouched. Tables without a suitable primary key use a full read. Different schemas, unresolved journals and unsupported database layouts can also trigger a full read.
+Each fork uses the exact snapshot build it came from. On large SQLite databases, doppel can compare table pages and overflow data to locate rows that might have changed. SQLite reads those rows. For each database with committed changes in a write-ahead log, doppel can ask SQLite to checkpoint a private copy before comparing pages. With an empty or header-only log, doppel reads the database directly only when the shared memory file (`-shm`) is absent. Otherwise doppel falls back to a full read because another process may still have the database open. This leaves the original database and its sidecars untouched. Tables without a suitable primary key use a full read. Different schemas, unresolved journals and unsupported database layouts can also trigger a full read.
 
 After a first run, doppel can save the fork's database changes in `state.delta.json.gz` for a later `diff`. This applies to standalone runs and `check --keep` when a suitable baseline and final state are available. SQLite requires a run without `run.setup`. Postgres can include setup changes when it captures the final state before shutdown and has a valid snapshot dump. The cache has owner-only permissions on Unix and a 4 MiB uncompressed limit. It can contain row values. A second run invalidates it. Calls and files are still read from the saved forks during `diff`.
 
@@ -242,6 +242,10 @@ both directories and install dependencies in both. Inspect `summary` and `diff` 
 changes. With `--expect`, inspect `expectations.unexpected` and `expectations.unmet`.
 
 `doppel check --code dir [--base dir] [--snapshot name] [--scenario s|all]... [--parallel N] [--max-concurrent-runs N] [--keep] [--expect file.json] [--allow-stale] [--control[=auto|always|off]] [--format text|markdown] [--json]`. Auto-rebuilds stale snapshots unless `--allow-stale` is set (fails on stale `--record` HTTP cassettes without `--allow-stale`), creates/claims isolated forks, runs base and branch code, and diffs them (reporting top-level & per-scenario `summary`, `coverage`, and `cost`). With `DOPPEL_EPHEMERAL_DIR` set, SQLite forks of a check without `--keep` can live in that directory instead of the store ([RAM-backed check forks](performance.md#ram-backed-check-forks)). Exit `0` unchanged/as expected, `1` behavior changed/unexpected, `2` failure.
+
+Each scenario checks the project inputs again when comparing its forks. If setup changes a tracked input such as a lockfile, the scenario diff can report a stale snapshot even when the check started with a fresh one.
+
+The `peak_disk_bytes` value is an estimate. Concurrent samples may share an in-progress directory scan and miss short-lived writes.
 
 ### Several scenarios
 

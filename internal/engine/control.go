@@ -4,7 +4,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"maps"
 	"os"
 	"path/filepath"
 	"sync"
@@ -22,9 +21,6 @@ type checkCache struct {
 	snapName    string
 	snapCreated time.Time
 
-	fpOnce sync.Once
-	fp     *inputs.Fingerprint
-
 	treeMu sync.Mutex
 	tree   *files.Tree
 }
@@ -36,59 +32,6 @@ func newCheckCache(snap *SnapshotMeta) *checkCache {
 	return &checkCache{
 		snapName:    snap.Name,
 		snapCreated: snap.CreatedAt,
-	}
-}
-
-func (c *checkCache) project(p *Project) *inputs.Fingerprint {
-	if c == nil {
-		project, _, err := p.fingerprint()
-		if err != nil {
-			return nil
-		}
-		return project
-	}
-	c.fpOnce.Do(func() {
-		if project, _, err := p.fingerprint(); err == nil {
-			c.fp = project
-		}
-	})
-	return c.fp
-}
-
-func (c *checkCache) staleness(p *Project, snapshot *inputs.Fingerprint) (inputs.Staleness, []inputs.Change) {
-	if snapshot == nil {
-		return inputs.Unknown, nil
-	}
-	project := c.project(p)
-	if project == nil {
-		return inputs.Unknown, nil
-	}
-	return inputs.Check(snapshot, project)
-}
-
-func (c *checkCache) projectResolver(p *Project) func(current bool) *inputs.Fingerprint {
-	var localOnce sync.Once
-	var localFP *inputs.Fingerprint
-	var freshOnce sync.Once
-	var freshFP *inputs.Fingerprint
-	return func(current bool) *inputs.Fingerprint {
-		if !current && c != nil {
-			freshOnce.Do(func() {
-				if proj, _, err := p.fingerprint(); err == nil {
-					freshFP = proj
-				}
-			})
-			return freshFP
-		}
-		if c != nil {
-			return c.project(p)
-		}
-		localOnce.Do(func() {
-			if proj, _, err := p.fingerprint(); err == nil {
-				localFP = proj
-			}
-		})
-		return localFP
 	}
 }
 
@@ -146,10 +89,6 @@ type cachedBaseBranch struct {
 	snapCreated time.Time
 	singleBuild bool
 	warnings    []string
-	warnedBuild bool
-	stale       inputs.Staleness
-	changes     []inputs.Change
-	seenChanges map[inputs.Change]bool
 }
 
 func (p *Project) compareCheck(ctx context.Context, a, b, control string, prepared *preparedSnapshot, preparedForks map[string]preparedFork, cache *checkCache, wantPlain, captureAuto bool) (r *diff.Report, plainEqual bool, cached *cachedBaseBranch, err error) {
@@ -169,7 +108,7 @@ func (p *Project) compareCheck(ctx context.Context, a, b, control string, prepar
 		r.Stale, r.StaleInputs = read.stale, read.changes
 		r.Warnings = append(append([]string{}, read.warnings...), r.Warnings...)
 		r.Cost = buildReportCost(read.forks)
-		if captureAuto && control == "" && !r.Equal && read.singleBuild {
+		if captureAuto && control == "" && !r.Equal && read.singleBuild && read.stale == inputs.Fresh {
 			cached = &cachedBaseBranch{
 				sides:       [2]*diff.Side{read.sides[0], read.sides[1]},
 				forks:       [2]*ForkMeta{read.forks[0], read.forks[1]},
@@ -177,10 +116,6 @@ func (p *Project) compareCheck(ctx context.Context, a, b, control string, prepar
 				snapCreated: read.snapCreated,
 				singleBuild: read.singleBuild,
 				warnings:    append([]string(nil), read.warnings...),
-				warnedBuild: len(read.warnedBuilds) > 0,
-				stale:       read.stale,
-				changes:     append([]inputs.Change(nil), read.changes...),
-				seenChanges: maps.Clone(read.seenChanges),
 			}
 		}
 		return nil
@@ -246,7 +181,7 @@ func (p *Project) compareWithReusedBaseBranch(ctx context.Context, cached *cache
 	if made.IsZero() {
 		_, made, _ = p.forkBuild(controlName)
 	}
-	s, current, err := p.snapshotBuild(f.Snapshot, made)
+	s, _, err := p.snapshotBuild(f.Snapshot, made)
 	if hasCode(err, ErrSnapshotNotFound) {
 		return nil, errorf(ErrSnapshotNotFound, "fork %s was made from snapshot %q, which no longer exists, so its changes can't be computed", controlName, f.Snapshot)
 	}
@@ -265,27 +200,8 @@ func (p *Project) compareWithReusedBaseBranch(ctx context.Context, cached *cache
 		warnings = append(warnings, fmt.Sprintf("fork %s: the app died during %d of its runs, so they may be incomplete", controlName, died))
 	}
 
-	stale := cached.stale
-	changes := append([]inputs.Change(nil), cached.changes...)
-	seenChanges := maps.Clone(cached.seenChanges)
-	if seenChanges == nil {
-		seenChanges = map[inputs.Change]bool{}
-	}
-	projectFor := cache.projectResolver(p)
-	status, changed := inputs.Check(s.Inputs, projectFor(current))
-	stale = inputs.Worse(stale, status)
-	for _, change := range changed {
-		if !seenChanges[change] {
-			changes = append(changes, change)
-			seenChanges[change] = true
-		}
-	}
-	if status == inputs.Stale && !cached.warnedBuild {
-		warning := staleWarning(f.Snapshot, changed)
-		if !current {
-			warning = fmt.Sprintf("forks from an earlier build of snapshot %s are stale (%s); diff uses their original baseline; make new forks to use the current build", f.Snapshot, inputs.Summary(changed))
-		}
-		warnings = append(warnings, warning)
+	if stale, _ := p.staleness(s.Inputs); stale != inputs.Fresh {
+		return nil, errFallbackFullCompare
 	}
 
 	b := &comparisonBuild{snapshot: s}
@@ -358,7 +274,7 @@ func (p *Project) compareWithReusedBaseBranch(ctx context.Context, cached *cache
 	}
 
 	r := diff.Compare(cached.sides[0], cached.sides[1], controlSide)
-	r.Stale, r.StaleInputs = stale, changes
+	r.Stale = inputs.Fresh
 	r.Warnings = append(append([]string{}, warnings...), r.Warnings...)
 	r.Cost = buildReportCost([]*ForkMeta{cached.forks[0], cached.forks[1], f})
 	return r, nil

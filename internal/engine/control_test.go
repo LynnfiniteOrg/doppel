@@ -167,6 +167,11 @@ func TestCheckCacheSnapshotFilesAndFallback(t *testing.T) {
 func TestCompareCheckControlReusesSidesAndMatchesFull(t *testing.T) {
 	ctx := context.Background()
 	p := newStore(t)
+	p.inputDigests = &inputs.DigestCache{}
+	fp, _, err := p.fingerprint()
+	if err != nil {
+		t.Fatal(err)
+	}
 
 	tmp := t.TempDir()
 	now := time.Now().UTC()
@@ -174,7 +179,7 @@ func TestCompareCheckControlReusesSidesAndMatchesFull(t *testing.T) {
 		Name:      "base",
 		CreatedAt: now,
 		State:     config.State{Type: "sqlite"},
-		Inputs:    &inputs.Fingerprint{Version: inputs.Version, Config: map[string]string{}, Files: map[string]string{}},
+		Inputs:    fp,
 	}
 	if err := os.MkdirAll(filepath.Join(tmp, "state"), 0o755); err != nil {
 		t.Fatal(err)
@@ -242,6 +247,35 @@ func TestCompareCheckControlReusesSidesAndMatchesFull(t *testing.T) {
 	}
 	if !alwaysReport.Equal || plainEqual {
 		t.Fatalf("expected noisy equal report with plainEqual=false: equal=%v plainEqual=%v", alwaysReport.Equal, plainEqual)
+	}
+
+	lockfile := filepath.Join(p.Config.Dir, "package-lock.json")
+	if err := os.WriteFile(lockfile, []byte("{}"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	changed, err := p.Diff(ctx, "a", "b", "c")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if changed.Stale != inputs.Stale || len(changed.StaleInputs) != 1 || len(changed.Warnings) == 0 {
+		t.Fatalf("expected stale warning for new lockfile: %+v", changed)
+	}
+	controlled, err := p.compareCheckControl(ctx, cachedBB, "a", "b", "c", nil, nil, cache)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !reflect.DeepEqual(controlled, changed) {
+		t.Error("auto control missed the lockfile added after the first comparison")
+	}
+	next, _, _, err := p.compareCheck(ctx, "a", "b", "c", nil, nil, cache, true, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !reflect.DeepEqual(next, changed) {
+		t.Error("later scenario missed the lockfile added after the first comparison")
+	}
+	if err := os.Remove(lockfile); err != nil {
+		t.Fatal(err)
 	}
 
 	tmp2 := t.TempDir()
