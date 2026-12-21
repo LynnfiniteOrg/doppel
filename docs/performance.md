@@ -112,3 +112,39 @@ The next round measured the additional effect of the updated CLI **and** the exa
 | Python Orders | 9 | 727 ms | 245 ms | 66.3% |
 
 The two-scenario PostgreSQL check also took 517 ms with an unpooled RAM-backed store. Preparing four single-use forks in advance reduced the check itself to 503 ms, with a 572 ms median for refill and check together. Storage and pool preparation affect the result. These numbers do not establish a 10× improvement for ordinary full app checks.
+
+## Node compile cache
+
+doppel's [Node compile cache](config.md#the-node-compile-cache) lets fresh Node processes reuse compiled code instead of parsing and compiling it again. These measurements compare `69390ec` with the commit that added the cache. They were run on the same host with Node.js 26.15.1 unless noted, Go 1.26 and SQLite. The first four rows use `scripts/bench-full-check.py --iterations 7`, which gives seven measured pairs in alternating order after one warmup pair. The script verifies identical calls, coverage and output on both sides. The Booking rows run both scenarios.
+
+| Workload | Before | After | Pairs won | Change |
+| --- | ---: | ---: | ---: | ---: |
+| Booking, as shipped | 352 ms (332–366) | 346 ms (337–398) | 4/7 | −1.9% |
+| Booking, cache line removed from `src/prepared.cjs` | 379 ms (368–398) | 341 ms (339–355) | 7/7 | −10.2% |
+| Booking, `--require ./src/prepared.cjs` removed | 430 ms (424–441) | 348 ms (333–367) | 7/7 | −19.3% |
+| Express app with public SDKs | 370 ms (360–386) | 329 ms (324–356) | 7/7 | −11.1% |
+| The same app on Node.js 22.24 | 389 ms (377–409) | 368 ms (346–381) | 7/7 | −5.4% |
+| Ghost 6.77 `browse`, Node.js 22.24 | 3,213 ms (3,139–3,486) | 2,954 ms (2,904–3,133) | 7/7 | −8.0% |
+
+Shipped Booking already enables a compile cache in its own loader. Without that loader, the engine cache gives the same result, 348 ms. The Express app uses Express 4.21.2, `@aws-sdk/client-s3` 3.700.0, Stripe 17.4.0, Zod 3.23.8 and undici 6.21.0, with the Stripe and S3 fakes. It loads all of them at startup, and each warm cache cut its app start from about 207 ms to 174 ms. Outside doppel the same server reaches `listen` in 148 ms without a cache and 119 ms with a warm one. Most of the remaining time is module resolution and module bodies running. Ghost's app start went from 1,788 ms to 1,552 ms. Teardown stayed about the same, because writing entries that are already stored costs almost nothing. The Ghost row was measured with a separate pair runner that takes the benchmark lock before each timed check, because a whole `bench-full-check.py` run including two Ghost snapshots takes too long to hold the lock.
+
+A check that starts with an empty cache compiles every module, then writes its entries before the app stops. Pass `--cold-node-cache` to empty both stores' caches before every check.
+
+| Workload, empty cache | Before | After | Change |
+| --- | ---: | ---: | ---: |
+| Booking, as shipped | 339 ms | 392 ms | +15.7% |
+| Express app with public SDKs | 367 ms | 433 ms | +18.0% |
+| Ghost 6.77 `browse`, Node.js 22.24, five pairs | 3,176 ms | 3,883 ms | +22.3% |
+
+In Ghost, most of that extra time is teardown, about 0.5 s, while the app writes about 4,000 entries. A snapshot writes the entries for the code it runs, so the first check after `doppel snapshot` is usually already warm. In a fresh store, Ghost's first check after a snapshot took 2,978 ms instead of 3,198 ms in three of three pairs. Its snapshot took 35.3 s instead of 33.6 s. The Express app's first check took 328 ms instead of 356 ms in seven of seven pairs. Booking's took 395 ms instead of 349 ms. Its providers load on the first business request, which the snapshot doesn't send, and doppel's cache replaces the one its loader would have used. On disk the caches took 1.4 MiB for Booking, 3 MiB for the Express app and 21–28 MiB for Ghost.
+
+```sh
+python scripts/bench-full-check.py "$work/before" "$work/after" \
+  --before-project examples/booking --after-project examples/booking --iterations 7
+python scripts/bench-full-check.py "$work/before" "$work/after" \
+  --before-project examples/booking --after-project examples/booking --iterations 7 --cold-node-cache
+DOPPEL_NODE_COMPILE_CACHE=0 python scripts/bench-full-check.py "$work/before" "$work/after" \
+  --before-project examples/booking --after-project examples/booking
+```
+
+The last command compares builds without the cache. That gave medians within noise: −2.6% for Booking (5/7 pairs) and −3.7% for the Express app (4/7).

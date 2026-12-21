@@ -51,7 +51,7 @@ Tracked files automatically include existing files named in `snapshot.setup`/`sn
 - **App & scenario:** `DOPPEL_APP_URL` (includes a per-run secret path prefix; append paths cleanly without discarding it; [`/_doppel/wait`](#the-wait-endpoint) and [`/_doppel/inbox`](#the-live-inbox-endpoint) live under it), `DOPPEL_APP_PUBLIC_URL` (set when `app.host` is configured), `DOPPEL_APP_SOCKET` (private app socket or Windows named pipe), `DOPPEL_PORT`.
 - **State & files:** `DOPPEL_STATE_DIR`, `DOPPEL_SQLITE_PATH` (first SQLite database), `DOPPEL_DATABASE_URL` (Postgres), `DOPPEL_PG_HOST`, `DOPPEL_PG_PORT`, `DOPPEL_PG_USER`, `DOPPEL_PG_DATABASE`, `DOPPEL_FILES_DIR`, `TMPDIR`/`TEMP`/`TMP`. Ephemeral Postgres uses non-durable deterministic settings including `min_wal_size=2MB`. Eligible SQLite and Postgres snapshots can store an owner-only (`0600`) `state.dump.json.gz`. See [how comparisons read saved state](cli.md#reading-saved-state).
 - **Determinism & outbound:** `DOPPEL_CLOCK`, `DOPPEL_CLOCK_FILE`, `DOPPEL_CLOCK_STEP_MS`, `DOPPEL_SEED`, `DOPPEL_STREAMS`, `DOPPEL_PID`, `DOPPEL_CONTROL`, `DOPPEL_CONTROL_DIR`, `HTTP_PROXY`/`HTTPS_PROXY`/`NO_PROXY`, `DOPPEL_OUTBOUND_PROXY`, `DOPPEL_OUTBOUND_ROUTES`, `DOPPEL_OUTBOUND_APP_HOST`, `NODE_OPTIONS`, `PYTHONPATH`, `PYTHONHASHSEED`, `RUBYLIB`, `RUBYOPT`, plus per-fake `DOPPEL_FAKE_<NAME>_*` vars and TLS trust vars (`NODE_EXTRA_CA_CERTS`, `SSL_CERT_FILE`, `REQUESTS_CA_BUNDLE`, `CURL_CA_BUNDLE`, `AWS_CA_BUNDLE`, `DENO_CERT`).
-- **User-set knobs (not generated):** `DOPPEL_PG_BIN`, `DOPPEL_PG_TEMPLATE_CACHE`, `DOPPEL_PG_SLOTS`, `DOPPEL_CLONE` (`copy` forces file copy over CoW), `DOPPEL_MAX_CONCURRENT_RUNS` (`0..256`), `DOPPEL_POOL_SIZE` (`0..64`), `DOPPEL_SQLITE_WRITEBACK` (`1` adds [preallocation and immediate writeback on Linux](performance.md#storage-and-interpretation), `0` copies large SQLite forks in the ordinary way without a writeback hint).
+- **User-set knobs (not generated):** `DOPPEL_PG_BIN`, `DOPPEL_PG_TEMPLATE_CACHE`, `DOPPEL_PG_SLOTS`, `DOPPEL_CLONE` (`copy` forces file copy over CoW), `DOPPEL_MAX_CONCURRENT_RUNS` (`0..256`), `DOPPEL_POOL_SIZE` (`0..64`), `DOPPEL_SQLITE_WRITEBACK` (`1` adds [preallocation and immediate writeback on Linux](performance.md#storage-and-interpretation), `0` copies large SQLite forks in the ordinary way without a writeback hint), `DOPPEL_NODE_COMPILE_CACHE` (`0` turns off doppel's [Node compile cache](#the-node-compile-cache)).
 
 ## The app's stable address
 
@@ -116,6 +116,22 @@ before starting the app.
 By default a scenario starts after the app is ready. For a command whose first interaction is an HTTP request to `DOPPEL_APP_URL`, set `"start_early": true` inside that scenario. The command can load dependencies while the app boots. Doppel queues connections and serves them only after readiness and isolation checks pass. Both processes still start after setup. If readiness fails, Doppel stops the scenario.
 
 Use this only when the command can safely start before readiness. Its timeout and its own request timeouts include startup. Scripts that inspect files, query state or contact fakes before their first app request should keep the default. The timing breakdown counts the overlapping interval once, in `app_start_ms`. The remaining time goes in `scenario_ms`.
+
+### The Node compile cache
+
+On Node.js 22.10 or newer, the Node processes doppel starts share a compile cache in `<store>/shims/node-cache`. These include setup, seed, the app, scenarios, and the programs and worker threads they start. Node stores the compiled code for each CommonJS, ES and TypeScript module there. Later processes and fresh forks reuse it instead of parsing and compiling the same code again.
+
+Node uses an entry only for a module at the same absolute path, compiled by the same Node build with the same V8 flags, whose source has the same length and CRC32 checksum. Any other module is compiled from source and its entry is replaced. A change confined to four consecutive bytes always changes the checksum. A base and a branch checkout never run each other's code, and the cache does not change what an app does or what doppel records. Damaged entries are ignored and written again. If the directory is read-only, modules are compiled as usual.
+
+Node writes new entries when a process exits. An app that doppel stops with a signal never reaches that point. At the end of each run and snapshot, before it stops the app, doppel asks each app thread on the [idle](#waiting-for-the-app) connection to write its entries, and waits up to one second. This also writes an app's own cache, for example one set with `NODE_COMPILE_CACHE` in `app.env`. Signal handling and exit status are unchanged.
+
+doppel does not enable its cache in these cases:
+
+- `DOPPEL_NODE_COMPILE_CACHE=0` or `NODE_DISABLE_COMPILE_CACHE=1` is set. With `DOPPEL_NODE_COMPILE_CACHE=0`, doppel also doesn't ask the app to write entries.
+- The process already has a cache from `NODE_COMPILE_CACHE`, or from a `NODE_OPTIONS` preload that runs before doppel's and calls `module.enableCompileCache()`. A later call to `module.enableCompileCache()` in the app returns `ALREADY_ENABLED` with doppel's directory.
+- V8 collects coverage through `NODE_V8_COVERAGE` or `--experimental-test-coverage`. Functions loaded from a cache would make it less precise.
+
+The first check after the cache is emptied, or after many modules change, compiles them and writes their entries. This makes that check slower than one without the cache. A snapshot writes the entries for the code it runs. The directory is readable only by its owner. At most once an hour, doppel removes temporary files left behind for over an hour by writers that were stopped. If entries exceed 512 MiB, it removes the oldest until half that size remains. You can delete the directory at any time. For example, the Booking cache uses about 1.4 MiB and the Ghost cache about 28 MiB. See [the measurements](performance.md#node-compile-cache).
 
 ### Waiting for the app
 
