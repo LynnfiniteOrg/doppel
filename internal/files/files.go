@@ -6,11 +6,15 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
+	"hash"
 	"io"
 	"io/fs"
 	"maps"
 	"os"
 	"path/filepath"
+	"runtime"
+	"sync"
+	"sync/atomic"
 	"unicode/utf8"
 )
 
@@ -19,6 +23,13 @@ const Dir = "files"
 const TextLimit = 64 << 10
 
 const NoiseLimit = 1 << 20
+
+const (
+	parallelScanMinFiles = 128
+	filesPerScanWorker   = 64
+	maxScanWorkers       = 8
+	maxPooledBufCap      = 256 << 10
+)
 
 var ErrNotText = errors.New("not a text file within the limit")
 
@@ -47,20 +58,61 @@ type Tree struct {
 }
 
 func Scan(root string) (*Tree, error) {
-	t, _, err := scan(root)
+	t, _, err := scan(root, false)
 	return t, err
 }
 
-func scan(root string) (*Tree, map[string]int64, error) {
+type scanResult struct {
+	file  File
+	mtime int64
+	err   error
+}
+
+type fileHasher struct {
+	buf     bytes.Buffer
+	lr      io.LimitedReader
+	h       hash.Hash
+	copyBuf []byte
+	sumBuf  [sha256.Size]byte
+	hexBuf  [sha256.Size * 2]byte
+}
+
+var fileHasherPool = sync.Pool{
+	New: func() any {
+		return &fileHasher{}
+	},
+}
+
+func acquireFileHasher() *fileHasher {
+	return fileHasherPool.Get().(*fileHasher)
+}
+
+func releaseFileHasher(fh *fileHasher) {
+	if fh.buf.Cap() > maxPooledBufCap {
+		fh.buf = bytes.Buffer{}
+	} else {
+		fh.buf.Reset()
+	}
+	fileHasherPool.Put(fh)
+}
+
+func scan(root string, needTimes bool) (*Tree, map[string]int64, error) {
 	t := &Tree{Root: root, Files: map[string]File{}}
-	times := map[string]int64{}
+	var times map[string]int64
+	if needTimes {
+		times = map[string]int64{}
+	}
 	r, err := open(root)
 	if r == nil || err != nil {
 		return t, times, err
 	}
 	defer r.Close()
 	fsys := r.FS()
-	var buf bytes.Buffer
+	var regulars []string
+	var links []struct {
+		name   string
+		target string
+	}
 	err = fs.WalkDir(fsys, ".", func(name string, d fs.DirEntry, err error) error {
 		if err != nil {
 			return err
@@ -71,23 +123,80 @@ func scan(root string) (*Tree, map[string]int64, error) {
 			if err != nil {
 				return err
 			}
-			t.Files[name] = linkFile(target)
+			links = append(links, struct {
+				name   string
+				target string
+			}{name: name, target: target})
 		case d.Type().IsRegular():
-			f, err := hashFile(fsys, name, &buf)
-			if err != nil {
-				return err
-			}
-			info, err := d.Info()
-			if err != nil {
-				return err
-			}
-			t.Files[name] = f
-			times[name] = info.ModTime().UnixNano()
+			regulars = append(regulars, name)
 		}
 		return nil
 	})
 	if err != nil {
 		return nil, nil, fmt.Errorf("read files in %s: %w", root, err)
+	}
+	if total := len(links) + len(regulars); total > 0 {
+		t.Files = make(map[string]File, total)
+	}
+	for _, l := range links {
+		t.Files[l.name] = linkFile(l.target)
+	}
+	if len(regulars) == 0 {
+		return t, times, nil
+	}
+	if needTimes {
+		times = make(map[string]int64, len(regulars))
+	}
+	workers := min(runtime.GOMAXPROCS(0), maxScanWorkers, len(regulars)/filesPerScanWorker)
+	if len(regulars) < parallelScanMinFiles || workers <= 1 {
+		hasher := acquireFileHasher()
+		defer releaseFileHasher(hasher)
+		for _, name := range regulars {
+			f, mtime, err := hasher.hash(r, name, needTimes)
+			if err != nil {
+				return nil, nil, fmt.Errorf("read files in %s: %w", root, err)
+			}
+			t.Files[name] = f
+			if needTimes {
+				times[name] = mtime
+			}
+		}
+		return t, times, nil
+	}
+
+	results := make([]scanResult, len(regulars))
+	var next atomic.Int64
+	var failed atomic.Bool
+	runWorker := func() {
+		hasher := acquireFileHasher()
+		defer releaseFileHasher(hasher)
+		for !failed.Load() {
+			i := int(next.Add(1) - 1)
+			if i >= len(regulars) {
+				return
+			}
+			f, mtime, err := hasher.hash(r, regulars[i], needTimes)
+			results[i] = scanResult{file: f, mtime: mtime, err: err}
+			if err != nil {
+				failed.Store(true)
+				return
+			}
+		}
+	}
+	var wg sync.WaitGroup
+	for range workers - 1 {
+		wg.Go(runWorker)
+	}
+	runWorker()
+	wg.Wait()
+	for i, name := range regulars {
+		if results[i].err != nil {
+			return nil, nil, fmt.Errorf("read files in %s: %w", root, results[i].err)
+		}
+		t.Files[name] = results[i].file
+		if needTimes {
+			times[name] = results[i].mtime
+		}
 	}
 	return t, times, nil
 }
@@ -119,28 +228,49 @@ func isDir(root string) error {
 	return nil
 }
 
-func hashFile(fsys fs.FS, name string, buf *bytes.Buffer) (File, error) {
-	f, err := fsys.Open(name)
+func (fh *fileHasher) hash(r *os.Root, name string, needTimes bool) (File, int64, error) {
+	f, err := r.Open(filepath.FromSlash(name))
 	if err != nil {
-		return File{}, err
+		return File{}, 0, err
 	}
 	defer f.Close()
-	buf.Reset()
-	if _, err := buf.ReadFrom(io.LimitReader(f, NoiseLimit+1)); err != nil {
-		return File{}, err
+	var mtime int64
+	if needTimes {
+		info, err := f.Stat()
+		if err != nil {
+			return File{}, 0, err
+		}
+		mtime = info.ModTime().UnixNano()
 	}
-	if buf.Len() <= NoiseLimit {
-		sum := sha256.Sum256(buf.Bytes())
-		return File{Size: int64(buf.Len()), SHA256: hex.EncodeToString(sum[:]), Text: IsText(buf.Bytes())}, nil
-	}
-	h := sha256.New()
-	h.Write(buf.Bytes())
-	n, err := io.Copy(h, f)
+	fh.buf.Reset()
+	fh.lr.R = f
+	fh.lr.N = NoiseLimit + 1
+	_, err = fh.buf.ReadFrom(&fh.lr)
+	fh.lr.R = nil
 	if err != nil {
-		return File{}, err
+		return File{}, 0, err
 	}
-	size := int64(buf.Len()) + n
-	return File{Size: size, SHA256: hex.EncodeToString(h.Sum(nil))}, nil
+	b := fh.buf.Bytes()
+	if len(b) <= NoiseLimit {
+		sum := sha256.Sum256(b)
+		hex.Encode(fh.hexBuf[:], sum[:])
+		return File{Size: int64(len(b)), SHA256: string(fh.hexBuf[:]), Text: IsText(b)}, mtime, nil
+	}
+	if fh.h == nil {
+		fh.h = sha256.New()
+		fh.copyBuf = make([]byte, 32<<10)
+	} else {
+		fh.h.Reset()
+	}
+	fh.h.Write(b)
+	n, err := io.CopyBuffer(fh.h, f, fh.copyBuf)
+	if err != nil {
+		return File{}, 0, err
+	}
+	sum := fh.h.Sum(fh.sumBuf[:0])
+	hex.Encode(fh.hexBuf[:], sum)
+	size := int64(len(b)) + n
+	return File{Size: size, SHA256: string(fh.hexBuf[:])}, mtime, nil
 }
 
 func (t *Tree) ReadText(name string, limit int64) (string, error) {
@@ -182,7 +312,7 @@ func (t *Tree) open(name string, f File) (*os.File, error) {
 }
 
 func IsText(b []byte) bool {
-	return utf8.Valid(b) && bytes.IndexByte(b, 0) < 0
+	return bytes.IndexByte(b, 0) < 0 && utf8.Valid(b)
 }
 
 func Prepare(root string, dirs []string) error {
