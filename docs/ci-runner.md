@@ -42,6 +42,31 @@ to reproduce the second e2e shard. CI also disables outbound networking before
 discovery and execution. Keep the package jobs first and their count in sync
 with `PACKAGE_JOBS` if you resize the matrix.
 
+### Verify coverage across Linux shards
+
+On Linux with Go, Node 22, Ruby with WEBrick and PostgreSQL installed, run
+these commands from the repository root.
+
+```sh
+go mod download
+(cd examples/booking && npm ci --no-audit --no-fund)
+python3 scripts/ci_verify_shards.py
+```
+
+The verifier lists tests with Go, then runs each Linux PR shard in matrix
+order. It requires PostgreSQL and sets `GOPROXY=off`. It does not isolate
+the network. Each job writes a separate JSON log in the temporary directory
+printed at startup. Keep those logs local.
+
+Each (package, top-level test name) pair must finish exactly once across
+the logs. A Go `skip` counts as a completion, so an intentional skip differs
+from a test missing from all shards. Subtests must appear on the same shard
+as their parent. A failed job makes the command fail even if coverage matches.
+
+The full check runs on demand. The first package job already runs the
+lightweight regression cases, including a deliberately duplicated assignment.
+Run them separately with `python3 -m unittest discover -s scripts`.
+
 ## Nightly jobs
 
 The scheduled and manual runs use the same matrices. Each full suite starts
