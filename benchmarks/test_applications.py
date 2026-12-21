@@ -42,6 +42,9 @@ class ApplicationTests(unittest.TestCase):
                             "endpoints": [{"count": 2}]}}
         clean = {"changed": False, "snapshot_built": False, "stale": False, "base": run, "branch": run}
         apps.validate(clean, False, "duplicate-signup")
+        apps.validate(dict(clean, snapshot_built=True), False, "duplicate-signup", cold=True)
+        with self.assertRaises(ValueError):
+            apps.validate(clean, False, "duplicate-signup", cold=True)
         for bad in ({"stale": True}, {"snapshot_built": True}, {"changed": True}):
             with self.assertRaises(ValueError):
                 apps.validate(dict(clean, **bad), False, "duplicate-signup")

@@ -20,6 +20,72 @@ node scripts/bench-booking.mjs --iterations 5 --binary "$work/after"
 
 The standard Booking benchmark includes snapshot setup and timings for individual commands. Its startup probe uses the checkout's Node shim for both binaries. Older binaries need their own config because they reject newer options such as `start_early`.
 
+## Cold and warm Booking checks
+
+Use the two [pinned SQLite inputs](../benchmarks/README.md#reproduce-the-booking-inputs) to measure the engine against the release. The following commands use the same `work` directory and Booking dependencies as above. They build the exact candidate measured below. To test another commit, set `candidate` to its full SHA. Use the same harness checkout for both binaries.
+
+```sh
+candidate=da29f5e89e93701b0640e99531c735e26b5e7b6e
+mkdir "$work/candidate"
+git archive "$candidate" | tar -x -C "$work/candidate"
+(cd "$work/candidate" && go build -o "$work/after" ./cmd/doppel)
+# Choose a temporary directory on the stated medium. Here the checkout is on SSD.
+mkdir -p .doppel-bench
+export TMPDIR="$PWD/.doppel-bench"
+unset DOPPEL_EPHEMERAL_DIR DOPPEL_SQLITE_WRITEBACK
+for profile in booking booking-128x; do
+  python benchmarks/booking_pairs.py "$work/before" "$work/after" \
+    --candidate "$candidate" --iterations 5 --storage ssd --profile "$profile" \
+    > "$work/$profile-ssd.json" || exit 1
+done
+```
+
+Allow several GiB of free memory and disk for the large release build. It seeds 2,049,536 rows six times per binary. For a separate RAM run, use a large enough tmpfs for `TMPDIR`, change the storage label to `ram` and write separate reports. The label only describes the medium.
+
+Each pair runs both binaries in turn, reversing their order each time. Both use the same Booking app, prepared provider bundle, default scenario and `--control=off`. Early scenario startup is disabled for release compatibility. Each build gets its own empty store per pair and runs three full CLI checks.
+
+1. **Cold** builds the snapshot as part of the check. This measures a fresh store with normal OS caching.
+2. **Warm** reuses that snapshot and creates two fresh forks.
+3. **Pooled** prepares two forks with `pool warm` and consumes both. The report shows the check alone, pool preparation and their sum for each sample.
+
+The runner checks table counts, snapshot hashes, fresh forks, unchanged output, calls and coverage. Both builds must detect a missing refund during the excluded warmup pair. Each JSON report keeps that pair separately and gives the median, minimum and maximum of five measured pairs. Speedup is the release median divided by the candidate median. The 10× target is one tenth of the release median for the same workload and mode.
+
+### Booking results on SSD
+
+The large warm check reached **16.53×** by median, with four of five pairs above 10×. The large cold check reached **1.36×**. Building the snapshot alone took 91.5 seconds on the candidate, well above the 12.6-second target for the entire cold check. On ordinary Booking, the app and scenario still accounted for 368 ms of a 401 ms warm check.
+
+These measurements compare release `09ccc23` with `da29f5e` on one shared Ubuntu 24.04 amd64 host with a Ryzen 7 3800X, 32 GiB RAM and an ext4 NVMe SSD. Both used Go 1.26.12, Node.js 22.24.0, Node SQLite 3.54.1 and Python 3.12.3. Both SQLite hashes matched the pinned inputs. The host experienced varying memory pressure and swap activity, especially during the excluded large warmup. The large warm speedups ranged from 6.64× to 20.27× across pairs.
+
+Times are medians in milliseconds with minimum and maximum in parentheses. The target column gives the maximum median for 10×. Each pooled total includes that sample's actual preparation time before taking the median.
+
+| Rows | Check | Release | Candidate | Speedup | 10× target |
+|---:|---|---:|---:|---:|---:|
+| 16,012 | Cold | 1,732.5 (1,665.7–1,765.5) | 1,358.2 (1,344.9–1,453.9) | 1.28× | 173.3 |
+| 16,012 | Warm | 642.4 (614.1–653.9) | 400.9 (393.2–420.0) | 1.60× | 64.2 |
+| 16,012 | Pooled | 626.1 (622.6–638.3) | 404.2 (366.1–412.4) | 1.55× | 62.6 |
+| 16,012 | Pool preparation | 20.7 (20.4–22.5) | 18.6 (16.1–19.4) | — | — |
+| 16,012 | Pooled with preparation | 646.8 (643.2–660.8) | 423.6 (382.3–431.1) | 1.53× | 64.7 |
+| 2,049,536 | Cold | 125,540.6 (108,606.5–133,136.3) | 92,455.8 (77,722.7–94,086.6) | 1.36× | 12,554.1 |
+| 2,049,536 | Warm | 16,539.0 (15,219.5–20,278.7) | 1,000.5 (932.2–2,292.7) | 16.53× | 1,653.9 |
+| 2,049,536 | Pooled | 15,030.8 (14,102.8–17,737.2) | 814.4 (717.4–1,669.6) | 18.46× | 1,503.1 |
+| 2,049,536 | Pool preparation | 1,097.2 (730.9–1,203.8) | 496.4 (385.9–836.5) | — | — |
+| 2,049,536 | Pooled with preparation | 16,094.1 (14,833.6–18,941.0) | 1,217.8 (1,200.3–2,506.1) | 13.22× | 1,609.4 |
+
+The CLI reports these phase medians in milliseconds, shown as release → candidate. Run time includes app startup, scenario execution and state capture. Diff time covers the comparison within the check. The phases exclude some CLI work and cleanup, and their medians need not add up to the wall median.
+
+| Rows | Check | Snapshot | Forks | Run | Diff |
+|---:|---|---:|---:|---:|---:|
+| 16,012 | Cold | 1,108 → 965 | 10 → 9 | 486 → 362 | 6 → 1 |
+| 16,012 | Warm | 0 → 0 | 9 → 10 | 518 → 368 | 3 → 1 |
+| 16,012 | Pooled | 0 → 0 | 1 → 2 | 517 → 381 | 6 → 1 |
+| 2,049,536 | Cold | 107,897 → 91,455 | 755 → 313 | 10,968 → 576 | 12 → 1 |
+| 2,049,536 | Warm | 0 → 0 | 1,202 → 330 | 10,764 → 590 | 16 → 1 |
+| 2,049,536 | Pooled | 0 → 0 | 0 → 2 | 10,657 → 698 | 16 → 1 |
+
+The separate `bench-booking.mjs --iterations 5` reproduction above gave ordinary check medians of 1,007.5 ms (984.5–1,098.9) and 353.5 ms (328.0–378.5). Those runs use each revision's own app and scheduling defaults. The paired table holds the app and scheduling constant.
+
+A second run with `node scripts/bench-history.mjs --scale 128 --iterations 5 "$work/before" "$work/after"` reused one snapshot across all five pairs. The warm check went from 16,679 ms (15,454–22,001) to 1,137 ms (1,026–1,231), or **14.67×**. All five pairs cleared 10×. Both binaries detected the planted unreleased slot. Separately, comparing the same saved forks took 11,416 ms (10,676–12,875) and 127 ms (106–522). This standalone diff excludes the app run.
+
 ## Full app checks
 
 Compare the binary and app together using a separate disposable store for each. The script runs all scenarios with `--control=off` by default. It measures CLI wall time, alternates the order of each pair and excludes one warmup pair. It rejects changed output, calls or coverage, failed checks, stale snapshots, reused forks and unexpected extra traffic. Use it on deterministic apps with equivalent outputs.

@@ -104,6 +104,9 @@ user load nor external network latency.
 
 ### Reproduce the Booking inputs
 
+For five alternating pairs of cold, warm and pooled checks against the release,
+follow [Cold and warm Booking checks](../docs/performance.md#cold-and-warm-booking-checks).
+
 Both SQLite sizes use the same seed (`doppel`), clock
 (`2026-01-05T09:00:00Z`), 75-day window and ten slots per room per day.
 The larger fixture opts into `--benchmark-128x` during snapshot setup.
