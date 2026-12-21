@@ -329,6 +329,10 @@ func noiseOf(x, y *entry) string {
 }
 
 func (r *Report) learn(where string, a, c []*entry, compatible func(x, y *entry) bool) {
+	r.learnWithPartners(where, a, c, compatible)
+}
+
+func (r *Report) learnWithPartners(where string, a, c []*entry, compatible func(x, y *entry) bool) ([]int, []bool) {
 	partner, ambiguous := pairUp(a, c, compatible)
 	unpaired, unclear, reorderedLists := 0, 0, 0
 	type tmplJob struct {
@@ -429,6 +433,7 @@ func (r *Report) learn(where string, a, c []*entry, compatible func(x, y *entry)
 	if unclear > 0 {
 		r.Warnings = append(r.Warnings, fmt.Sprintf("%s: for %d of %s's the control fork did something different or matched several equally well, so nothing is ignored for them", where, unclear, r.A))
 	}
+	return partner, ambiguous
 }
 
 func misaligned(av, cv any, prefix string, out map[string]bool) {

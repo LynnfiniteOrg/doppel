@@ -151,7 +151,11 @@ func (r *Report) compareCalls(a, b, control *Side) {
 			r.Extra[sec.Name] = items
 		}
 	}
-	r.Responses = r.compareItems("responses", aSec.responses, bSec.responses, cSec.responses, control != nil, callIdentity)
+	var cCalls []record.Call
+	if control != nil {
+		cCalls = control.Calls
+	}
+	r.Responses = r.compareResponses(aSec.responses, bSec.responses, cSec.responses, a.Calls, b.Calls, cCalls, control != nil)
 	r.Blocked = r.compareItems("blocked", aSec.blocked, bSec.blocked, cSec.blocked, control != nil, callIdentity)
 }
 
@@ -877,6 +881,10 @@ func (r *Report) compareEntries(section string, entries func([]map[string]any) [
 			return section + ": " + itemWhere(e) + " " + leaf
 		}, ea)
 	}
+	return r.compareEntrySlices(section, ea, eb, identity)
+}
+
+func (r *Report) compareEntrySlices(section string, ea, eb []*entry, identity func(map[string]any) string) []ItemDiff {
 	n, m := len(ea), len(eb)
 	index := newSameIndex(eb)
 	sameAs := make([][]int, n)
