@@ -57,7 +57,6 @@ func TestSQLiteWrittenWaitsForAChange(t *testing.T) {
 		written bool
 	}{
 		{"nothing", func(*testing.T, string) {}, false},
-		// Reading a database in WAL mode creates the log and its index.
 		{"read", func(t *testing.T, dir string) {
 			write(t, filepath.Join(dir, "large-wal"), "")
 			write(t, filepath.Join(dir, "large-shm"), "index")
@@ -93,7 +92,6 @@ func TestSQLiteWrittenWaitsForAChange(t *testing.T) {
 					}
 				}
 			}
-			// An empty log left by the snapshot is no sign of a write.
 			write(t, filepath.Join(dir, "nested", "large-wal"), "")
 			symlink.Make(t, "unrelated", filepath.Join(dir, "link"))
 			names := []string{"missing", "small", "link", ".", "large", filepath.Join("nested", "large")}

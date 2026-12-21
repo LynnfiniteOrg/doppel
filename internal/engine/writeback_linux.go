@@ -10,12 +10,6 @@ import (
 
 const minWritebackBytes = 16 << 20
 
-// startSQLiteWriteback asks the kernel to start writing freshly copied
-// databases to disk, so that the first synchronization by SQLite does not have
-// to write the whole copy while the app waits. With afterWrite the request is
-// held back until the app has changed a database or its journal: a run that
-// only reads never causes writes which removing the fork would have avoided.
-// The returned function ends the wait and must be called.
 func startSQLiteWriteback(dir string, databases []string, afterWrite bool) func() {
 	stop := make(chan struct{})
 	var workers sync.WaitGroup
@@ -41,17 +35,12 @@ type fileStamp struct {
 
 func stampFile(root *os.Root, name string) fileStamp {
 	info, err := root.Lstat(name)
-	// SQLite creates an empty log as soon as it reads a database.
 	if err != nil || !info.Mode().IsRegular() || info.Size() == 0 {
 		return fileStamp{}
 	}
 	return fileStamp{exists: true, size: info.Size(), changed: info.ModTime()}
 }
 
-// sqliteWritten waits until a copied database of at least 16 MiB, its
-// write-ahead log or its rollback journal differs from when the wait began.
-// It gives up when stopped and after 30 seconds, by which time the kernel has
-// started writing the copy on its own.
 func sqliteWritten(dir string, databases []string, stop <-chan struct{}, sleep func(time.Duration)) bool {
 	root, err := openStateRoot(dir)
 	if err != nil {

@@ -201,9 +201,6 @@ func TestSQLiteCheckMatchesFullReads(t *testing.T) {
 	}
 }
 
-// Large SQLite forks are copied and written back in a way that
-// DOPPEL_SQLITE_WRITEBACK selects. None of the ways may change what a check
-// reports, whether the scenario writes through a log, a journal or not at all.
 func TestLargeSQLiteCheckIsTheSameInEveryWritebackMode(t *testing.T) {
 	if testing.Short() {
 		t.Skip("copies a 64 MiB database several times")

@@ -14,20 +14,8 @@ import (
 
 var mappedCopies = make(chan struct{}, 2)
 
-// rangeCopies counts files copied as parallel ranges.
 var rangeCopies atomic.Int64
 
-// copyLargeFile copies one large file as parallel ranges read straight into a
-// shared mapping of the destination. Writes through one file descriptor are
-// serialized by the filesystem, so this is the only way to fill the page cache
-// of a single file from several cores.
-//
-// With reserve, the destination is preallocated first. Without it the file is
-// only extended, so blocks are allocated as late as they are for an ordinary
-// copy, and the copy is limited to local filesystems where that was measured
-// to help. A range that cannot be written, such as on a full disk, fails the
-// read with EFAULT inside the kernel instead of raising a signal, and the file
-// is then copied again in the ordinary way.
 func copyLargeFile(src, dst string, mode fs.FileMode, size int64, buf *[]byte, reserve bool) (err error) {
 	workers := min(6, runtime.GOMAXPROCS(0)/2)
 	if workers < 2 || !reserve && workers < 3 {
@@ -64,8 +52,6 @@ func copyLargeFile(src, dst string, mode fs.FileMode, size int64, buf *[]byte, r
 	return copyToFile(in, out, size, workers, mapExtended, true)
 }
 
-// extendsLikeOrdinaryCopy reports whether the filesystem is one where filling
-// an extended file through a mapping was measured against an ordinary copy.
 func extendsLikeOrdinaryCopy(fd int) bool {
 	var st unix.Statfs_t
 	if err := unix.Fstatfs(fd, &st); err != nil {

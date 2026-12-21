@@ -50,11 +50,6 @@ func newDiskSample() func(string) int64 {
 	}
 }
 
-// DOPPEL_SQLITE_WRITEBACK selects how large SQLite forks are copied and
-// written back on Linux: unset copies the database in parallel ranges where
-// that allocates space as an ordinary copy does and asks for writeback once
-// the app has written, "1" also preallocates and asks at once, "0" does
-// neither.
 const (
 	writebackAuto = iota
 	writebackEager

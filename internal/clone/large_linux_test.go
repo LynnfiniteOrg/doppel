@@ -131,8 +131,6 @@ func TestExtendedMappingCopiesWithoutPreallocating(t *testing.T) {
 	}
 }
 
-// A range that cannot be written fails the read instead of raising a signal.
-// The default path must then produce a complete ordinary copy.
 func TestFailedRangeCopyFallsBackToOrdinaryCopy(t *testing.T) {
 	data := bytes.Repeat([]byte("0123456789abcdef"), 16<<10)
 	dir := t.TempDir()
@@ -160,7 +158,6 @@ func TestFailedRangeCopyFallsBackToOrdinaryCopy(t *testing.T) {
 			return nil, err
 		}
 		mapped = true
-		// Pages beyond the end of the file cannot be faulted in.
 		return mapping, unix.Ftruncate(fd, size/2)
 	}
 	in, out := open("retried")
@@ -194,7 +191,6 @@ func TestDirCopiesLargestStateFileInRanges(t *testing.T) {
 	if err := os.MkdirAll(filepath.Join(src, "state", "nested"), 0755); err != nil {
 		t.Fatal(err)
 	}
-	// Distinct content in every page shows a misplaced range.
 	const size = 64<<20 + 4096 + 123
 	page := make([]byte, 4096)
 	large, err := os.Create(filepath.Join(src, "state", "app.db"))

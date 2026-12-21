@@ -21,13 +21,7 @@ const (
 )
 
 type Options struct {
-	// ParallelCopyDir names the directory, relative to the source, whose
-	// largest file may be copied as parallel ranges when it is 64 MiB to 1 GiB.
-	// Without ParallelCopyReserve this happens only where it allocates disk
-	// space exactly as an ordinary copy does, and any failure falls back to one.
-	ParallelCopyDir string
-	// ParallelCopyReserve preallocates the destination of that file first and
-	// applies to every filesystem that supports it.
+	ParallelCopyDir     string
 	ParallelCopyReserve bool
 	Skip                func(rel string, d fs.DirEntry) bool
 	regularBytes        *int64
