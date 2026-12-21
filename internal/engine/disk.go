@@ -75,6 +75,7 @@ func forkCloneOptions(stateType string) clone.Options {
 	return clone.Options{
 		ParallelCopyDir:     parallelDir,
 		ParallelCopyReserve: writeback == writebackEager,
+		PerDirectory:        stateType == "postgres",
 		Skip: func(rel string, d fs.DirEntry) bool {
 			slash := filepath.ToSlash(rel)
 			if slash == "logs" && d.IsDir() {

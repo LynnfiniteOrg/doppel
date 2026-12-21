@@ -23,6 +23,7 @@ const (
 type Options struct {
 	ParallelCopyDir     string
 	ParallelCopyReserve bool
+	PerDirectory        bool
 	Skip                func(rel string, d fs.DirEntry) bool
 	regularBytes        *int64
 }
@@ -56,6 +57,9 @@ func DirWithOptions(src, dst string, opts Options) (Method, error) {
 		if opts.regularBytes != nil {
 			*opts.regularBytes = 0
 		}
+	}
+	if opts.PerDirectory && perDirectoryCopy && opts.ParallelCopyDir == "" {
+		return Copy, copyTree(src, dst, opts)
 	}
 	return Copy, copyDir(src, dst, opts)
 }

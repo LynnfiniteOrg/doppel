@@ -215,7 +215,7 @@ func (s State) dumpCopy(ctx context.Context, dir string, log io.Writer, mode cop
 	}
 	defer os.RemoveAll(tmp)
 	work := filepath.Join(tmp, "state")
-	if _, err := clone.DirWithOptions(dir, work, clone.Options{Skip: state.SkipPostgresTransient}); err != nil {
+	if _, err := clone.DirWithOptions(dir, work, clone.Options{Skip: state.SkipPostgresTransient, PerDirectory: true}); err != nil {
 		return nil, false, err
 	}
 	running, err := s.Start(ctx, work, log)
