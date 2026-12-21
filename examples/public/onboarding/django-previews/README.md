@@ -26,7 +26,9 @@ Healthchecks reads a filename.
 
 Both scans reached the 300-file limit. Review the suggested routes and
 environment variables. These previews did not start either app or verify
-the suggested readiness paths (`/` and `/health`).
+the suggested readiness paths (`/` and `/health`). See the follow-up
+[SQLite verification](sqlite.md) for the commands and results from running
+both apps with disposable databases.
 
 ## Reproduce a preview
 
