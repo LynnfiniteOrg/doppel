@@ -1188,6 +1188,9 @@ module DoppelShim
             case msg["op"]
             when "wait"
               waits << msg["id"]
+            when "flush"
+              # The monitor asks every runtime before shutdown. Only Node has a compile cache.
+              @socket.puts JSON.generate(id: msg["id"], idle: true)
             when "status"
               pending = @lock.synchronize { @pending.values }
               @socket.puts JSON.generate(id: msg["id"], idle: pending.empty?, pending: pending)
