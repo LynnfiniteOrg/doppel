@@ -97,6 +97,43 @@ func TestDumpScalarColumns(t *testing.T) {
 	}
 }
 
+func TestDumpManyChunksKeepsOrderAndValues(t *testing.T) {
+	conn := newDumpConn(t)
+	ctx := context.Background()
+	if _, err := conn.Exec(ctx, `
+		CREATE TABLE a_many (id int PRIMARY KEY, status text, amount bigint, flag boolean, at timestamptz, note text);
+		INSERT INTO a_many SELECT id,
+			CASE WHEN id % 7 = 0 THEN NULL ELSE 'state-' || (id % 3) END,
+			CASE WHEN id % 11 = 0 THEN NULL ELSE id::bigint * 1000003 - 4000000000 END,
+			id % 2 = 0,
+			timestamptz '2026-01-01 00:00+00' + id * interval '37 seconds',
+			CASE WHEN id % 997 = 0 THEN repeat('long-' || id, 30000) WHEN id % 5 = 0 THEN '' ELSE 'note ' || id END
+		FROM generate_series(1, 7000) id;
+		CREATE TABLE b_empty (id int);
+		CREATE TABLE c_one (id int, label text);
+		INSERT INTO c_one VALUES (1, 'only');
+		CREATE TABLE d_large AS SELECT id, md5(id::text) AS digest FROM generate_series(1, 3100) id;
+		CREATE TABLE e_order AS SELECT 3100 - id AS id, (id * 7919) % 101 AS bucket FROM generate_series(0, 3100) id;
+	`); err != nil {
+		t.Fatal(err)
+	}
+	checkDumpAgainstJSON(t, conn)
+	tables, err := dumpConn(ctx, conn)
+	if err != nil {
+		t.Fatal(err)
+	}
+	counts := map[string]int{}
+	for _, table := range tables {
+		counts[table.Name] = len(table.Rows)
+		if table.Rows == nil {
+			t.Errorf("%s: rows are nil", table.Name)
+		}
+	}
+	if want := map[string]int{"a_many": 7000, "b_empty": 0, "c_one": 1, "d_large": 3100, "e_order": 3101}; !reflect.DeepEqual(counts, want) {
+		t.Fatalf("row counts %v, want %v", counts, want)
+	}
+}
+
 func checkDumpAgainstJSON(t *testing.T, conn *pgx.Conn) {
 	t.Helper()
 	ctx := context.Background()
@@ -105,8 +142,8 @@ func checkDumpAgainstJSON(t *testing.T, conn *pgx.Conn) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if len(tables) != 5 {
-			t.Fatalf("expected 5 tables, got %d", len(tables))
+		if want := countUserTables(t, conn); len(tables) != want {
+			t.Fatalf("expected %d tables, got %d", want, len(tables))
 		}
 		for _, table := range tables {
 			rows, err := conn.Query(ctx, "SELECT pg_catalog.row_to_json(t)::pg_catalog.text FROM "+pgx.Identifier{table.Name}.Sanitize()+" t")
@@ -122,6 +159,16 @@ func checkDumpAgainstJSON(t *testing.T, conn *pgx.Conn) {
 			}
 		}
 	}
+}
+
+func countUserTables(t *testing.T, conn *pgx.Conn) int {
+	t.Helper()
+	var n int
+	if err := conn.QueryRow(context.Background(), `SELECT count(*) FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace
+		WHERE c.relkind IN ('r', 'p') AND n.nspname NOT IN ('pg_catalog', 'information_schema') AND n.nspname NOT LIKE 'pg_toast%'`).Scan(&n); err != nil {
+		t.Fatal(err)
+	}
+	return n
 }
 
 func BenchmarkDumpPostgres(b *testing.B) {
