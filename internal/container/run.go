@@ -18,7 +18,7 @@ import (
 	"github.com/LynnfiniteOrg/doppel/internal/config"
 )
 
-func Run(ctx context.Context, cfg config.Runtime, args []string, codeDir, store string, alternates, readOnly []string, online, needsPasswd bool, stdout, stderr io.Writer) (int, error) {
+func Run(ctx context.Context, cfg config.Runtime, args []string, codeDir, store string, alternates, readOnly []string, online bool, stdout, stderr io.Writer) (int, error) {
 	if os.Getuid() == 0 {
 		return 0, fmt.Errorf("run the isolated CLI as a non-root host user so bind-mounted state keeps its ownership")
 	}
@@ -81,16 +81,15 @@ func Run(ctx context.Context, cfg config.Runtime, args []string, codeDir, store 
 	if !online {
 		sockPath := strings.TrimPrefix(endpoint, "unix://")
 		code, err := runViaAPI(ctx, sockPath, dockerRunSpec{
-			image:       cfg.Image,
-			args:        args,
-			codeDir:     codeDir,
-			mounts:      mounts,
-			env:         forwardedEnv,
-			uid:         os.Getuid(),
-			gid:         os.Getgid(),
-			hostPID:     os.Getpid(),
-			needsPasswd: needsPasswd,
-			name:        name,
+			image:   cfg.Image,
+			args:    args,
+			codeDir: codeDir,
+			mounts:  mounts,
+			env:     forwardedEnv,
+			uid:     os.Getuid(),
+			gid:     os.Getgid(),
+			hostPID: os.Getpid(),
+			name:    name,
 		}, stdout, stderr)
 		if !errors.Is(err, errFallbackCLI) {
 			return code, err

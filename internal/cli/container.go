@@ -24,8 +24,7 @@ func (c *cmd) container(ctx context.Context, p *engine.Project, alternates map[s
 	}
 	args := containerArgs(c.original, filepath.Join(p.Config.Dir, p.ConfigFile), p.Store, abs)
 	online := c.fs.Name() == "snapshot" && c.flagValue("record") == "true"
-	needsPasswd := p.Config.State.Type == "postgres"
-	code, err := isolated.Run(ctx, *p.Config.Runtime, args, p.Config.Dir, p.Store, dirs, readOnly, online, needsPasswd, c.stdout, c.stderr)
+	code, err := isolated.Run(ctx, *p.Config.Runtime, args, p.Config.Dir, p.Store, dirs, readOnly, online, c.stdout, c.stderr)
 	if err != nil {
 		return true, c.fail(&engine.Error{Code: engine.ErrRuntimeUnavailable, Message: err.Error()})
 	}

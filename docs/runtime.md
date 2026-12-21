@@ -20,7 +20,6 @@ Add `"runtime": {"image": "doppel-runtime:local"}` to the top level of your app'
 ## Container behavior
 
 - Store commands (`snapshot`, `fork`, `run`, `diff`, `check`, `list`, `rm`, `prune`) execute inside fresh containers with loopback only; `snapshot --record` uses an isolated bridge relay restricted to configured HTTP origins.
-- Set `DOPPEL_RUNTIME_SESSION=1` (opt-in, off by default) to reuse a strictly keyed `--network=none` container for repeated non-Postgres, offline commands against the same image, mounts, user, and forwarded environment while still creating fresh forks and fresh app processes per check. Idle session containers exit automatically after about 60 seconds.
 - Paths with commas/newlines fail. Project, store, `--code`, and `--base` mount writable. `--expect` mounts read-only.
 - To forward host variables, add `"env": ["MY_VAR"]` inside `runtime`. The `DOPPEL_INTERNAL_*` prefix is reserved.
 

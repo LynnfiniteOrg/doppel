@@ -99,7 +99,7 @@ func TestRunIsolatesNetworkAndHidesEnvValues(t *testing.T) {
 	t.Setenv("DOPPEL_SQLITE_WRITEBACK", "1")
 	t.Setenv("DOPPEL_NODE_COMPILE_CACHE", "0")
 	expect := filepath.Join(dir, "expected.json")
-	code, err := Run(context.Background(), config.Runtime{Image: "test", Env: []string{"APP_SECRET"}}, []string{"run", "fork", "--expect", expect}, dir, filepath.Join(dir, "store"), nil, []string{expect}, false, false, os.Stdout, os.Stderr)
+	code, err := Run(context.Background(), config.Runtime{Image: "test", Env: []string{"APP_SECRET"}}, []string{"run", "fork", "--expect", expect}, dir, filepath.Join(dir, "store"), nil, []string{expect}, false, os.Stdout, os.Stderr)
 	if err != nil || code != 0 {
 		t.Fatalf("run: %d %v", code, err)
 	}
@@ -137,7 +137,7 @@ func TestCancellationKeepsInnerResult(t *testing.T) {
 	t.Setenv("DOPPEL_TEST_STOP_EXIT", "2")
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
-	code, err := Run(ctx, config.Runtime{Image: "test"}, []string{"run", "fork"}, dir, filepath.Join(dir, "store"), nil, nil, false, false, cancelWriter{cancel}, os.Stderr)
+	code, err := Run(ctx, config.Runtime{Image: "test"}, []string{"run", "fork"}, dir, filepath.Join(dir, "store"), nil, nil, false, cancelWriter{cancel}, os.Stderr)
 	if err != nil || code != 2 {
 		t.Fatalf("want the inner exit code 2 and no host error, got %d %v", code, err)
 	}
@@ -151,7 +151,7 @@ func TestCancellationRemovesContainer(t *testing.T) {
 	dir := fakeDocker(t)
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
-	_, err := Run(ctx, config.Runtime{Image: "test"}, []string{"run", "fork"}, dir, filepath.Join(dir, "store"), nil, nil, false, false, cancelWriter{cancel}, os.Stderr)
+	_, err := Run(ctx, config.Runtime{Image: "test"}, []string{"run", "fork"}, dir, filepath.Join(dir, "store"), nil, nil, false, cancelWriter{cancel}, os.Stderr)
 	if !errors.Is(err, context.Canceled) {
 		t.Fatalf("cancellation error: %v", err)
 	}
@@ -164,7 +164,7 @@ func TestOnlineCaptureNetwork(t *testing.T) {
 	dir := fakeDocker(t)
 	t.Setenv("DOPPEL_TEST_ARGS", filepath.Join(dir, "args"))
 	t.Setenv("DOPPEL_TEST_CAPTURE_ARGS", filepath.Join(dir, "capture-args"))
-	_, err := Run(context.Background(), config.Runtime{Image: "test"}, []string{"snapshot", "--record"}, dir, filepath.Join(dir, "store"), nil, nil, true, false, os.Stdout, os.Stderr)
+	_, err := Run(context.Background(), config.Runtime{Image: "test"}, []string{"snapshot", "--record"}, dir, filepath.Join(dir, "store"), nil, nil, true, os.Stdout, os.Stderr)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -196,7 +196,7 @@ func TestOnlineCancellationRemovesCaptureVolume(t *testing.T) {
 	t.Setenv("DOPPEL_TEST_CAPTURE_CLEANUP", cleanup)
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
-	_, err := Run(ctx, config.Runtime{Image: "test"}, []string{"snapshot", "--record"}, dir, filepath.Join(dir, "store"), nil, nil, true, false, cancelWriter{cancel}, os.Stderr)
+	_, err := Run(ctx, config.Runtime{Image: "test"}, []string{"snapshot", "--record"}, dir, filepath.Join(dir, "store"), nil, nil, true, cancelWriter{cancel}, os.Stderr)
 	if !errors.Is(err, context.Canceled) {
 		t.Fatalf("want cancellation, got %v", err)
 	}
@@ -216,7 +216,7 @@ func TestBindMountRejectsDelimiters(t *testing.T) {
 func TestRunRejectsNonUnixDockerHost(t *testing.T) {
 	dir := fakeDocker(t)
 	t.Setenv("DOCKER_HOST", "tcp://127.0.0.1:2375")
-	if _, err := Run(context.Background(), config.Runtime{Image: "test"}, []string{"list"}, dir, filepath.Join(dir, "store"), nil, nil, false, false, os.Stdout, os.Stderr); err == nil || !strings.Contains(err.Error(), "Unix socket") {
+	if _, err := Run(context.Background(), config.Runtime{Image: "test"}, []string{"list"}, dir, filepath.Join(dir, "store"), nil, nil, false, os.Stdout, os.Stderr); err == nil || !strings.Contains(err.Error(), "Unix socket") {
 		t.Fatalf("expected non-unix DOCKER_HOST rejection, got %v", err)
 	}
 }

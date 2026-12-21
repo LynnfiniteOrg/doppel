@@ -23,24 +23,18 @@ import (
 	"time"
 )
 
-const (
-	defaultDoppelEntrypoint = "/usr/local/bin/doppel-entrypoint"
-	directDoppelBinary      = "/usr/local/bin/doppel"
-)
-
 var errFallbackCLI = errors.New("fallback to docker CLI")
 
 type dockerRunSpec struct {
-	image       string
-	args        []string
-	codeDir     string
-	mounts      []dockerMount
-	env         []string
-	uid         int
-	gid         int
-	hostPID     int
-	needsPasswd bool
-	name        string
+	image   string
+	args    []string
+	codeDir string
+	mounts  []dockerMount
+	env     []string
+	uid     int
+	gid     int
+	hostPID int
+	name    string
 }
 
 type dockerMount struct {
@@ -51,10 +45,7 @@ type dockerMount struct {
 }
 
 type dockerImageInfo struct {
-	ID     string `json:"Id"`
-	Config struct {
-		Entrypoint []string `json:"Entrypoint"`
-	} `json:"Config"`
+	ID string `json:"Id"`
 }
 
 type dockerContainerCreateRequest struct {
@@ -451,11 +442,7 @@ func (c *dockerClient) attachContainer(ctx context.Context, id string) (*hijacke
 	return c.openHijackedPOST(ctx, "/containers/"+url.PathEscape(id)+"/attach?stream=1&stdout=1&stderr=1", nil)
 }
 
-func canDirectExec(img dockerImageInfo, needsPasswd bool) bool {
-	return !needsPasswd && len(img.Config.Entrypoint) == 1 && img.Config.Entrypoint[0] == defaultDoppelEntrypoint
-}
-
-func buildContainerEnv(baseEnv []string, hostPID, uid, gid int, directExec bool) []string {
+func buildContainerEnv(baseEnv []string, hostPID, uid, gid int) []string {
 	env := make([]string, 0, len(baseEnv)+5)
 	env = append(env,
 		"DOPPEL_INTERNAL_CONTAINER=1",
@@ -463,16 +450,7 @@ func buildContainerEnv(baseEnv []string, hostPID, uid, gid int, directExec bool)
 		"DOPPEL_INTERNAL_UID="+strconv.Itoa(uid),
 		"DOPPEL_INTERNAL_GID="+strconv.Itoa(gid),
 	)
-	if directExec {
-		env = append(env, "HOME=/tmp")
-	}
-	for _, entry := range baseEnv {
-		if directExec && strings.HasPrefix(entry, "HOME=") {
-			continue
-		}
-		env = append(env, entry)
-	}
-	return env
+	return append(env, baseEnv...)
 }
 
 func runViaAPI(ctx context.Context, sockPath string, spec dockerRunSpec, stdout, stderr io.Writer) (int, error) {
@@ -494,20 +472,12 @@ func runViaAPI(ctx context.Context, sockPath string, spec dockerRunSpec, stdout,
 		return 0, fmt.Errorf("isolated runtime failed (build runtime/Dockerfile locally and check Docker): %w", err)
 	}
 
-	directExec := canDirectExec(img, spec.needsPasswd)
-	if sessionEnabled() && directExec {
-		return runViaSession(ctx, client, img, spec, stdout, stderr)
-	}
-
-	return runOneShotViaAPI(ctx, client, spec, directExec, stdout, stderr)
-}
-
-func runOneShotViaAPI(ctx context.Context, client *dockerClient, spec dockerRunSpec, directExec bool, stdout, stderr io.Writer) (int, error) {
+	spec.image = img.ID
 	initTrue := true
 	createReq := dockerContainerCreateRequest{
 		Image:        spec.image,
 		Cmd:          spec.args,
-		Env:          buildContainerEnv(spec.env, spec.hostPID, spec.uid, spec.gid, directExec),
+		Env:          buildContainerEnv(spec.env, spec.hostPID, spec.uid, spec.gid),
 		WorkingDir:   spec.codeDir,
 		AttachStdout: true,
 		AttachStderr: true,
@@ -519,11 +489,6 @@ func runOneShotViaAPI(ctx context.Context, client *dockerClient, spec dockerRunS
 			Mounts:      spec.mounts,
 		},
 	}
-	if directExec {
-		createReq.User = strconv.Itoa(spec.uid) + ":" + strconv.Itoa(spec.gid)
-		createReq.Entrypoint = []string{directDoppelBinary}
-	}
-
 	id, err := client.createContainer(ctx, spec.name, createReq)
 	if err != nil {
 		if ctx.Err() != nil {
@@ -647,11 +612,15 @@ func runOneShotViaAPI(ctx context.Context, client *dockerClient, spec dockerRunS
 	}
 	close(stopCancel)
 
-	select {
-	case <-attachDone:
-	case <-time.After(5 * time.Second):
+	var attachErr error
+	if wres.err != nil {
 		_ = stream.Close()
-		<-attachDone
+	}
+	select {
+	case attachErr = <-attachDone:
+	case <-ctx.Done():
+		_ = stream.Close()
+		attachErr = <-attachDone
 	}
 
 	if timedOut {
@@ -668,6 +637,9 @@ func runOneShotViaAPI(ctx context.Context, client *dockerClient, spec dockerRunS
 	<-stopDone
 
 	if wres.err == nil && wres.code >= 0 && wres.code <= 2 {
+		if attachErr != nil && ctx.Err() == nil {
+			return 0, fmt.Errorf("reading isolated runtime output: %w", attachErr)
+		}
 		return wres.code, nil
 	}
 	if ctx.Err() != nil {

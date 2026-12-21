@@ -16,7 +16,6 @@ import (
 	"path/filepath"
 	"runtime"
 	"slices"
-	"strconv"
 	"strings"
 	"sync"
 	"testing"
@@ -48,25 +47,25 @@ func makeDockerFrame(stream byte, payload []byte) []byte {
 }
 
 type mockDockerBehavior struct {
-	imageID             string
-	imageEntrypoint     []string
-	imageNotFound       bool
-	requireAPIVersion   string
-	stdoutFrames        [][]byte
-	stderrFrames        [][]byte
-	exitCode            int
-	blockUntilStop      bool
-	stopExitCode        int
-	stopStdout          []byte
-	mu                  sync.Mutex
-	seenPaths           []string
-	createdReq          *dockerContainerCreateRequest
-	createdName         string
-	stopCalls           int
-	deleteCalls         int
-	startedCh           chan struct{}
-	stoppedCh           chan struct{}
-	exitCh              chan int
+	imageID           string
+	imageEntrypoint   []string
+	imageNotFound     bool
+	requireAPIVersion string
+	stdoutFrames      [][]byte
+	stderrFrames      [][]byte
+	exitCode          int
+	blockUntilStop    bool
+	stopExitCode      int
+	stopStdout        []byte
+	mu                sync.Mutex
+	seenPaths         []string
+	createdReq        *dockerContainerCreateRequest
+	createdName       string
+	stopCalls         int
+	deleteCalls       int
+	startedCh         chan struct{}
+	stoppedCh         chan struct{}
+	exitCh            chan int
 }
 
 func startMockDockerServer(t *testing.T, b *mockDockerBehavior) string {
@@ -78,7 +77,7 @@ func startMockDockerServer(t *testing.T, b *mockDockerBehavior) string {
 		b.imageID = "sha256:testimageid"
 	}
 	if b.imageEntrypoint == nil {
-		b.imageEntrypoint = []string{defaultDoppelEntrypoint}
+		b.imageEntrypoint = []string{"/usr/local/bin/doppel-entrypoint"}
 	}
 	b.startedCh = make(chan struct{})
 	b.stoppedCh = make(chan struct{})
@@ -217,7 +216,7 @@ func startMockDockerServer(t *testing.T, b *mockDockerBehavior) string {
 	return sockPath
 }
 
-func TestAPIDirectExecFastPath(t *testing.T) {
+func TestAPIPreservesImageEntrypoint(t *testing.T) {
 	b := &mockDockerBehavior{
 		stdoutFrames: [][]byte{[]byte(`{"ok":true}` + "\n")},
 		stderrFrames: [][]byte{[]byte("diag-stderr\n")},
@@ -225,7 +224,6 @@ func TestAPIDirectExecFastPath(t *testing.T) {
 	}
 	sockPath := startMockDockerServer(t, b)
 	t.Setenv("DOCKER_HOST", "unix://"+sockPath)
-	t.Setenv("DOPPEL_RUNTIME_SESSION", "")
 	t.Setenv("APP_SECRET", "top-secret-val")
 	t.Setenv("DOPPEL_POOL_SIZE", "4")
 
@@ -237,7 +235,7 @@ func TestAPIDirectExecFastPath(t *testing.T) {
 	code, err := Run(context.Background(), config.Runtime{
 		Image: "doppel-runtime:local",
 		Env:   []string{"APP_SECRET"},
-	}, []string{"check", "--code", "."}, dir, store, nil, []string{expect}, false, false, &outBuf, &errBuf)
+	}, []string{"check", "--code", "."}, dir, store, nil, []string{expect}, false, &outBuf, &errBuf)
 	if err != nil || code != 0 {
 		t.Fatalf("Run = (%d, %v), want (0, nil)", code, err)
 	}
@@ -253,15 +251,11 @@ func TestAPIDirectExecFastPath(t *testing.T) {
 	if b.createdReq == nil {
 		t.Fatal("expected container create request")
 	}
-	wantUser := strconv.Itoa(os.Getuid()) + ":" + strconv.Itoa(os.Getgid())
-	if b.createdReq.User != wantUser {
-		t.Fatalf("User = %q, want %q", b.createdReq.User, wantUser)
+	if b.createdReq.User != "" || len(b.createdReq.Entrypoint) != 0 || slices.Contains(b.createdReq.Env, "HOME=/tmp") {
+		t.Fatal("must preserve image user, entrypoint and home")
 	}
-	if !slices.Equal(b.createdReq.Entrypoint, []string{directDoppelBinary}) {
-		t.Fatalf("Entrypoint = %q, want [%s]", b.createdReq.Entrypoint, directDoppelBinary)
-	}
-	if !slices.Contains(b.createdReq.Env, "HOME=/tmp") {
-		t.Fatalf("missing HOME=/tmp in Env: %q", b.createdReq.Env)
+	if b.createdReq.Image != b.imageID {
+		t.Fatal("must use the inspected image")
 	}
 	if !slices.Contains(b.createdReq.Env, "APP_SECRET=top-secret-val") {
 		t.Fatalf("missing forwarded APP_SECRET in Env: %q", b.createdReq.Env)
@@ -286,44 +280,38 @@ func TestAPIDirectExecFastPath(t *testing.T) {
 	}
 }
 
-func TestAPIPostgresAndCustomEntrypointSkipDirectExec(t *testing.T) {
-	cases := []struct {
-		name        string
-		entrypoint  []string
-		needsPasswd bool
-	}{
-		{"postgres_needs_passwd", []string{defaultDoppelEntrypoint}, true},
-		{"custom_image_entrypoint", []string{"/custom/entrypoint.sh"}, false},
-	}
-	for _, tc := range cases {
-		t.Run(tc.name, func(t *testing.T) {
-			b := &mockDockerBehavior{
-				imageEntrypoint: tc.entrypoint,
-				stdoutFrames:    [][]byte{[]byte("ok\n")},
-				exitCode:        0,
-			}
-			sockPath := startMockDockerServer(t, b)
-			t.Setenv("DOCKER_HOST", "unix://"+sockPath)
-			t.Setenv("DOPPEL_RUNTIME_SESSION", "")
+type pausedOutput struct {
+	buf bytes.Buffer
+}
 
-			dir := t.TempDir()
-			var outBuf, errBuf bytes.Buffer
-			code, err := Run(context.Background(), config.Runtime{Image: "custom:local"}, []string{"list"}, dir, filepath.Join(dir, "store"), nil, nil, false, tc.needsPasswd, &outBuf, &errBuf)
-			if err != nil || code != 0 {
-				t.Fatalf("Run = (%d, %v)", code, err)
-			}
-			b.mu.Lock()
-			defer b.mu.Unlock()
-			if b.createdReq.User != "" {
-				t.Fatalf("expected empty User (preserve entrypoint), got %q", b.createdReq.User)
-			}
-			if len(b.createdReq.Entrypoint) != 0 {
-				t.Fatalf("expected empty Entrypoint override, got %q", b.createdReq.Entrypoint)
-			}
-			if slices.Contains(b.createdReq.Env, "HOME=/tmp") {
-				t.Fatalf("should not inject HOME=/tmp when keeping image entrypoint: %q", b.createdReq.Env)
-			}
-		})
+func (w *pausedOutput) Write(data []byte) (int, error) {
+	if w.buf.Len() == 0 {
+		time.Sleep(5500 * time.Millisecond)
+	}
+	return w.buf.Write(data)
+}
+
+func TestAPIDrainsSlowOutput(t *testing.T) {
+	payload := bytes.Repeat([]byte("a"), 100000)
+	b := &mockDockerBehavior{stdoutFrames: [][]byte{payload}}
+	t.Setenv("DOCKER_HOST", "unix://"+startMockDockerServer(t, b))
+	dir := t.TempDir()
+	var out pausedOutput
+	_, err := Run(t.Context(), config.Runtime{Image: "test"}, []string{"list"}, dir, filepath.Join(dir, "store"), nil, nil, false, &out, io.Discard)
+	if err != nil || !bytes.Equal(out.buf.Bytes(), payload) {
+		t.Fatalf("received %d of %d bytes, err=%v", out.buf.Len(), len(payload), err)
+	}
+}
+
+func TestAPIOutputError(t *testing.T) {
+	b := &mockDockerBehavior{stdoutFrames: [][]byte{[]byte("output")}}
+	t.Setenv("DOCKER_HOST", "unix://"+startMockDockerServer(t, b))
+	dir := t.TempDir()
+	r, w := io.Pipe()
+	r.Close()
+	_, err := Run(t.Context(), config.Runtime{Image: "test"}, []string{"list"}, dir, filepath.Join(dir, "store"), nil, nil, false, w, io.Discard)
+	if !errors.Is(err, io.ErrClosedPipe) {
+		t.Fatalf("expected output failure, got %v", err)
 	}
 }
 
@@ -333,10 +321,9 @@ func TestAPIExitCodes(t *testing.T) {
 			b := &mockDockerBehavior{exitCode: wantCode}
 			sockPath := startMockDockerServer(t, b)
 			t.Setenv("DOCKER_HOST", "unix://"+sockPath)
-			t.Setenv("DOPPEL_RUNTIME_SESSION", "")
 
 			dir := t.TempDir()
-			code, err := Run(context.Background(), config.Runtime{Image: "doppel-runtime:local"}, []string{"diff"}, dir, filepath.Join(dir, "store"), nil, nil, false, false, io.Discard, io.Discard)
+			code, err := Run(context.Background(), config.Runtime{Image: "doppel-runtime:local"}, []string{"diff"}, dir, filepath.Join(dir, "store"), nil, nil, false, io.Discard, io.Discard)
 			if err != nil || code != wantCode {
 				t.Fatalf("Run = (%d, %v), want (%d, nil)", code, err, wantCode)
 			}
@@ -350,10 +337,9 @@ func TestAPIExitCodes(t *testing.T) {
 		}
 		sockPath := startMockDockerServer(t, b)
 		t.Setenv("DOCKER_HOST", "unix://"+sockPath)
-		t.Setenv("DOPPEL_RUNTIME_SESSION", "")
 
 		dir := t.TempDir()
-		_, err := Run(context.Background(), config.Runtime{Image: "doppel-runtime:local"}, []string{"diff"}, dir, filepath.Join(dir, "store"), nil, nil, false, false, io.Discard, io.Discard)
+		_, err := Run(context.Background(), config.Runtime{Image: "doppel-runtime:local"}, []string{"diff"}, dir, filepath.Join(dir, "store"), nil, nil, false, io.Discard, io.Discard)
 		if err == nil || !strings.Contains(err.Error(), "boom from container") {
 			t.Fatalf("expected error containing stderr diagnostic, got %v", err)
 		}
@@ -374,12 +360,11 @@ func TestAPICancellationKeepsInnerResult(t *testing.T) {
 	}
 	sockPath := startMockDockerServer(t, b)
 	t.Setenv("DOCKER_HOST", "unix://"+sockPath)
-	t.Setenv("DOPPEL_RUNTIME_SESSION", "")
 
 	dir := t.TempDir()
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
-	code, err := Run(ctx, config.Runtime{Image: "doppel-runtime:local"}, []string{"run", "fork"}, dir, filepath.Join(dir, "store"), nil, nil, false, false, cancelWriter{cancel}, io.Discard)
+	code, err := Run(ctx, config.Runtime{Image: "doppel-runtime:local"}, []string{"run", "fork"}, dir, filepath.Join(dir, "store"), nil, nil, false, cancelWriter{cancel}, io.Discard)
 	if err != nil || code != 2 {
 		t.Fatalf("Run = (%d, %v), want (2, nil)", code, err)
 	}
@@ -398,12 +383,11 @@ func TestAPICancellationForceRemovesOnKill(t *testing.T) {
 	}
 	sockPath := startMockDockerServer(t, b)
 	t.Setenv("DOCKER_HOST", "unix://"+sockPath)
-	t.Setenv("DOPPEL_RUNTIME_SESSION", "")
 
 	dir := t.TempDir()
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
-	_, err := Run(ctx, config.Runtime{Image: "doppel-runtime:local"}, []string{"run", "fork"}, dir, filepath.Join(dir, "store"), nil, nil, false, false, cancelWriter{cancel}, io.Discard)
+	_, err := Run(ctx, config.Runtime{Image: "doppel-runtime:local"}, []string{"run", "fork"}, dir, filepath.Join(dir, "store"), nil, nil, false, cancelWriter{cancel}, io.Discard)
 	if !errors.Is(err, context.Canceled) {
 		t.Fatalf("expected context.Canceled, got %v", err)
 	}
@@ -422,11 +406,10 @@ func TestAPIVersionNegotiation(t *testing.T) {
 	}
 	sockPath := startMockDockerServer(t, b)
 	t.Setenv("DOCKER_HOST", "unix://"+sockPath)
-	t.Setenv("DOPPEL_RUNTIME_SESSION", "")
 
 	dir := t.TempDir()
 	var outBuf bytes.Buffer
-	code, err := Run(context.Background(), config.Runtime{Image: "doppel-runtime:local"}, []string{"version"}, dir, filepath.Join(dir, "store"), nil, nil, false, false, &outBuf, io.Discard)
+	code, err := Run(context.Background(), config.Runtime{Image: "doppel-runtime:local"}, []string{"version"}, dir, filepath.Join(dir, "store"), nil, nil, false, &outBuf, io.Discard)
 	if err != nil || code != 0 {
 		t.Fatalf("Run = (%d, %v)", code, err)
 	}
@@ -444,10 +427,9 @@ func TestAPIImageNotFoundReturnsError(t *testing.T) {
 	b := &mockDockerBehavior{imageNotFound: true}
 	sockPath := startMockDockerServer(t, b)
 	t.Setenv("DOCKER_HOST", "unix://"+sockPath)
-	t.Setenv("DOPPEL_RUNTIME_SESSION", "")
 
 	dir := t.TempDir()
-	_, err := Run(context.Background(), config.Runtime{Image: "missing:latest"}, []string{"list"}, dir, filepath.Join(dir, "store"), nil, nil, false, false, io.Discard, io.Discard)
+	_, err := Run(context.Background(), config.Runtime{Image: "missing:latest"}, []string{"list"}, dir, filepath.Join(dir, "store"), nil, nil, false, io.Discard, io.Discard)
 	if err == nil || !strings.Contains(err.Error(), "No such image") {
 		t.Fatalf("expected image not found error, got %v", err)
 	}
@@ -458,7 +440,7 @@ func TestAPIMissingSocketFallsBackToCLI(t *testing.T) {
 	t.Setenv("DOCKER_HOST", "unix://"+filepath.Join(dir, "does-not-exist.sock"))
 	t.Setenv("DOPPEL_TEST_ARGS", filepath.Join(dir, "args"))
 
-	code, err := Run(context.Background(), config.Runtime{Image: "test"}, []string{"list"}, dir, filepath.Join(dir, "store"), nil, nil, false, false, io.Discard, io.Discard)
+	code, err := Run(context.Background(), config.Runtime{Image: "test"}, []string{"list"}, dir, filepath.Join(dir, "store"), nil, nil, false, io.Discard, io.Discard)
 	if err != nil || code != 0 {
 		t.Fatalf("fallback Run = (%d, %v)", code, err)
 	}
