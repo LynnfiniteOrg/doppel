@@ -28,6 +28,7 @@ import (
 
 type Project struct {
 	inputDigests *inputs.DigestCache
+	history      *historyWrites
 	Config       *config.Config
 	ConfigFile   string
 	Store        string

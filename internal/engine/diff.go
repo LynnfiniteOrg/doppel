@@ -142,8 +142,19 @@ func buildReportCost(forks []*ForkMeta) *diff.ReportCost {
 }
 
 func (p *Project) saveComparison(r *diff.Report, took time.Duration) {
-	if err := p.recordComparison(r, took); err != nil {
+	failed := func(err error) {
 		r.Warnings = append(r.Warnings, "record comparison history: "+err.Error())
+	}
+	b, err := comparisonEvent(r, took)
+	if err != nil {
+		failed(err)
+		return
+	}
+	write := func() error { return p.writeHistory("comparisons", b) }
+	if p.history != nil {
+		p.history.add(write, failed)
+	} else if err := write(); err != nil {
+		failed(err)
 	}
 }
 

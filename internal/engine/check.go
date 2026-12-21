@@ -269,7 +269,9 @@ func (p *Project) Check(ctx context.Context, o CheckOptions) (*CheckResult, erro
 	}
 	project := *p
 	project.inputDigests = &inputs.DigestCache{}
+	project.history = &historyWrites{}
 	p = &project
+	defer p.history.wait()
 	snapStart := time.Now()
 	if err := p.readyCheckSnapshot(ctx, o, res); err != nil {
 		return res, err
@@ -455,6 +457,12 @@ func (p *Project) Check(ctx context.Context, o CheckOptions) (*CheckResult, erro
 			}
 		}
 	}
+	for i := range res.Scenarios {
+		if s := &res.Scenarios[i]; s.Diff != nil {
+			p.saveComparison(s.Diff, outcomes[i].took)
+		}
+	}
+	p.history.wait()
 	failed, firstFailed := 0, -1
 	totalCost := &CheckCost{Timings: CheckTimings{SnapshotMS: snapshotMS}}
 	var maxScenarioPeak int64
@@ -488,9 +496,6 @@ func (p *Project) Check(ctx context.Context, o CheckOptions) (*CheckResult, erro
 			totalCost.Timings.ForkMS += s.Cost.Timings.ForkMS
 			totalCost.Timings.RunMS += s.Cost.Timings.RunMS
 			totalCost.Timings.DiffMS += s.Cost.Timings.DiffMS
-		}
-		if s.Diff != nil {
-			p.saveComparison(s.Diff, outcomes[i].took)
 		}
 		if errs[i] != nil {
 			s.Error = checkError(errs[i])

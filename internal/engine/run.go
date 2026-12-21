@@ -348,7 +348,7 @@ func (p *Project) runCoordinatedCached(ctx context.Context, forkName string, opt
 		res.Error = err.Error()
 	}
 	if herr := p.recordRun(res); herr != nil {
-		res.Warnings = append(res.Warnings, "record run history: "+herr.Error())
+		res.Warnings = append(res.Warnings, runHistoryWarning(herr))
 	}
 	reportPath := filepath.Join(dir, "run.json")
 	_, statErr := os.Lstat(reportPath)
