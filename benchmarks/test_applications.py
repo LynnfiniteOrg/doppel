@@ -40,12 +40,14 @@ class ApplicationTests(unittest.TestCase):
                "output": json.dumps({"verified": "duplicate-signup"}), "calls": {"app": 2, "mail": 1},
                "coverage": {"tables_observed": True, "tables": [{"name": "users", "inserts": 1}],
                             "endpoints": [{"count": 2}]}}
-        clean = {"changed": False, "snapshot_built": False, "stale": False, "base": run, "branch": run}
+        clean = {"changed": False, "snapshot_built": False, "stale": False, "base": run, "branch": run,
+                 "diff": {"equal": True, "stale": False, "calls": [], "emails": []}}
         apps.validate(clean, False, "duplicate-signup")
         apps.validate(dict(clean, snapshot_built=True), False, "duplicate-signup", cold=True)
         with self.assertRaises(ValueError):
             apps.validate(clean, False, "duplicate-signup", cold=True)
-        for bad in ({"stale": True}, {"snapshot_built": True}, {"changed": True}):
+        for bad in ({"stale": True}, {"snapshot_built": True}, {"changed": True},
+                    {"diff": dict(clean["diff"], calls=[{}])}):
             with self.assertRaises(ValueError):
                 apps.validate(dict(clean, **bad), False, "duplicate-signup")
         for side in ("base", "branch"):
@@ -68,17 +70,30 @@ class ApplicationTests(unittest.TestCase):
 
     def test_planted_changes_require_specific_evidence(self):
         def missing(kind, path):
-            return {"change": "only_in_a", "a": {"service": "stripe", "kind": kind, "path": path}}
+            return {"change": "only_in_a", "a": {"service": "stripe", "kind": kind, "path": path,
+                                                 "method": "POST", "status": 200}}
 
-        diff = {"calls": [missing("request", "/v1/refunds"), missing("webhook", "/webhooks/stripe")],
+        diff = {"equal": False, "stale": False,
+                "calls": [missing("request", "/v1/refunds"), missing("webhook", "/webhooks/stripe")],
                 "emails": [{"change": "only_in_a", "a": {"subject": "Refund issued"}}]}
-        self.assertTrue(apps.planted_change(False, diff))
+        diff["calls"][1]["a"]["request"] = {"type": "charge.refunded"}
+        self.assertTrue(apps.booking_diff_ok(diff, True))
+        for extra in ({"calls": diff["calls"] * 2}, {"emails": diff["emails"] * 2},
+                      {"database": [{}]}, {"other_provider": [{}]}, {"equal": True}, {"stale": True}):
+            with self.subTest(extra=extra):
+                self.assertFalse(apps.booking_diff_ok(dict(diff, **extra), True))
+        wrong = deepcopy(diff)
+        wrong["calls"][1]["a"]["request"]["type"] = "charge.succeeded"
+        self.assertFalse(apps.booking_diff_ok(wrong, True))
+        wrong = deepcopy(diff)
+        wrong["emails"][0]["change"] = "only_in_b"
+        self.assertFalse(apps.booking_diff_ok(wrong, True))
         diff["calls"].pop()
-        self.assertFalse(apps.planted_change(False, diff))
+        self.assertFalse(apps.booking_diff_ok(diff, True))
         responses = [{"fields": [{"text": '- "@context": "https://schema.org"'}]}] * 11
-        self.assertTrue(apps.planted_change(True, {"responses": responses}))
+        self.assertTrue(apps.ghost_change({"responses": responses}))
         responses[3] = {"fields": [{"text": "unrelated"}]}
-        self.assertFalse(apps.planted_change(True, {"responses": responses}))
+        self.assertFalse(apps.ghost_change({"responses": responses}))
 
     def test_seed_and_storage_compatibility(self):
         report = {"schema": 1, "suite": "test", "environment": {"storage": "ssd"}, "iterations": 1,

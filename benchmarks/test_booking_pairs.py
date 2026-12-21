@@ -9,6 +9,47 @@ import booking_pairs as pairs
 
 
 class BookingPairsTests(unittest.TestCase):
+    def test_large_check_budget_is_independent_of_speedup_and_saved_diff(self):
+        for before, after, tenfold, gap in [(80000, 8000, True, 1000), (10000, 7000, False, 0)]:
+            samples = [{"before": {"wall_ms": before, "saved_ms": 20},
+                        "after": {"wall_ms": after, "saved_ms": 1}}]
+            summary = pairs.summarize(samples, large=True)
+            self.assertEqual(summary["wall_ms"]["met_10x"], tenfold)
+            self.assertEqual(summary["latency"], {"target_ms": 7000, "gap_ms": gap, "met": gap == 0})
+            self.assertNotIn("latency", pairs.summarize(samples))
+
+    @patch("booking_pairs.apps.validate")
+    @patch("booking_pairs.bench.cli")
+    def test_refund_trial_checks_the_retained_pair(self, cli, validate):
+        arm = dict(run=1, stale=False, stray_requests=[])
+        check = dict(kept=True, cost={"forks_created": 2}, base=dict(arm, fork="a"), branch=dict(arm, fork="b"))
+        saved = dict(a="a", b="b", stale=False, equal=True, calls=[], emails=[])
+        cli.side_effect = [(3, check), (1, saved), (1, {}), (3, check), (1, saved)]
+        self.assertEqual(pairs.refund_trial("bin", "app", "app", "store", set()), {"wall_ms": 3, "saved_ms": 1})
+        self.assertEqual(cli.call_args_list[1].args[3:], (["diff", "a", "b"], 0))
+        self.assertEqual(cli.call_args_list[2].args[3], ["rm", "a", "b"])
+        # A saved comparison that loses a change must fail even if check found it.
+        with self.assertRaisesRegex(ValueError, "saved"):
+            pairs.refund_trial("bin", "app", "altered", "store", set())
+        self.assertEqual(cli.call_args.args[3:], (["diff", "a", "b"], 1))
+        validate.assert_called_with(check, False, "default", True)
+
+    @patch("booking_pairs.apps.prepare_booking", return_value=("app", "changed"))
+    @patch("booking_pairs.snapshot_identity", return_value={"sha256": "seed"})
+    @patch("booking_pairs.trial", return_value=({"wall_ms": 9000}, {}))
+    @patch("booking_pairs.refund_trial")
+    def test_refunds_repeat_both_inputs_after_warmup(self, trial, cold, identity, prepare):
+        trial.side_effect = [{"wall_ms": ms, "saved_ms": 1} for ms in (9000, 5000, 7000) for _ in range(4)]
+        with redirect_stderr(io.StringIO()):
+            report = pairs.compare_refunds("booking-128x", {"before": "a", "after": "b"}, 2)
+        self.assertEqual(cold.call_count, 2)
+        self.assertEqual([(c.args[0], c.args[2]) for c in trial.call_args_list],
+                         [(binary, code) for order in ("ab", "ba", "ab")
+                          for code in ("app", "changed") for binary in order])
+        for case in ("clean", "missing_refund"):
+            self.assertEqual(report["summary"][case]["after"]["wall_ms"]["median"], 6000)
+            self.assertTrue(report["summary"][case]["latency"]["met"])
+
     def test_pool_cost_belongs_to_each_sample(self):
         def sample(wall, prep):
             return {"wall_ms": wall, "with_prep_ms": wall + prep, "pool_prep_ms": prep}
