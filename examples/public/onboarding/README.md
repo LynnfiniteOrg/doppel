@@ -1,5 +1,10 @@
 # From `doppel init` to a real diff
 
+To see what `doppel init --dry-run` detects without starting an app, compare
+the [django CMS and Healthchecks setup previews](django-previews/README.md).
+
+## Run the Rails, Django and Next.js examples
+
 Run one or all three apps with Go and a Linux Docker engine with BuildKit.
 From the doppel repository root, in a POSIX shell, build the CLI for the
 engine's architecture (shown for amd64).
