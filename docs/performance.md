@@ -44,6 +44,7 @@ python scripts/bench-queue.py --jobs 75000 "$work/before" "$work/after"
 python scripts/bench-smtp.py --messages 2500 "$work/before" "$work/after"
 node scripts/bench-setup-clock.mjs "$work/before" "$work/after"
 node scripts/bench-live-clock.mjs "$work/before" "$work/after"
+python scripts/bench-scenario-requests.py "$work/before" "$work/after"
 ```
 
 - **Booking with history** scales the number of rooms, users and bookings in a disposable copy of the demo. Both engines use the same installed SDKs and share the prepared bundle when available. The script disables early scenario startup for compatibility. Scale 20 produces 320,240 rows and scale 64 produces 1,024,768. The script prepares one snapshot and times `check --control=off` on two fresh forks. It compares coverage and call counts, then reads the same candidate-created pair of saved forks with both binaries and verifies the complete JSON reports. It also checks for the missing slot release after cancellation.
@@ -51,6 +52,7 @@ node scripts/bench-live-clock.mjs "$work/before" "$work/after"
 - **Queue transfers** moves jobs from a ready list to a busy list through the Upstash fake. The scenario checks each returned job and the complete destination order.
 - **SMTP** sends a newsletter through the local SMTP fake. The check must record every delivery on both sides and find no difference.
 - **Setup clock** measures the original million-read snapshot workload. A seed script uses the fixed time to filter one million synthetic credit records and writes 1,000 balances. Both builds must produce identical SQLite files and setup logs. The baseline at `09ccc23` already includes the fixed-time setup optimization.
+- **Scenario requests** measures what doppel adds to one scenario request. A Node app answers from memory, and each build checks a scenario of one request and a scenario of 1,024. The script reports the difference in `scenario_ms` per extra request and rejects changed calls, coverage or output.
 - **Live clock** times `run` on fresh forks. One million reads occur during startup and another million span ten advancing requests. The scenario verifies each timestamp. Platforms without a matching native clock mapping use the file reader.
 
 ## Storage and interpretation
