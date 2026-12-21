@@ -97,12 +97,19 @@ DOPPEL_EPHEMERAL_DIR=/dev/shm doppel check --code ../branch
 
 - doppel creates `doppel-<uid>` in the directory with mode `0700`, and one subdirectory and lock file per check, named after a hash of the store path and a random token. Several stores and several concurrent checks can share the directory. If `doppel-<uid>` belongs to another user or is readable by others, the setting is not used.
 - Each fork is copied there only if the filesystem then still has a tenth of its size free, plus a quarter of the fork's size, at least 64 MiB, for the run's own writes. Copies already in progress count. A fork that does not fit is created in the store as usual, so one check can use both places.
-- The setting applies to forks that `check` copies from a SQLite snapshot. Forks claimed from a pool stay in the store, and so do all forks of a store that clones files copy-on-write, and `pool warm`, `fork` and `run` ignore the setting, because their forks can live long. PostgreSQL forks stay in the store: their clusters already run without synchronous writes, and a data directory takes more memory than the database it holds.
+- The setting applies to forks that `check` copies from a SQLite snapshot. Forks claimed from a pool stay in the store, as do all forks of a store that clones files copy-on-write. `pool warm`, `fork` and `run` ignore the setting, because their forks can live long. PostgreSQL forks stay in the store: their clusters already run without synchronous writes, and a data directory takes more memory than the database it holds.
 - `check --keep` creates its forks in the store. When a check keeps forks because a scenario could not run, the check was interrupted or a fork could not be removed, doppel copies them into the store before it reports them, and `diff`, `run`, `fork` and `rm` use them like any other fork. Run directories in the report always name the fork's place in the store.
 - The check removes its directory on every exit, including after SIGINT or SIGTERM. A process killed outright leaves its directory behind. The next check that uses the setting, or `prune`, removes directories whose lock no process holds, without touching other checks that are still running.
 - If the directory is missing, relative or unusable, or on a system other than Linux, the check adds a warning and uses the store. The setting is not passed into `runtime.image` containers.
 
 While a check runs, its forks in that directory do not appear in `doppel list` or in the dashboard's live runs, and another doppel process cannot open them. The forks use memory until they are removed. A run that fills the filesystem fails as it would on a full disk. Report timings with the setting separately from default results.
+
+The following figures come from `bench-history.mjs` on the reference host described below, with Node.js 26.15 and an ext4 SSD store without reflinks. Medians of alternating pairs; the slowest ephemeral runs took 557 ms and 698 ms. Each row compares the same build with and without `DOPPEL_EPHEMERAL_DIR=/dev/shm`. The last column puts the whole store in `/dev/shm` without the setting, for reference.
+
+| Booking rows | Pairs | Store | `/dev/shm` forks | Store in `/dev/shm` |
+| ---: | ---: | ---: | ---: | ---: |
+| 1,024,768 | 7 | 614 ms | 540 ms | 541 ms |
+| 2,049,536 | 5 | 946 ms | 675 ms | 675 ms |
 
 ## Measurements for issue 22
 
