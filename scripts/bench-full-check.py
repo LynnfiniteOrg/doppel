@@ -40,8 +40,8 @@ class Trial:
         result, wall = self.invoke("snapshot", "base")
         self.preparation = {"snapshot_ms": wall, "snapshot_bytes": result.get("disk_bytes")}
 
-    def measure(self, scenario, parallel, reference, cold_node_cache=False):
-        args = ["check", "--code", ".", "--scenario", scenario, "--control=off"]
+    def measure(self, scenario, parallel, reference, cold_node_cache=False, control="off"):
+        args = ["check", "--code", ".", "--scenario", scenario, f"--control={control}"]
         if cold_node_cache:
             shutil.rmtree(self.store / "shims" / "node-cache", ignore_errors=True)
         if parallel:
@@ -54,14 +54,15 @@ class Trial:
         require(not result["snapshot_built"] and not result["stale"], "unexpected snapshot change")
         require(result["scenarios"] and not result["kept"] and not result["changed"], "unexpected check result")
         cost = result["cost"]
-        expected = len(result["scenarios"]) * 2
+        sides = ("base", "branch", "control") if control == "always" else ("base", "branch")
+        expected = len(result["scenarios"]) * len(sides)
         require(cost["forks_created"] == expected, "unexpected fork count")
         require(cost.get("pooled_forks", 0) == self.pool, "unexpected pool usage")
-        require(self.pool in (0, expected), f"set --{self.name}-pool to two forks per scenario")
+        require(self.pool in (0, expected), f"set --{self.name}-pool to {len(sides)} forks per scenario")
         observed = {}
         for item in result["scenarios"]:
             require(item["diff"]["equal"] and not item["changed"], f"changed scenario {item['name']}")
-            for side in ("base", "branch"):
+            for side in sides:
                 arm = item[side]
                 label = f"{item['name']}/{side}"
                 require(arm["ok"] and not arm["exit_code"] and not arm["stale"], f"failed {label}")
@@ -97,10 +98,11 @@ def main():
         parser.add_argument(name, type=Path, help="path to the doppel binary")
         parser.add_argument(f"--{name}-project", type=Path, required=True)
         parser.add_argument(f"--{name}-store-parent", type=Path)
-        parser.add_argument(f"--{name}-pool", type=int, default=0, help="refill two fresh forks per scenario before timing")
+        parser.add_argument(f"--{name}-pool", type=int, default=0, help="refill fresh forks before timing")
     parser.add_argument("--config", default="doppel.json")
     parser.add_argument("--scenario", default="all")
     parser.add_argument("--iterations", type=int, default=5)
+    parser.add_argument("--control", choices=("off", "always"), default="off")
     parser.add_argument("--parallel", type=int)
     parser.add_argument("--cold-node-cache", action="store_true", help="empty each store's Node compile cache before every check")
     args = parser.parse_args()
@@ -118,11 +120,12 @@ def main():
         reference = None
         for i in range(args.iterations + 1):
             for trial in (trials if i % 2 == 0 else reversed(trials)):
-                observed = trial.measure(args.scenario, args.parallel, reference, args.cold_node_cache)
+                observed = trial.measure(args.scenario, args.parallel, reference, args.cold_node_cache, args.control)
                 if reference is None:
                     reference = observed
         report = {trial.name: trial.report() for trial in trials}
         report["scenario"] = args.scenario
+        report["control"] = args.control
         report["calls"] = {name: value["calls"] for name, value in reference.items()}
         report["reduction_percent"] = round(100 * (1 - report["after"]["median_ms"] / report["before"]["median_ms"]), 2)
         report["reduction_with_prep_percent"] = round(
