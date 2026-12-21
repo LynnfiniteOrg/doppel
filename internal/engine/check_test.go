@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/LynnfiniteOrg/doppel/internal/config"
+	"github.com/LynnfiniteOrg/doppel/internal/diff"
 )
 
 func TestLateControlForkUsesTheChecksBuild(t *testing.T) {
@@ -410,5 +411,37 @@ func TestCheckFinishesItsHistoryBeforeItReturns(t *testing.T) {
 		if found != 1 {
 			t.Fatalf("scenario %s: diff warnings = %q, want one about comparison history", s.Name, s.Diff.Warnings)
 		}
+	}
+}
+
+func TestCheckSavesComparisonsInScenarioOrder(t *testing.T) {
+	p := newStore(t)
+	saves := &comparisonSaves{p: p, reports: make([]*savedComparison, 4)}
+	count := func() int {
+		entries, _ := os.ReadDir(filepath.Join(p.Store, "history", "comparisons"))
+		return len(entries)
+	}
+	report := func(name string) *diff.Report { return &diff.Report{A: name, B: name + "-branch", Equal: true} }
+	saves.done(1, report("b"), time.Millisecond)
+	if n := count(); n != 0 {
+		t.Fatalf("saved %d comparisons before the first scenario finished", n)
+	}
+	saves.done(0, report("a"), time.Millisecond)
+	if n := count(); n != 2 {
+		t.Fatalf("saved %d comparisons, want 2", n)
+	}
+	saves.done(3, report("d"), time.Millisecond)
+	if n := count(); n != 2 {
+		t.Fatalf("saved %d comparisons past an unfinished scenario", n)
+	}
+	saves.done(2, nil, 0)
+	if n := count(); n != 3 {
+		t.Fatalf("saved %d comparisons, want 3", n)
+	}
+	late := &comparisonSaves{p: p, reports: make([]*savedComparison, 2)}
+	late.done(1, report("f"), time.Millisecond)
+	late.flush()
+	if n := count(); n != 4 {
+		t.Fatalf("flush saved %d comparisons in all, want 4", n)
 	}
 }

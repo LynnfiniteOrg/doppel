@@ -13,6 +13,7 @@ import (
 	"path/filepath"
 	"regexp"
 	"runtime"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -361,7 +362,12 @@ func (p *Project) Check(ctx context.Context, o CheckOptions) (*CheckResult, erro
 	}
 	same := sameCheckout(baseConfig.Dir, branchConfig.Dir)
 	shared := baseConfig.Run.NeedsCheckoutLock() || same && branchConfig.Run.NeedsCheckoutLock()
-	cr := &checkRun{o: o, snap: snap, same: same, baseCheckout: newCheckout(shared), keeper: &forkKeeper{toFork: len(runnable) - firstWave}, disks: disks}
+	cr := &checkRun{o: o, snap: snap, same: same, baseCheckout: newCheckout(shared), keeper: &forkKeeper{toFork: len(runnable) - firstWave}, disks: disks, saves: &comparisonSaves{p: p, reports: make([]*savedComparison, len(picks))}}
+	for i := range picks {
+		if !slices.Contains(runnable, i) {
+			cr.saves.done(i, nil, 0)
+		}
+	}
 	cr.snapCache = pgCache
 	if len(runnable) > 0 && snap.State.Type == "sqlite" {
 		cr.snapCache, _ = p.prepareSnapshot(ctx, snap)
@@ -430,11 +436,13 @@ func (p *Project) Check(ctx context.Context, o CheckOptions) (*CheckResult, erro
 				s.DurationMS = time.Since(started).Milliseconds()
 			})
 		} else {
+			cr.saves.done(i, nil, 0)
 			<-slots
 		}
 		remove(held)
 	}
 	wg.Wait()
+	cr.saves.flush()
 	remove(cr.keeper.drain())
 	for i, err := range cleanupErrs {
 		if err != nil {
@@ -481,11 +489,6 @@ func (p *Project) Check(ctx context.Context, o CheckOptions) (*CheckResult, erro
 				res.Scenarios[i].Diff.Expectations = each[j]
 				res.Scenarios[i].Expectations = each[j]
 			}
-		}
-	}
-	for i := range res.Scenarios {
-		if s := &res.Scenarios[i]; s.Diff != nil {
-			p.saveComparison(s.Diff, outcomes[i].took)
 		}
 	}
 	p.history.wait()
@@ -724,6 +727,8 @@ func forkScenario(s *ScenarioCheckResult, f checkFork, control string, fork func
 type checkRun struct {
 	o CheckOptions
 
+	saves *comparisonSaves
+
 	snap      *SnapshotMeta
 	snapCache *preparedSnapshot
 
@@ -731,6 +736,44 @@ type checkRun struct {
 	baseCheckout, branchCheckout *checkout
 	keeper                       *forkKeeper
 	disks                        *diskTracker
+}
+
+type savedComparison struct {
+	report *diff.Report
+	took   time.Duration
+}
+
+type comparisonSaves struct {
+	p       *Project
+	mu      sync.Mutex
+	reports []*savedComparison
+	next    int
+}
+
+func (c *comparisonSaves) done(i int, report *diff.Report, took time.Duration) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.reports[i] = &savedComparison{report, took}
+	for c.next < len(c.reports) && c.reports[c.next] != nil {
+		c.save(c.reports[c.next])
+		c.next++
+	}
+}
+
+func (c *comparisonSaves) flush() {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	for ; c.next < len(c.reports); c.next++ {
+		if c.reports[c.next] != nil {
+			c.save(c.reports[c.next])
+		}
+	}
+}
+
+func (c *comparisonSaves) save(s *savedComparison) {
+	if s.report != nil {
+		c.p.saveComparison(s.report, s.took)
+	}
 }
 
 type diskHooks struct {
@@ -978,6 +1021,7 @@ func (p *Project) checkScenario(ctx context.Context, cr *checkRun, i int, s *Sce
 		}
 	}
 	defer func() {
+		cr.saves.done(i, s.Diff, out.took)
 		finalizeCost()
 		s.Kept = len(s.Forks) > 0 && (o.Keep || err != nil)
 		if s.Kept || cr.keeper.hold(i, s.Forks) {
