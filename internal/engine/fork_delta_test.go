@@ -1,11 +1,15 @@
 package engine
 
 import (
+	"bytes"
 	"crypto/sha256"
 	"encoding/json"
+	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"reflect"
+	"runtime"
 	"strings"
 	"testing"
 	"time"
@@ -198,4 +202,143 @@ func TestUncacheableChanges(t *testing.T) {
 			t.Errorf("accepted %s", name)
 		}
 	}
+}
+
+func TestDeltaSignatureParallelDeterminismAndSingleByteEdits(t *testing.T) {
+	dir := t.TempDir()
+	stateDir := filepath.Join(dir, "state")
+	if err := os.MkdirAll(filepath.Join(stateDir, "sub"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	files := []string{
+		"data.db",
+		"data.db-wal",
+		"data.db-shm",
+		"auxiliary.db",
+		"auxiliary.db-wal",
+		filepath.Join("sub", "extra.db"),
+	}
+	for i, rel := range files {
+		payload := bytes.Repeat([]byte{byte('a' + i)}, 4096*(i+1)+17)
+		if err := os.WriteFile(filepath.Join(stateDir, rel), payload, 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	st := config.State{Type: "sqlite"}
+
+	prev := runtime.GOMAXPROCS(1)
+	serialSig, err := deltaSignature(dir, st)
+	runtime.GOMAXPROCS(prev)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for i := range 8 {
+		got, err := deltaSignature(dir, st)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got != serialSig {
+			t.Fatalf("iteration %d: parallel signature %s != serial %s", i, got, serialSig)
+		}
+	}
+
+	for _, rel := range files {
+		p := filepath.Join(stateDir, rel)
+		info, err := os.Stat(p)
+		if err != nil {
+			t.Fatal(err)
+		}
+		orig, err := os.ReadFile(p)
+		if err != nil {
+			t.Fatal(err)
+		}
+		mut := bytes.Clone(orig)
+		mut[len(mut)/2] ^= 0x01
+		if err := os.WriteFile(p, mut, 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Chtimes(p, info.ModTime(), info.ModTime()); err != nil {
+			t.Fatal(err)
+		}
+		changedSig, err := deltaSignature(dir, st)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if changedSig == serialSig {
+			t.Fatalf("single-byte edit in %s was not detected", rel)
+		}
+		if err := os.WriteFile(p, orig, 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Chtimes(p, info.ModTime(), info.ModTime()); err != nil {
+			t.Fatal(err)
+		}
+		restoredSig, err := deltaSignature(dir, st)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if restoredSig != serialSig {
+			t.Fatalf("restored signature mismatch for %s", rel)
+		}
+	}
+}
+
+func TestDeltaSignatureBudgetBounds(t *testing.T) {
+	st := config.State{Type: "sqlite"}
+
+	t.Run("ghost-sized-accepted", func(t *testing.T) {
+		s := &SnapshotMeta{Path: t.TempDir(), Name: "base", State: st, CreatedAt: time.Now().UTC()}
+		f := &ForkMeta{Path: t.TempDir(), Runs: 1, CreatedAt: time.Now().UTC()}
+		for _, dir := range []string{s.Path, f.Path} {
+			if err := os.Mkdir(filepath.Join(dir, "state"), 0o700); err != nil {
+				t.Fatal(err)
+			}
+			dbPath := filepath.Join(dir, "state", "ghost.db")
+			file, err := os.Create(dbPath)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := file.Truncate(24 << 20); err != nil {
+				file.Close()
+				t.Fatal(err)
+			}
+			if err := file.Close(); err != nil {
+				t.Fatal(err)
+			}
+		}
+		want := diff.Changes{"posts": {Key: []string{"id"}, Changes: map[string]diff.Change{
+			"[\"p1\"]": {Kind: "insert", After: state.Row{"id": "p1"}},
+		}}}
+		if !writeForkDelta(s, f, want) {
+			t.Fatal("expected 24 MiB SQLite fork delta to be cached")
+		}
+		got := readForkDelta(s, f, func() (string, error) { return deltaSignature(s.Path, s.State) })
+		if got == nil || !reflect.DeepEqual(got.Changes, want) {
+			t.Fatalf("failed reading 24 MiB cached fork delta: %#v", got)
+		}
+	})
+
+	t.Run("over-budget-rejected", func(t *testing.T) {
+		dir := t.TempDir()
+		stateDir := filepath.Join(dir, "state")
+		if err := os.Mkdir(stateDir, 0o700); err != nil {
+			t.Fatal(err)
+		}
+		for i := range 2 {
+			file, err := os.Create(filepath.Join(stateDir, fmt.Sprintf("part%d.db", i)))
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := file.Truncate(maxDeltaSignatureBytes/2 + 1); err != nil {
+				file.Close()
+				t.Fatal(err)
+			}
+			if err := file.Close(); err != nil {
+				t.Fatal(err)
+			}
+		}
+		if _, err := deltaSignature(dir, st); !errors.Is(err, errStateDumpTooLarge) {
+			t.Fatalf("expected errStateDumpTooLarge, got %v", err)
+		}
+	})
 }
