@@ -30,6 +30,12 @@ type Monitor struct {
 	closed  bool
 	wg      sync.WaitGroup
 	dir     string
+	watch   *dirWatch
+
+	scan       sync.Mutex
+	settled    bool
+	settledGen int
+	listings   atomic.Int64
 }
 
 type conn struct {
@@ -91,8 +97,11 @@ func (m *Monitor) Close() error {
 	m.wg.Wait()
 	m.cleanup()
 	m.mu.Lock()
-	dir := m.dir
+	dir, watch := m.dir, m.watch
 	m.mu.Unlock()
+	if watch != nil {
+		watch.close()
+	}
 	if dir != "" {
 		os.RemoveAll(dir)
 	}
@@ -108,17 +117,34 @@ func (m *Monitor) AnnounceDir() (string, error) {
 			return "", err
 		}
 		m.dir = dir
+		m.watch = watchDir(dir)
 	}
 	return m.dir, nil
 }
 
-func (m *Monitor) starting(live map[string]bool) []string {
+func (m *Monitor) starting(live map[string]bool, gen int) []string {
 	m.mu.Lock()
-	dir := m.dir
+	dir, watch := m.dir, m.watch
 	m.mu.Unlock()
 	if dir == "" {
 		return nil
 	}
+	if watch != nil {
+		m.scan.Lock()
+		defer m.scan.Unlock()
+		if !watch.changed() && m.settled && m.settledGen == gen {
+			return nil
+		}
+	}
+	out := m.list(dir, live)
+	if watch != nil {
+		m.settled, m.settledGen = len(out) == 0, gen
+	}
+	return out
+}
+
+func (m *Monitor) list(dir string, live map[string]bool) []string {
+	m.listings.Add(1)
 	entries, err := os.ReadDir(dir)
 	if err != nil {
 		return nil
@@ -349,8 +375,17 @@ func (m *Monitor) snapshot() ([]*conn, int, chan struct{}) {
 func (m *Monitor) Connected() int { return len(m.connected()) }
 
 func (m *Monitor) connected() map[string]bool {
+	live, _ := m.view()
+	return live
+}
+
+func (m *Monitor) view() (map[string]bool, int) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
+	return m.connectedLocked(), m.gen
+}
+
+func (m *Monitor) connectedLocked() map[string]bool {
 	out := make(map[string]bool, len(m.conns))
 	for c := range m.conns {
 		select {
@@ -421,7 +456,7 @@ func (m *Monitor) waitUntil(deadline time.Time, onTimeout func([]*conn) Result) 
 	confirmed := false
 	for {
 		conns, gen, changed := m.snapshot()
-		if len(conns) == 0 && len(m.starting(m.connected())) == 0 {
+		if len(conns) == 0 && len(m.starting(m.view())) == 0 {
 			return Result{Idle: true}
 		}
 		var replies []reply
@@ -431,8 +466,8 @@ func (m *Monitor) waitUntil(deadline time.Time, onTimeout func([]*conn) Result) 
 				return onTimeout(conns)
 			}
 		}
-		live := m.connected()
-		waiting := len(m.starting(live)) > 0
+		live, liveGen := m.view()
+		waiting := len(m.starting(live, liveGen)) > 0
 		for _, r := range replies {
 			for _, ch := range r.Children {
 				if !live[ch.Key] {
@@ -587,7 +622,7 @@ func (m *Monitor) collectNotIdle(conns []*conn, diagDeadline time.Time, stop <-c
 		}()
 	}
 	wg.Wait()
-	for _, key := range m.starting(m.connected()) {
+	for _, key := range m.starting(m.view()) {
 		if !listed[key] {
 			add("process " + key + " has started and not yet connected to doppel")
 		}
