@@ -129,12 +129,6 @@ func tracer(v string) {
 		os.Exit(127)
 	}
 	unix.CloseOnExec(sock)
-	sigCh := make(chan os.Signal, 8)
-	signal.Notify(sigCh)
-	go func() {
-		for range sigCh {
-		}
-	}()
 	self, err := os.Executable()
 	if err != nil {
 		_ = unix.Sendmsg(sock, []byte("S"+err.Error()), nil, nil, 0)
@@ -186,6 +180,12 @@ func tracer(v string) {
 		_ = SendmsgRetry(sock, []byte("S"+err.Error()), nil)
 		os.Exit(127)
 	}
+	sigCh := make(chan os.Signal, 8)
+	signal.Notify(sigCh)
+	go func() {
+		for range sigCh {
+		}
+	}()
 	sockFile.Close()
 	syncReadFile.Close()
 	readyWriteFile.Close()
