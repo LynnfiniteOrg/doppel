@@ -711,9 +711,12 @@ if (outbound) {
   // Deterministic offline DNS results for routed hosts (including doppel-fake-* and enabled real
   // hosts) and app.host. Assigned from RFC 5737 TEST-NET-2/3/1 (IPv4) and RFC 3849 (IPv6) so SSRF
   // filters that block loopback, RFC1918, link-local and CGNAT pass without touching real DNS.
+  // An IPv6 address always has a colon. Asking net.isIPv6 only then keeps its large regular
+  // expression, which takes milliseconds to compile on first use, out of startup and out of
+  // connections to names and IPv4 addresses.
   const canonIP = (raw) => {
     let h = bare(raw);
-    if (net.isIPv6(h)) {
+    if (h.includes(":") && net.isIPv6(h)) {
       try { h = new URL(`http://[${h}]`).hostname.slice(1, -1); } catch {}
     }
     return h;
@@ -746,8 +749,11 @@ if (outbound) {
     usedV4.add(v4);
     let v = fnv1a("v6:" + host), v6;
     for (;;) {
-      const raw6 = `2001:db8:d099:${(v >>> 16).toString(16)}:${(v & 0xffff).toString(16)}::1`;
-      const cand = canonIP(raw6);
+      const high = v >>> 16, low = v & 0xffff;
+      const raw6 = `2001:db8:d099:${high.toString(16)}:${low.toString(16)}::1`;
+      // With both groups non-zero the address is already written the way a URL writes it: lower
+      // case, no leading zeros, and its only run of zero groups shortened. Otherwise ask.
+      const cand = high !== 0 && low !== 0 ? raw6 : canonIP(raw6);
       if (!usedV6.has(cand)) {
         v6 = cand;
         break;
@@ -876,14 +882,14 @@ if (outbound) {
     .filter(Boolean);
   const local = (host) => {
     host = host.toLowerCase().replace(/^\[(.*)\]$/, "$1").replace(/\.$/, "");
-    if (net.isIPv6(host)) {
+    if (host.includes(":") && net.isIPv6(host)) {
       // Canonicalize expanded loopback and IPv4-mapped IPv6 spellings. Scoped addresses may not
       // parse as URLs; those remain external and are refused below.
       try { host = new URL(`http://[${host}]`).hostname.slice(1, -1); } catch {}
     }
     if (/^::ffff:7f[0-9a-f]{2}:/.test(host)) return true;
     if (host === "localhost" || host.endsWith(".localhost") || host === "::1" || host === "::" || host === "0.0.0.0") return true;
-    if (net.isIP(host) && /^(::ffff:)?127\./.test(host)) return true;
+    if (/^(::ffff:)?127\./.test(host) && net.isIP(host)) return true;
     return noProxy.some((h) => h === "*" || host === h || host.endsWith("." + h));
   };
   // A name written with a trailing dot (api.stripe.com.) would be sent as an SNI that Go's TLS
@@ -956,7 +962,7 @@ if (outbound) {
       return Reflect.apply(connect, this, callback ? [moved, callback] : [moved]);
     }
     if ((!appHost || bare(host) !== appHost) && local(host)) return connect.apply(this, args);
-    const target = net.isIPv6(host) ? `[${host}]:${options.port}` : `${host}:${options.port}`;
+    const target = host.includes(":") && net.isIPv6(host) ? `[${host}]:${options.port}` : `${host}:${options.port}`;
     // The app's stable host reaches the app only from the app's own processes (the listener
     // redirect below); here it is refused like any other host, saying what to use instead.
     const why = appHost && bare(host) === appHost
