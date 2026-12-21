@@ -20,9 +20,9 @@ also support manual runs. Keep the check name in sync with the
 
 ## Linux PR jobs
 
-The `test-linux` matrix has 17 jobs. This trades extra runner minutes for a
-shorter wait when enough runners are available. The single `pr-check` still
-waits for every selected job.
+The `test-linux` matrix has 17 jobs. The single `pr-check` waits for every
+selected job. See the [Linux PR timing comparison](linux-pr-timings.md) for
+the measured wait, total runner use and how to compare other runs.
 
 - Jobs 0–2 split the output of `go list ./...` except the exact `./e2e`
   package. Job 0 also runs the Python tests.
