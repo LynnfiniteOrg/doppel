@@ -48,7 +48,8 @@ From an unchanged checkout with a reviewed config (see doppel help config)
   doppel snapshot
   doppel check --code . --json
   doppel check --code . --json
-  Verify exit 0 and changed=false, read warnings, and inspect coverage.endpoints.
+  Verify exit 0, changed=false, base.ok and branch.ok. Read warnings and inspect
+  coverage.endpoints.
   A scenario that fails on both sides exits 2. Read base.output and branch.output.
   For multiple scenarios inspect these fields under each scenarios[] entry.
   A passing health probe alone says nothing about the feature under test.
