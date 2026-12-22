@@ -47,6 +47,8 @@ type Proxy struct {
 	predicate state.PredicateChecker
 	inflight  atomic.Int32
 	reqAct    *record.Activity
+	marks     atomic.Int64
+	clock     func(number string) time.Time
 }
 
 func New(prefix, target string, transport http.RoundTripper, rec *record.Recorder, act *record.Activity, gate *record.Gate) *Proxy {
@@ -59,6 +61,8 @@ func New(prefix, target string, transport http.RoundTripper, rec *record.Recorde
 		},
 	}
 }
+
+func (p *Proxy) SetClock(reach func(number string) time.Time) { p.clock = reach }
 
 func (p *Proxy) SetHost(host string) { p.host = strings.ToLower(host) }
 
@@ -457,6 +461,7 @@ func (p *Proxy) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		p.serveInbox(w, r)
 		return
 	}
+	span := &record.Span{Start: int(p.marks.Add(1))}
 	p.reqAct.Begin()
 	defer p.reqAct.End()
 	if p.inflight.Load() == 0 {
@@ -505,13 +510,23 @@ func (p *Proxy) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			}
 		}
 	}
-	call := record.Call{Traffic: &record.Traffic{ProxyURL: "http://" + r.Host + p.prefix, Path: escapedPath, Query: r.URL.RawQuery, Headers: r.Header.Clone(), Body: reqBody}, Service: "app", Kind: record.Response, Method: r.Method, Path: path}
+	call := record.Call{Traffic: &record.Traffic{ProxyURL: "http://" + r.Host + p.prefix, Path: escapedPath, Query: r.URL.RawQuery, Headers: r.Header.Clone(), Body: reqBody}, Service: "app", Kind: record.Response, Method: r.Method, Path: path, Span: span}
 	call.Request = p.recorded(r.Header, reqBody, "request "+r.Method+" "+path)
 	if r.URL.RawQuery != "" {
 		call.Query = record.Form(r.URL.Query())
 	}
+	finish := func() {
+		if p.clock != nil {
+			span.To = p.clock("")
+		}
+		span.Finish = int(p.marks.Add(1))
+	}
+	if p.clock != nil {
+		span.From = p.clock(out.Header.Get(record.RequestHeader))
+	}
 	resp, err := p.client.Do(out)
 	if err != nil {
+		finish()
 		call.Status = http.StatusBadGateway
 		call.Response = "proxy: app did not answer"
 		p.rec.Add(call)
@@ -520,6 +535,7 @@ func (p *Proxy) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 	defer resp.Body.Close()
 	body, _ := io.ReadAll(resp.Body)
+	finish()
 	for k, vs := range resp.Header {
 		if !hopHeaders[k] && k != "Content-Length" {
 			w.Header()[k] = vs

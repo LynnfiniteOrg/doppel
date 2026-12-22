@@ -1,0 +1,13 @@
+{
+  "name": "parallel",
+  "state": { "type": "sqlite", "databases": ["app.db"] },
+  "env": { "DATABASE_PATH": "${DOPPEL_SQLITE_PATH}" },
+  "app": {
+    "command": ["node", "--experimental-sqlite", "--no-warnings", "parallel/server.mjs"],
+    "env": { "PORT": "${DOPPEL_PORT}" },
+    "ready": { "path": "/health", "timeout": "30s" }
+  },
+  "scenarios": {
+    "default": { "command": ["node", "--no-warnings", "parallel/scenario.mjs"] }
+  }
+}

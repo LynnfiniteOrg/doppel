@@ -11,6 +11,8 @@ import (
 	"strings"
 	"sync"
 	"time"
+
+	"github.com/LynnfiniteOrg/doppel/internal/record"
 )
 
 type entry struct {
@@ -25,6 +27,7 @@ type entry struct {
 	ids       map[int]bool
 	shape     string
 	where     string
+	span      *record.Span
 
 	canon     *string
 	leafCanon map[string]string

@@ -78,6 +78,13 @@ func (c *Clock) At(n int64) {
 	}
 }
 
+func (c *Clock) Reach(number string) time.Time {
+	if n, ok := Number(number); ok {
+		c.At(n)
+	}
+	return c.Now()
+}
+
 func (c *Clock) Env() map[string]string {
 	if c.step == 0 {
 		return nil

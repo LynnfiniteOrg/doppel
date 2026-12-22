@@ -26,6 +26,7 @@ type responseMeta struct {
 	kind       responseKind
 	bucket     string
 	orderLabel string
+	call       int
 }
 
 type eioPathPlan struct {
@@ -86,31 +87,36 @@ type parsedSSECall struct {
 }
 
 func (r *Report) compareResponses(a, b, c []map[string]any, aCalls, bCalls, cCalls []record.Call, haveControl bool) []ItemDiff {
-	if !haveControl || slices.EqualFunc(a, c, identicalObject) {
-		return r.compareItems("responses", a, b, c, haveControl, callIdentity)
-	}
-
 	aApp := appResponseCalls(aCalls)
 	bApp := appResponseCalls(bCalls)
+	plain := func() []ItemDiff {
+		return r.compareEntries("responses", itemEntries, a, b, c, haveControl, callIdentity, spansOf(aApp), spansOf(bApp))
+	}
+	if !haveControl || slices.EqualFunc(a, c, identicalObject) {
+		return plain()
+	}
 	cApp := appResponseCalls(cCalls)
 
 	eioPlans := r.detectEIOPlans(a, c)
 	ssePlans := r.detectSSEPlans(a, c, aApp, cApp, eioPlans)
 
-	aItems, aMeta := transformResponses(a, aApp, eioPlans, ssePlans)
-	cItems, cMeta := transformResponses(c, cApp, eioPlans, ssePlans)
-	bItems, bMeta := transformResponses(b, bApp, eioPlans, ssePlans)
+	timed := allTimed(aApp) && allTimed(bApp) && allTimed(cApp)
+	aItems, aMeta := transformResponses(a, aApp, eioPlans, ssePlans, timed)
+	cItems, cMeta := transformResponses(c, cApp, eioPlans, ssePlans, timed)
+	bItems, bMeta := transformResponses(b, bApp, eioPlans, ssePlans, timed)
 
 	hasRealtime := len(eioPlans) > 0 || len(ssePlans) > 0
 	hasEligibleAssets := anyStaticAsset(aMeta)
 
 	if !hasRealtime && !hasEligibleAssets {
-		return r.compareItems("responses", a, b, c, true, callIdentity)
+		return plain()
 	}
 
 	ea := realtimeItemEntries(aItems)
 	eb := realtimeItemEntries(bItems)
 	ec := realtimeItemEntries(cItems)
+	setSpans(ea, metaSpans(aMeta, aApp))
+	setSpans(eb, metaSpans(bMeta, bApp))
 
 	partner, ambiguous := r.learnWithPartners("responses", ea, ec, pathsCompatible)
 	r.noiseNames(func(e *entry, leaf string) string {
@@ -1113,11 +1119,18 @@ func staticAssetBucket(method, p string) (bucket, label string) {
 	return "asset:" + method + ":dir:" + dir, method + " " + dir + "/*"
 }
 
-func transformResponses(items []map[string]any, calls []record.Call, eioPlans map[string]*eioPathPlan, ssePlans map[string]*ssePathPlan) ([]map[string]any, []responseMeta) {
+func transformResponses(items []map[string]any, calls []record.Call, eioPlans map[string]*eioPathPlan, ssePlans map[string]*ssePathPlan, timed bool) ([]map[string]any, []responseMeta) {
 	out := make([]map[string]any, 0, len(items))
 	metas := make([]responseMeta, 0, len(items))
 	streamIDs := map[string]map[string]int{}
 	connections := map[string]int{}
+	add := func(call int, items []map[string]any, ms ...responseMeta) {
+		for i := range ms {
+			ms[i].call = call
+		}
+		out = append(out, items...)
+		metas = append(metas, ms...)
+	}
 	for i, item := range items {
 		var callPtr *record.Call
 		if i < len(calls) {
@@ -1128,8 +1141,7 @@ func transformResponses(items []map[string]any, calls []record.Call, eioPlans ma
 		if plan := eioPlans[p]; plan != nil {
 			if parsed, ok := parseEIOCall(item); ok {
 				unpacked, uMetas := unpackEIOCall(item, parsed, plan)
-				out = append(out, unpacked...)
-				metas = append(metas, uMetas...)
+				add(i, unpacked, uMetas...)
 				continue
 			}
 		}
@@ -1153,26 +1165,26 @@ func transformResponses(items []map[string]any, calls []record.Call, eioPlans ma
 						unpacked[j]["id_group"] = ids[event.id]
 					}
 				}
-				out = append(out, unpacked...)
-				metas = append(metas, uMetas...)
+				add(i, unpacked, uMetas...)
 				continue
 			}
 		}
 
 		meta := responseMeta{kind: respStrict}
 		if isStaticAsset(item, callPtr) {
-			method, _ := item["method"].(string)
-			bucket, label := staticAssetBucket(method, p)
-			meta = responseMeta{kind: respStaticAsset, bucket: bucket, orderLabel: label}
+			meta.kind = respStaticAsset
+			if !timed {
+				method, _ := item["method"].(string)
+				meta.bucket, meta.orderLabel = staticAssetBucket(method, p)
+			}
 		}
-		out = append(out, item)
-		metas = append(metas, meta)
+		add(i, []map[string]any{item}, meta)
 	}
 	segment := 0
 	for i, item := range out {
 		if metas[i].bucket != "" {
 			metas[i].bucket = strconv.Itoa(segment) + ":" + metas[i].bucket
-		} else if item["protocol"] == nil {
+		} else if item["protocol"] == nil && metas[i].kind == respStrict {
 			segment++
 		}
 	}

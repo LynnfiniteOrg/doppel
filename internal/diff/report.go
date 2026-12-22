@@ -116,6 +116,7 @@ func Compare(a, b, control *Side) *Report {
 	}
 	r.compareSetup(a, b)
 	r.compareDatabase(a, b, control)
+	r.findOverlapTimes(a, b)
 	r.compareFiles(a, b, control)
 	if !slices.EqualFunc(a.Calls, b.Calls, identicalCall) || control != nil && !slices.EqualFunc(a.Calls, control.Calls, identicalCall) {
 		r.compareCalls(a, b, control)
@@ -840,7 +841,7 @@ func ruleKey(item map[string]any) string {
 }
 
 func (r *Report) compareItems(section string, a, b, c []map[string]any, haveControl bool, identity func(map[string]any) string) []ItemDiff {
-	return r.compareEntries(section, itemEntries, a, b, c, haveControl, identity)
+	return r.compareEntries(section, itemEntries, a, b, c, haveControl, identity, nil, nil)
 }
 
 func identicalValue(a, b any) bool {
@@ -861,7 +862,7 @@ func identicalObject(a, b map[string]any) bool {
 	return (a == nil) == (b == nil) && maps.EqualFunc(a, b, identicalValue)
 }
 
-func (r *Report) compareEntries(section string, entries func([]map[string]any) []*entry, a, b, c []map[string]any, haveControl bool, identity func(map[string]any) string) []ItemDiff {
+func (r *Report) compareEntries(section string, entries func([]map[string]any) []*entry, a, b, c []map[string]any, haveControl bool, identity func(map[string]any) string, aSpans, bSpans []*record.Span) []ItemDiff {
 	learnNoise := haveControl && !slices.EqualFunc(a, c, identicalObject)
 	if !learnNoise {
 		for len(a) > 0 && len(b) > 0 && identicalObject(a[0], b[0]) {
@@ -872,6 +873,8 @@ func (r *Report) compareEntries(section string, entries func([]map[string]any) [
 		}
 	}
 	ea, eb := entries(a), entries(b)
+	setSpans(ea, aSpans[len(aSpans)-min(len(a), len(aSpans)):])
+	setSpans(eb, bSpans[len(bSpans)-min(len(b), len(bSpans)):])
 	if learnNoise {
 		r.learn(section, ea, entries(c), pathsCompatible)
 		r.noiseNames(func(e *entry, leaf string) string {
@@ -885,6 +888,7 @@ func (r *Report) compareEntries(section string, entries func([]map[string]any) [
 }
 
 func (r *Report) compareEntrySlices(section string, ea, eb []*entry, identity func(map[string]any) string) []ItemDiff {
+	ea, eb = r.arrangeOverlaps(ea, eb, identity)
 	n, m := len(ea), len(eb)
 	index := newSameIndex(eb)
 	sameAs := make([][]int, n)

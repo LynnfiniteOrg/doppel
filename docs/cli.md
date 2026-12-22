@@ -254,6 +254,14 @@ The `peak_disk_bytes` value is an estimate. Concurrent samples may share an in-p
 
 Pass `--scenario s1 --scenario s2` or `--scenario all` (with `--parallel N`) to check multiple scenarios in parallel on dedicated forks. Scenarios present only on `--code` warn instead of failing.
 
+### Requests that overlap
+
+A page often loads several files at once, and they can finish in any order. `check` and `diff` ignore the order of two responses unless one finished before the other started on one side and the reverse happened on the other. No control run is needed. When this matters, `noise` lists `responses: overlapping requests (order)`. Changed, missing and extra responses are still reported, and so are requests sent one after another in a new order.
+
+Overlapping requests can also change the times rows are saved with. `check` still reports those rows and exits 1, because a real bug can look the same. The diff's `warnings` then say `possible timing difference` and name the table.
+
+Runs recorded by older versions have no timing, so `diff` compares their responses in recorded order. For those runs, a control can still show that static assets arrive in any order.
+
 ### Control
 
 `--control` defaults to `off` (bare `--control` means `always`):
@@ -262,7 +270,7 @@ Pass `--scenario s1 --scenario s2` or `--scenario all` (with `--parallel N`) to 
 - `off`: skips control runs.
 Note: control runs cannot detect noise in `only_in_b` items that lack a counterpart in `a`.
 
-With a control run, doppel can compare Engine.IO polling packets and server-sent events individually. It reports volatile session IDs, keepalives, and ordering noise in `noise`. A reordered event stream must follow the base or control order. The comparison preserves SSE connection boundaries when base and control agree on the connection count. It also checks stable portions of variable event IDs and distinguishes repeated IDs from distinct IDs. Engine.IO packets with duplicate JSON keys fall back to the recorded HTTP exchange. For valid JSON objects, the order of keys does not affect equality. Static GET and HEAD assets can arrive in any order within a group when the control shows a reorder. Ordinary HTTP responses separate those groups and the event streams. A directory name such as `/assets/` alone does not make a document a static asset. Use `--control=off` to compare the recorded HTTP exchanges directly.
+With a control run, doppel can compare Engine.IO polling packets and server-sent events individually. It reports volatile session IDs, keepalives, and ordering noise in `noise`. A reordered event stream must follow the base or control order. The comparison preserves SSE connection boundaries when base and control agree on the connection count. It also checks stable portions of variable event IDs and distinguishes repeated IDs from distinct IDs. Engine.IO packets with duplicate JSON keys fall back to the recorded HTTP exchange. For valid JSON objects, the order of keys does not affect equality. Use `--control=off` to compare the recorded HTTP exchanges directly.
 
 ## list
 
