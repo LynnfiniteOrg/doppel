@@ -470,6 +470,8 @@ func (s *Set) ServeTLS(load func() (*certs.Authority, error), now time.Time) ([]
 
 func (s *Set) SteppingClock() { s.steps = true }
 
+func (s *Set) BeforeInbound(do func()) { s.host.BeforeInbound(do) }
+
 func (s *Set) SetApp(url string, transport http.RoundTripper) {
 	for _, f := range s.running {
 		if a, ok := f.(fake.AppAware); ok {

@@ -68,6 +68,7 @@ async function main() {
   out.http2 = await h2(p3, "7");
   out.http2compat = await h2(p4, "9");
   out.delivery = await call(http, p1, "/", "11.w1");
+  out.poll = await call(http, p1, "/", "12.p3");
   [out.first, out.second] = await Promise.all([call(http, p1, "/first", "13"), new Promise((r) => setTimeout(r, 30)).then(() => call(http, p1, "/second", "14"))]);
   out.after = { now: Date.now() };
   for (const s of [plain, secure, core, compat]) s.close();
@@ -109,7 +110,7 @@ func TestNodeShimRequestHeaderReadOnce(t *testing.T) {
 		t.Fatalf("%v: %s", err, raw)
 	}
 	at := func(n int) int64 { return base.UnixMilli() + int64(n)*step }
-	for name, n := range map[string]string{"http": "3", "https": "5", "http2": "7", "http2compat": "9", "delivery": "11.w1", "first": "13", "second": "14"} {
+	for name, n := range map[string]string{"http": "3", "https": "5", "http2": "7", "http2compat": "9", "delivery": "11.w1", "poll": "12.p3", "first": "13", "second": "14"} {
 		r := got[name]
 		if r.Seen {
 			t.Errorf("%s: the handler saw the header", name)

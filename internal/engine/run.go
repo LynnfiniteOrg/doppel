@@ -168,6 +168,10 @@ type RunResult struct {
 	Coverage *Coverage `json:"coverage,omitempty"`
 
 	Warnings []string `json:"warnings,omitempty"`
+
+	ticks     int64
+	step      time.Duration
+	unmatched []string
 }
 
 type preparedFork struct {
@@ -390,6 +394,7 @@ func (p *Project) run(ctx context.Context, c *config.Config, snap SnapshotMeta, 
 		return err
 	}
 	defer func() {
+		res.ticks, res.step = clk.Requests(), clk.Step()
 		if cerr := saveForkClock(fork, clk); err == nil && cerr != nil {
 			err = cerr
 		}
@@ -505,6 +510,7 @@ func (p *Project) run(ctx context.Context, c *config.Config, snap SnapshotMeta, 
 	if cerr != nil {
 		res.Warnings = append(res.Warnings, "load calls for coverage: "+cerr.Error())
 	}
+	res.unmatched = unmatchedReplays(calls)
 	var changes diff.Changes
 	res.Coverage, changes = coverageAndChanges(calls, fakes.ConfiguredServices(c.Fakes), beforeTables, afterTables, callsOK, beforeOK && afterOK)
 	if n == 1 && afterOK && (capture == nil || capture.keep) {
@@ -676,6 +682,10 @@ func (p *Project) runSession(ctx context.Context, c *config.Config, fork *ForkMe
 	}
 	defer mon.Close()
 	requests := record.NewRequests()
+	if clk.Steps() {
+		requests.KeepPollsApart()
+		fk.BeforeInbound(func() { clk.At(int64(requests.Next())) })
+	}
 	fk.SetApp(url, requests.Deliveries(toApp))
 	normalizeAddresses(rec, strings.TrimPrefix(url, "http://"), fk.Addresses())
 	l, err := net.Listen("tcp", "127.0.0.1:0")

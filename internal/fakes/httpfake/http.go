@@ -202,7 +202,7 @@ func (f *Fake) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			out = entries[i]
 			f.cursor[k] = i + 1
 		} else {
-			out = exchange{Status: 502, Headers: http.Header{"Content-Type": []string{"application/json"}}, Body: []byte(`{"error":"unmatched_http_request"}`)}
+			out = exchange{Status: 502, Headers: http.Header{"Content-Type": []string{"application/json"}}, Body: []byte(`{"error":"` + unmatched + `"}`)}
 		}
 	}
 	for name, values := range out.Headers {
@@ -297,4 +297,11 @@ func (f *Fake) recorded(h http.Header, body []byte, where string) any {
 		f.rec.Warn(f.service+" "+where, problem+", so it is recorded as sent")
 	}
 	return v
+}
+
+const unmatched = "unmatched_http_request"
+
+func Unmatched(c record.Call) bool {
+	reply, _ := c.Response.(map[string]any)
+	return strings.HasPrefix(c.Service, "http.") && c.Status == http.StatusBadGateway && reply["error"] == unmatched
 }

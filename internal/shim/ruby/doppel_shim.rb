@@ -1226,7 +1226,7 @@ module DoppelShim
 
       def self.begin_request(number, method, path)
         previous = Thread.current[:_doppel_request]
-        Thread.current[:_doppel_request] = number if number && number.match?(/\A\d+(?:\.w\d+)?\z/)
+        Thread.current[:_doppel_request] = number if number && number.match?(/\A\d+(?:\.[wp]\d+)?\z/)
         [previous, idle&.start("incoming request #{method} #{path.to_s[0, 120]}")]
       end
 

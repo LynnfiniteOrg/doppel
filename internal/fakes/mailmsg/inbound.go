@@ -20,9 +20,11 @@ import (
 	"strings"
 	"time"
 	"unicode/utf8"
+
+	"github.com/LynnfiniteOrg/doppel/internal/fakes/fake"
 )
 
-const InboundPath = "/_doppel/inbound"
+const InboundPath = fake.InboundPath
 
 const SentPath = "/_doppel/sent"
 

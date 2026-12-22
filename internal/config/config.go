@@ -172,7 +172,7 @@ func Load(path string) (*Config, error) {
 func Parse(data []byte, dir, label string) (*Config, error) {
 	dec := json.NewDecoder(bytes.NewReader(data))
 	dec.DisallowUnknownFields()
-	var c Config
+	c := Config{ClockStep: Duration{DefaultClockStep}}
 	if err := dec.Decode(&c); err != nil {
 		return nil, fmt.Errorf("%s: %w", label, err)
 	}
@@ -354,14 +354,17 @@ func checkInput(pattern string) error {
 	return nil
 }
 
-const MaxClockStep = 24 * time.Hour
+const (
+	DefaultClockStep = time.Second
+	MaxClockStep     = 24 * time.Hour
+)
 
 func checkClockStep(d time.Duration) error {
 	switch {
 	case d == 0:
 		return nil
 	case d < 0:
-		return fmt.Errorf("clock_step must be positive, such as \"1s\"")
+		return fmt.Errorf("clock_step must be positive, such as \"1s\", or \"0s\" for a fixed clock")
 	case d%time.Millisecond != 0:
 		return fmt.Errorf("clock_step %s must be a whole number of milliseconds", d)
 	case d > MaxClockStep:

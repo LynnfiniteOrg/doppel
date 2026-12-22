@@ -12,6 +12,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/LynnfiniteOrg/doppel/internal/fakes/mailgun"
 	"github.com/LynnfiniteOrg/doppel/internal/fakes/sms"
 	"github.com/LynnfiniteOrg/doppel/internal/fakes/stripe"
 	"github.com/LynnfiniteOrg/doppel/internal/record"
@@ -90,5 +91,48 @@ func TestWebhooksFromEveryFakeShareOneQueue(t *testing.T) {
 	want := "sms:sent sms:delivered stripe:payment_intent.succeeded sms:sent sms:delivered"
 	if got := strings.Join(seen, " "); got != want {
 		t.Fatalf("webhooks arrived as\n%s\nwant\n%s", got, want)
+	}
+}
+
+func TestInjectedEmailsMoveTheClockBeforeTheyAreSigned(t *testing.T) {
+	var got []string
+	app := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		r.ParseForm()
+		got = append(got, r.Form.Get("timestamp"))
+	}))
+	defer app.Close()
+	rec, err := record.Create(filepath.Join(t.TempDir(), "calls.jsonl"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer rec.Close()
+	var now atomic.Int64
+	clock := func() time.Time { return time.Unix(now.Load(), 0) }
+	set, err := Start(Configs{"mailgun": &mailgun.Config{InboundPath: "/inbound"}}, filepath.Join(t.TempDir(), "fakes"), clock, rec, record.NewActivity(), record.NewGate(), false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer set.Close()
+	set.SetApp(app.URL, nil)
+	set.BeforeInbound(func() { now.Add(1) })
+	var base string
+	for _, r := range set.Routes() {
+		if r[0] == "doppel-fake-mailgun:80" {
+			base = "http://" + r[1]
+		}
+	}
+	for range 2 {
+		resp, err := http.Post(base+"/_doppel/inbound", "application/json", strings.NewReader(`{"from":"a@example.com","to":"b@example.com","subject":"x","text":"x"}`))
+		if err != nil {
+			t.Fatal(err)
+		}
+		resp.Body.Close()
+		if resp, err = http.Get(base + "/_doppel/sent"); err != nil {
+			t.Fatal(err)
+		}
+		resp.Body.Close()
+	}
+	if want := "1 2"; strings.Join(got, " ") != want {
+		t.Fatalf("emails stamped %q, want %q", strings.Join(got, " "), want)
 	}
 }

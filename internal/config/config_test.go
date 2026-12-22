@@ -238,7 +238,7 @@ func TestClockStep(t *testing.T) {
 		want  time.Duration
 		valid bool
 	}{
-		{``, 0, true}, {`,"clock_step":"1s"`, time.Second, true}, {`,"clock_step":"500ms"`, 500 * time.Millisecond, true},
+		{``, DefaultClockStep, true}, {`,"clock":"2026-03-01T00:00:00Z"`, DefaultClockStep, true}, {`,"clock_step":"1s"`, time.Second, true}, {`,"clock_step":"500ms"`, 500 * time.Millisecond, true},
 		{`,"clock_step":"1ms"`, time.Millisecond, true}, {`,"clock_step":"24h"`, 24 * time.Hour, true},
 		{`,"clock_step":"0s"`, 0, true},
 		{`,"clock_step":"-1s"`, 0, false}, {`,"clock_step":"1500us"`, 0, false}, {`,"clock_step":"25h"`, 0, false},

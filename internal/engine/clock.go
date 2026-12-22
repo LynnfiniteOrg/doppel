@@ -61,9 +61,38 @@ func runClockBase(c *config.Config, snap SnapshotMeta, fork *ForkMeta) (time.Tim
 		if err != nil {
 			return time.Time{}, fmt.Errorf("snapshot clock_end: %w", err)
 		}
-		return t, nil
+		start, err := time.Parse(time.RFC3339, snap.Clock)
+		if err != nil {
+			return time.Time{}, fmt.Errorf("snapshot clock: %w", err)
+		}
+		return c.ClockTime().Add(t.Sub(start)), nil
 	}
 	return c.ClockTime(), nil
+}
+
+func clockDrift(s *ScenarioCheckResult) string {
+	if !s.Changed || s.Base == nil || s.Branch == nil || !s.Base.OK || !s.Branch.OK {
+		return ""
+	}
+	if s.Expectations != nil && s.Expectations.AsExpected {
+		return ""
+	}
+	if s.Base.step != s.Branch.step {
+		return fmt.Sprintf("scenario %q: clock_step is %s in base and %s in branch, so times differ for that reason alone. Use the same value in both doppel.json files.", s.Name, s.Base.step, s.Branch.step)
+	}
+	side, other, n := "branch", "base", s.Branch.ticks-s.Base.ticks
+	if n < 0 {
+		side, other, n = other, side, -n
+	}
+	if n == 0 {
+		return ""
+	}
+	times := "times"
+	if n == 1 {
+		times = "time"
+	}
+	step := s.Base.step
+	return fmt.Sprintf("scenario %q: requests moved the clock %d more %s in %s than in %s, so it ended %s ahead there. Times saved along the way can differ by more or less than that for no other reason. Check the differences that are not times first. See \"When request counts differ\" in docs/config.md.", s.Name, n, times, side, other, time.Duration(n)*step)
 }
 
 func saveForkClock(fork *ForkMeta, clk *clock.Clock) error {

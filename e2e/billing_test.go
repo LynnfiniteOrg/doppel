@@ -129,7 +129,7 @@ func TestStripeBillingLegacy(t *testing.T) {
 		}
 		for _, w := range []string{
 			`{"email":"ada@example.com","status":"active","trial_end":null,"card":"4242","attribution":"/pricing/"}`,
-			`{"email":"bob@example.com","status":"trialing","trial_end":1768813200,"card":"4242","attribution":"/pricing/"}`,
+			`{"email":"bob@example.com","status":"trialing","trial_end":1768813205,"card":"4242","attribution":"/pricing/"}`,
 			`"card":"visa 4242 (pm_doppel00000000000003)"`,
 		} {
 			if !strings.Contains(r.Output, w) {
@@ -148,7 +148,7 @@ func TestStripeBillingLegacy(t *testing.T) {
 		t.Fatalf("a different trial must show in the diff: %+v", d)
 	}
 	report, _ := e.doppel("diff", a.Fork, c.Fork)
-	for _, w := range []string{"trial_period_days", "1769418000"} {
+	for _, w := range []string{"trial_period_days", "1769418005"} {
 		if !strings.Contains(string(report), w) {
 			t.Fatalf("the diff lacks %q:\n%s", w, report)
 		}

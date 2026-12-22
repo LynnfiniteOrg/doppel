@@ -38,11 +38,11 @@ environment. Keys within the same map cannot reference each other. Unknown `DOPP
 in these fields are checked before startup. This check covers names only. Availability depends
 on the backend, phase and enabled fakes. Run `doppel help config` for an example.
 
-Key defaults: `state.databases: ["app.db"]`, `state.database: "app"`, `app.ready: {"path":"/","timeout":"60s"}` (or `tcp: true` or `log: "MARKER"` — set one), `app.idle: {"wait":true,"timeout":"2s"}`, `scenarios.<name>.timeout: "5m"`, `streams: "file"`.
+Key defaults: `state.databases: ["app.db"]`, `state.database: "app"`, `app.ready: {"path":"/","timeout":"60s"}` (or `tcp: true` or `log: "MARKER"` — set one), `app.idle: {"wait":true,"timeout":"2s"}`, `scenarios.<name>.timeout: "5m"`, `clock_step: "1s"`, `streams: "file"`.
 
 ## Snapshot inputs and staleness
 
-Snapshots record SHA-256 fingerprints of `state`, `env`, `runtime`, `runtime.env`, `snapshot.setup`, `snapshot.seed`, `snapshot.inputs`, `app.command`, `app.env`, `app.ready`, `fakes`, `clock`, `seed`, `streams`, and when set `files.dirs`, `app.host`, and `clock_step`. Excluded: `name`, `run.setup`, `scenarios`, and `app.idle`.
+Snapshots record SHA-256 fingerprints of `state`, `env`, `runtime`, `runtime.env`, `snapshot.setup`, `snapshot.seed`, `snapshot.inputs`, `app.command`, `app.env`, `app.ready`, `fakes`, `clock`, `seed`, `streams`, `clock_step` unless it is `"0s"`, and when set `files.dirs` and `app.host`. Excluded: `name`, `run.setup`, `scenarios`, and `app.idle`.
 
 Tracked files automatically include existing files named in `snapshot.setup`/`snapshot.seed`/`app.command` arguments (or in expanded user env vars) and any standard lockfiles (`package-lock.json`, `go.sum`, `Cargo.lock`, etc.) under the project root. Add indirect assets/templates/fixtures via `snapshot.inputs` relative paths or globs (symlinks outside or inside globs are skipped). Generated `DOPPEL_*` and proxy vars stay symbolic so dynamic ports/dirs don't cause rebuilds.
 
@@ -206,7 +206,27 @@ Node apps observe a stable deterministic `process.pid` (read via `process[Symbol
 
 ### A clock that steps
 
-`"clock_step": "1s"` (`1ms`–`24h`) advances the shared clock by that duration on every seed/scenario request to the app while keeping it fixed between requests. Use `clock_step` when apps have rate-limiter refill buckets, token TTLs, or time-based debounces.
+The app's clock starts at `clock` (default `2026-01-05T09:00:00Z`). It moves by `clock_step` (default `"1s"`, `1ms`–`24h`) just before each seed or scenario request reaches the app and stands still between requests, however long they take. Rows saved by requests sent one after another therefore get different times, in order. Code that picks the latest of those rows then has a clear answer. Rate limits, token expiry and debounces move on too.
+
+**Long scenarios can outlive a login.** With the default step, a 15-minute session expires after about 900 requests and a one-minute code after about 60, however short the real run is. Both sides then get the same `401`, and `check` can report the same behavior for code it never reached. Look for an unexpected `401` or `403` next to `200` in `coverage.endpoints`, and make the scenario fail on responses it doesn't expect. To fix it, give the app a longer lifetime in `app.env`, split the scenario (each one starts from the snapshot's time), or set a smaller step such as `"100ms"`, which leaves times stored in whole seconds tied.
+
+**Windows no longer than the step are skipped.** With the default, a one-second cache or duplicate check has always lapsed by the next request, so the scenario never reaches a hit. Use a smaller step to test one.
+
+**What still shares a time**
+- Rows saved by one request, one command or one background job. If the scenario depends on which of them is newest, give them explicit times in the seed script.
+- A row saved when an event stream opens and the request before it, so two streams in a row can tie. This covers every `GET` whose `Accept` is exactly `text/event-stream`. Break ties by id in the app's query, or give the rows explicit times if the scenario depends on their order.
+- A request and the webhooks a fake sends because of it, such as Stripe events or SMS statuses. If they moved the clock, one missing webhook would shift every later time. QStash schedules and Google Calendar changes that the scenario triggers share a time for a similar reason: they return before the app has handled them. To separate them, call [`/_doppel/wait`](#the-wait-endpoint) and then send any request to the app before the next one. Emails injected with `/_doppel/inbound` do move the clock.
+- Requests that overlap. The app has one clock, so both can read the later time. A row saved partway through a stream gets the time of the latest request to arrive, so its time can vary between runs of the same code.
+- Times made by code the [shims](#determinism) don't reach, such as SQLite's `unixepoch()` on Windows. These follow the real clock.
+- Rows a scenario command writes straight to the database, until its next request to the app.
+- Times stored in a unit coarser than the step. An app that stores whole minutes needs `"clock_step": "1m"`.
+
+**When request counts differ**
+- If one side sends an extra request, its later times are one step ahead. The extra response is a difference in its own right, and `check` adds a warning saying which side's clock moved further.
+- Socket.IO long polls in an open session, their keepalives and event streams don't move the clock. How many there are, or whether one arrives before or after a request sent alongside it, varies from run to run.
+- Requests sent at the same moment get their times in the order they arrive, which can vary. [`--control`](cli.md#control) often misses this: it learns the noise only if the two runs of the original happen to differ. Have the scenario wait for one request before sending the next.
+
+`"clock_step": "0s"` keeps the clock at `clock`. Rows from different requests then share one time, and a change to code that reads the newest row can go unnoticed. Set it in both checkouts. Changing it rebuilds the snapshot, and one made with `--record` must be recorded again. Use it to keep [approvals and recordings from an older version](install.md#when-upgrading-changes-results) valid, or to see a comparison without time differences.
 
 ## Outbound calls
 

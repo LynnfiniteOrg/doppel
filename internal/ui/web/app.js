@@ -2477,7 +2477,7 @@
     DOPPEL_FILES_DIR: "this fork's files folder",
     DOPPEL_APP_URL: "app URL on this fork",
     DOPPEL_PORT: "free port per fork",
-    DOPPEL_CLOCK: "fixed clock",
+    DOPPEL_CLOCK: "clock at start",
     DOPPEL_SEED: "fixed random seed",
     DOPPEL_FAKE_STRIPE_URL: "fake Stripe API",
     DOPPEL_FAKE_STRIPE_WEBHOOK_SECRET: "fake Stripe signing secret",

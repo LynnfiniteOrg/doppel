@@ -5,10 +5,13 @@ import (
 	"encoding/json"
 	"os/exec"
 	"path/filepath"
+	"regexp"
 	"strconv"
 	"strings"
 	"testing"
 )
+
+var shopSignature = regexp.MustCompile(`^t=17676036[0-5]\d,v1=[0-9a-f]+$`)
 
 func (e *env) section(a, b, name string) (bool, []map[string]any) {
 	e.t.Helper()
@@ -47,7 +50,7 @@ func TestWebhooksSink(t *testing.T) {
 			trace = append(trace, c.Method+" "+req["url"].(string)+" "+strconv.Itoa(c.Status))
 			h := req["headers"].(map[string]any)
 			sig, _ := h["x-shop-signature"].(string)
-			if !strings.HasPrefix(sig, "t=1767603600,v1=") || h["x-shop-event"] != "order.created" || req["event"] != "order.created" || h["user-agent"] != nil {
+			if !shopSignature.MatchString(sig) || h["x-shop-event"] != "order.created" || req["event"] != "order.created" || h["user-agent"] != nil {
 				t.Fatalf("fork %s: headers %v", r.Fork, req)
 			}
 		}

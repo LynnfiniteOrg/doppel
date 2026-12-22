@@ -39,7 +39,7 @@ func TestFCMFake(t *testing.T) {
 		}
 		got := mustJSON(t, calls[3].Request)
 		wantSend := `{"message":{"android":{"priority":"high","ttl":"3600s"},"data":{"booking":"42"},"notification":{"body":"Babbage at 14:30","title":"Booking confirmed"},"token":"phone-token-1"}}`
-		if got != wantSend || mustJSON(t, calls[3].Response) != `{"name":"projects/booking-demo/messages/0:1767603600000000%doppel0000000001"}` {
+		if got != wantSend || mustJSON(t, calls[3].Response) != `{"name":"projects/booking-demo/messages/0:1767603605000000%doppel0000000001"}` {
 			t.Fatalf("fork %s send\n%s\n%v", r.Fork, got, calls[3].Response)
 		}
 		if s := mustJSON(t, calls[0]); strings.Contains(s, "ya29.") || strings.Contains(s, "eyJ") {

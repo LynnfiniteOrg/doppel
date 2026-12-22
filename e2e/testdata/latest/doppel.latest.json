@@ -1,0 +1,13 @@
+{
+  "name": "latest",
+  "state": { "type": "sqlite", "databases": ["pings.db"] },
+  "env": { "DATABASE_PATH": "${DOPPEL_SQLITE_PATH}" },
+  "app": {
+    "command": ["node", "--experimental-sqlite", "--no-warnings", "latest/server.mjs"],
+    "env": { "PORT": "${DOPPEL_PORT}" },
+    "ready": { "path": "/health", "timeout": "30s" }
+  },
+  "scenarios": {
+    "default": { "command": ["node", "--no-warnings", "latest/scenario.mjs"] }
+  }
+}

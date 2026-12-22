@@ -39,10 +39,10 @@ func TestSlackFake(t *testing.T) {
 		got := strings.Join(trace, "\n")
 		for _, w := range []string{
 			"GET /oauth/v2/authorize 302\nPOST /api/oauth.v2.access 200",
-			"POST /api/conversations.join 200\nPOST /api/chat.postMessage 200 1767603600.000001\nPOST /api/chat.postMessage 200 1767603600.000002",
-			"POST /api/files.getUploadURLExternal 200\nPOST /upload/v1/F0000000001 200\nPOST /api/files.completeUploadExternal 200\nPOST /api/chat.update 200 1767603600.000001",
+			"POST /api/conversations.join 200\nPOST /api/chat.postMessage 200 1767603603.000001\nPOST /api/chat.postMessage 200 1767603603.000002",
+			"POST /api/files.getUploadURLExternal 200\nPOST /upload/v1/F0000000001 200\nPOST /api/files.completeUploadExternal 200\nPOST /api/chat.update 200 1767603603.000001",
 			"POST /services/T0000000001/B0000000003/doppel000000000000000003 200\nPOST /services/T0000000001/B0000000002/doppel000000000000000002 200",
-			"POST /api/chat.delete 200 1767603600.000001",
+			"POST /api/chat.delete 200 1767603603.000001",
 		} {
 			if !strings.Contains(got, w) {
 				t.Fatalf("fork %s: Slack calls\n%s\nlack\n%s", r.Fork, got, w)
@@ -81,9 +81,9 @@ func TestSlackFake(t *testing.T) {
 	}
 	want := []string{
 		`{"blocks":[{"text":{"text":"*api* ` + "`v1.4.0`" + ` is deploying","type":"mrkdwn"},"type":"section"}],"channel":"#deploys","icon":":rocket:","text":"api v1.4.0 is deploying","username":"Deploy bot","via":"api"}`,
-		`{"channel":"#deploys","text":"Started by bob@acme.test","thread":"1767603600.000001","via":"api"}`,
+		`{"channel":"#deploys","text":"Started by bob@acme.test","thread":"1767603603.000001","via":"api"}`,
 		`{"channel":"#deploys","text":"Your deploy of api started","via":"api","visible_to":"U0000000002"}`,
-		`{"channel":"#deploys","files":[{"name":"api-v1.4.0.md","size":23,"title":"Changelog"}],"text":"Changelog","thread":"1767603600.000001","via":"api"}`,
+		`{"channel":"#deploys","files":[{"name":"api-v1.4.0.md","size":23,"title":"Changelog"}],"text":"Changelog","thread":"1767603603.000001","via":"api"}`,
 		`{"channel":"#ops","text":"Deployed api v1.4.0","via":"webhook"}`,
 		`{"attachments":[{"color":"warning","text":"1 pod"}],"channel":"#ops","text":"Alert: api restarted","via":"webhook"}`,
 	}
