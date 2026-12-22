@@ -56,7 +56,17 @@ type Call struct {
 	Response any    `json:"response,omitempty"`
 
 	Headers map[string]any `json:"headers,omitempty"`
+	Span    *Span          `json:"span,omitempty"`
 }
+
+type Span struct {
+	Start  int       `json:"start"`
+	Finish int       `json:"finish"`
+	From   time.Time `json:"from,omitzero"`
+	To     time.Time `json:"to,omitzero"`
+}
+
+func (s *Span) Valid() bool { return s != nil && s.Start < s.Finish }
 
 type Recorder struct {
 	index     lineIndex

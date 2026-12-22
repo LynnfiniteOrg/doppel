@@ -63,7 +63,8 @@ type Report struct {
 
 	Extra map[string][]ItemDiff `json:"-"`
 
-	matches []match
+	matches  []match
+	overlaps []window
 }
 
 type match struct {
@@ -115,11 +116,16 @@ func Compare(a, b, control *Side) *Report {
 		r.Control = control.Name
 	}
 	r.compareSetup(a, b)
+	if control != nil {
+		r.overlaps = append(overlapWindows(a), overlapWindows(control)...)
+	}
 	r.compareDatabase(a, b, control)
+	r.findOverlapTimes(a, b)
 	r.compareFiles(a, b, control)
 	if !slices.EqualFunc(a.Calls, b.Calls, identicalCall) || control != nil && !slices.EqualFunc(a.Calls, control.Calls, identicalCall) {
 		r.compareCalls(a, b, control)
 	}
+	r.checkReorderedLists()
 	r.checkReferences()
 	sort.Strings(r.Noise)
 	r.Equal = len(r.Setup)+len(r.Database)+len(r.Files)+len(r.Calls)+len(r.Emails)+len(r.SMS)+r.extraCount()+len(r.Responses)+len(r.Blocked) == 0
@@ -198,6 +204,9 @@ func (r *Report) compareDatabase(a, b, control *Side) {
 			ea, eb := rowEntriesFor(a.Changes[name], control != nil), rowEntriesFor(b.Changes[name], false)
 			if control != nil {
 				r.learn("table "+name, ea, rowEntriesFor(control.Changes[name], true), func(x, y *entry) bool { return true })
+				if len(r.overlaps) > 0 {
+					forgetReordered(ea, a.Changes[name], b.Changes[name], control.Changes[name], r.overlaps)
+				}
 				r.noiseNames(func(_ *entry, leaf string) string {
 					_, col, _ := strings.Cut(leaf, ".")
 					return "database." + name + "." + col
@@ -232,6 +241,9 @@ func (r *Report) compareDatabase(a, b, control *Side) {
 				ea, eb := rowEntriesFor(a.Changes[name], control != nil), rowEntriesFor(b.Changes[name], false)
 				if control != nil {
 					tr.learn("table "+name, ea, rowEntriesFor(control.Changes[name], true), func(x, y *entry) bool { return true })
+					if len(r.overlaps) > 0 {
+						forgetReordered(ea, a.Changes[name], b.Changes[name], control.Changes[name], r.overlaps)
+					}
 					tr.noiseNames(func(_ *entry, leaf string) string {
 						_, col, _ := strings.Cut(leaf, ".")
 						return "database." + name + "." + col
@@ -840,7 +852,7 @@ func ruleKey(item map[string]any) string {
 }
 
 func (r *Report) compareItems(section string, a, b, c []map[string]any, haveControl bool, identity func(map[string]any) string) []ItemDiff {
-	return r.compareEntries(section, itemEntries, a, b, c, haveControl, identity)
+	return r.compareEntries(section, itemEntries, a, b, c, haveControl, identity, nil, nil)
 }
 
 func identicalValue(a, b any) bool {
@@ -861,10 +873,13 @@ func identicalObject(a, b map[string]any) bool {
 	return (a == nil) == (b == nil) && maps.EqualFunc(a, b, identicalValue)
 }
 
-func (r *Report) compareEntries(section string, entries func([]map[string]any) []*entry, a, b, c []map[string]any, haveControl bool, identity func(map[string]any) string) []ItemDiff {
+func (r *Report) compareEntries(section string, entries func([]map[string]any) []*entry, a, b, c []map[string]any, haveControl bool, identity func(map[string]any) string, spansA, spansB []*record.Span) []ItemDiff {
 	learnNoise := haveControl && !slices.EqualFunc(a, c, identicalObject)
 	if !learnNoise {
-		for len(a) > 0 && len(b) > 0 && identicalObject(a[0], b[0]) {
+		if slices.EqualFunc(a, b, identicalObject) {
+			return []ItemDiff{}
+		}
+		for spansA == nil && len(a) > 0 && len(b) > 0 && identicalObject(a[0], b[0]) {
 			a, b = a[1:], b[1:]
 		}
 		if len(a) == 0 && len(b) == 0 {
@@ -881,10 +896,20 @@ func (r *Report) compareEntries(section string, entries func([]map[string]any) [
 			return section + ": " + itemWhere(e) + " " + leaf
 		}, ea)
 	}
+	setSpans(ea, spansA)
+	setSpans(eb, spansB)
 	return r.compareEntrySlices(section, ea, eb, identity)
 }
 
+func maskedValue(e, noiseFrom *entry) map[string]any {
+	if noiseFrom == nil || len(noiseFrom.noise) == 0 {
+		return e.value
+	}
+	return mask(e.value, "", noiseFrom.noise).(map[string]any)
+}
+
 func (r *Report) compareEntrySlices(section string, ea, eb []*entry, identity func(map[string]any) string) []ItemDiff {
+	ea, eb = arrangeOverlaps(ea, eb, identity)
 	n, m := len(ea), len(eb)
 	index := newSameIndex(eb)
 	sameAs := make([][]int, n)
@@ -952,12 +977,7 @@ func (r *Report) compareEntrySlices(section string, ea, eb []*entry, identity fu
 	}
 	out := []ItemDiff{}
 	var onlyA, onlyB []*entry
-	shown := func(e, noiseFrom *entry) map[string]any {
-		if noiseFrom == nil || len(noiseFrom.noise) == 0 {
-			return e.value
-		}
-		return mask(e.value, "", noiseFrom.noise).(map[string]any)
-	}
+	shown := maskedValue
 	flush := func() {
 		used := make([]bool, len(onlyB))
 		byIdentity := map[string]map[string][]int{}
@@ -967,12 +987,12 @@ func (r *Report) compareEntrySlices(section string, ea, eb []*entry, identity fu
 			if !ok {
 				ids = map[string][]int{}
 				for j, y := range onlyB {
-					id := identity(shown(y, x))
+					id := strconv.Itoa(y.turn) + identity(shown(y, x))
 					ids[id] = append(ids[id], j)
 				}
 				byIdentity[sig] = ids
 			}
-			id := identity(shown(x, x))
+			id := strconv.Itoa(x.turn) + identity(shown(x, x))
 			queue := ids[id]
 			for len(queue) > 0 && used[queue[0]] {
 				queue = queue[1:]

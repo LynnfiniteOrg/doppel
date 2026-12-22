@@ -236,7 +236,7 @@ The app's clock starts at `clock` (default `2026-01-05T09:00:00Z`). It moves by 
 **When request counts differ**
 - If one side sends an extra request, its later times are one step ahead. The extra response is a difference in its own right, and `check` adds a warning saying which side's clock moved further.
 - Socket.IO long polls in an open session, their keepalives and event streams don't move the clock. How many there are, or whether one arrives before or after a request sent alongside it, varies from run to run.
-- Requests sent at the same moment get their times in the order they arrive, which can vary. [`--control`](cli.md#control) often misses this: it learns the noise only if the two runs of the original happen to differ. Have the scenario wait for one request before sending the next.
+- Requests sent at the same moment get their times in the order they arrive, which can vary. `check` marks a row that changed only for this reason as a [possible timing difference](cli.md#requests-that-overlap), but still exits 1. [`--control`](cli.md#control) often misses it, because it learns the noise only if the two runs of the original happen to differ. Have the scenario wait for one request before sending the next.
 
 `"clock_step": "0s"` keeps the clock at `clock`. Rows from different requests then share one time, and a change to code that reads the newest row can go unnoticed. Set it in both checkouts. Changing it rebuilds the snapshot, and one made with `--record` must be recorded again. Use it to keep [approvals and recordings from an older version](install.md#when-upgrading-changes-results) valid, or to see a comparison without time differences.
 

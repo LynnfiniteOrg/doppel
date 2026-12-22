@@ -149,7 +149,7 @@ func callsEqual(a, b *Side) bool {
 	if !itemsEqual(aSec.calls, bSec.calls) ||
 		!itemsEqual(aSec.emails, bSec.emails) ||
 		!itemsEqual(aSec.sms, bSec.sms) ||
-		!itemsEqual(aSec.responses, bSec.responses) ||
+		!itemsEqual(aSec.responses, bSec.responses) && len(new(Report).compareResponses(aSec.responses, bSec.responses, nil, a.Calls, b.Calls, nil, false)) > 0 ||
 		!itemsEqual(aSec.blocked, bSec.blocked) {
 		return false
 	}

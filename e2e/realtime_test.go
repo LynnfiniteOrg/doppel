@@ -68,7 +68,6 @@ func TestRealtimeControlUnchangedAndDiff(t *testing.T) {
 			"responses: /events sse.stream",
 			"responses: /events sse.comments",
 			"responses: /events sse.id",
-			"responses: GET /assets/* (order)",
 		} {
 			if !strings.Contains(noise, want) {
 				t.Fatalf("%v: expected noise %q in %v", tc.args, want, c.Diff.Noise)

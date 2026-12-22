@@ -750,6 +750,9 @@ func (p *Project) runSession(ctx context.Context, c *config.Config, fork *ForkMe
 	res.AppPID = a.process.Pid()
 
 	px := recordingProxy(c, prefix, a.url, clk.Transport(transport), rec, act, gate, requests, mon)
+	if clk.Steps() {
+		px.SetClock(clk.Reach)
+	}
 	px.SetInbox(in)
 	if pc, ok := running.(state.PredicateChecker); ok {
 		px.SetPredicate(pc)

@@ -11,6 +11,8 @@ import (
 	"strings"
 	"sync"
 	"time"
+
+	"github.com/LynnfiniteOrg/doppel/internal/record"
 )
 
 type entry struct {
@@ -25,6 +27,9 @@ type entry struct {
 	ids       map[int]bool
 	shape     string
 	where     string
+	span      *record.Span
+	turn      int
+	reordered []string
 
 	canon     *string
 	leafCanon map[string]string
@@ -342,7 +347,7 @@ func (r *Report) learnWithPartners(where string, a, c []*entry, compatible func(
 	}
 	var largeJobs []tmplJob
 	for i, x := range a {
-		x.noise = nil
+		x.noise, x.reordered = nil, nil
 		x.strNoise = nil
 		switch {
 		case partner[i] < 0:
@@ -382,6 +387,9 @@ func (r *Report) learnWithPartners(where string, a, c []*entry, compatible func(
 					}
 				}
 			}
+		}
+		if len(r.overlaps) > 0 && len(x.noise) > 0 {
+			x.reordered = listsInNewOrder(x.value, y.value, "")
 		}
 	}
 	if len(largeJobs) == 1 {
@@ -1519,6 +1527,20 @@ func (s *sameIndex) exactOf(x *entry) []int {
 }
 
 func (s *sameIndex) of(x *entry) []int {
+	alike := s.alike(x)
+	if !slices.ContainsFunc(alike, func(j int) bool { return s.ys[j].turn != x.turn }) {
+		return alike
+	}
+	var out []int
+	for _, j := range alike {
+		if s.ys[j].turn == x.turn {
+			out = append(out, j)
+		}
+	}
+	return out
+}
+
+func (s *sameIndex) alike(x *entry) []int {
 	if len(x.noise) == 0 {
 		return s.exactOf(x)
 	}

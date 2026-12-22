@@ -26,6 +26,7 @@ type responseMeta struct {
 	kind       responseKind
 	bucket     string
 	orderLabel string
+	call       int
 }
 
 type eioPathPlan struct {
@@ -86,13 +87,15 @@ type parsedSSECall struct {
 }
 
 func (r *Report) compareResponses(a, b, c []map[string]any, aCalls, bCalls, cCalls []record.Call, haveControl bool) []ItemDiff {
-	if !haveControl || slices.EqualFunc(a, c, identicalObject) {
-		return r.compareItems("responses", a, b, c, haveControl, callIdentity)
-	}
-
 	aApp := appResponseCalls(aCalls)
 	bApp := appResponseCalls(bCalls)
 	cApp := appResponseCalls(cCalls)
+	plain := func() []ItemDiff {
+		return r.compareEntries("responses", itemEntries, a, b, c, haveControl, callIdentity, spansOf(aApp), spansOf(bApp))
+	}
+	if !haveControl || slices.EqualFunc(a, c, identicalObject) {
+		return plain()
+	}
 
 	eioPlans := r.detectEIOPlans(a, c)
 	ssePlans := r.detectSSEPlans(a, c, aApp, cApp, eioPlans)
@@ -105,7 +108,7 @@ func (r *Report) compareResponses(a, b, c []map[string]any, aCalls, bCalls, cCal
 	hasEligibleAssets := anyStaticAsset(aMeta)
 
 	if !hasRealtime && !hasEligibleAssets {
-		return r.compareItems("responses", a, b, c, true, callIdentity)
+		return plain()
 	}
 
 	ea := realtimeItemEntries(aItems)
@@ -120,7 +123,38 @@ func (r *Report) compareResponses(a, b, c []map[string]any, aCalls, bCalls, cCal
 		return "responses: " + itemWhere(e) + " " + leaf
 	}, ea)
 
-	return r.compareResponseGroups(ea, eb, ec, aMeta, bMeta, cMeta, partner, ambiguous)
+	compare := func(am, bm []responseMeta) []ItemDiff {
+		return r.compareResponseGroups(ea, eb, ec, am, bm, cMeta, partner, ambiguous)
+	}
+	if !allTimed(aApp) || !allTimed(bApp) {
+		return compare(aMeta, bMeta)
+	}
+	matches, noise := len(r.matches), len(r.Noise)
+	setSpans(ea, metaSpans(aMeta, aApp))
+	setSpans(eb, metaSpans(bMeta, bApp))
+	byTime := compare(withoutAssetOrder(aMeta), withoutAssetOrder(bMeta))
+	if len(byTime) == 0 {
+		return byTime
+	}
+	timedMatches, timedNoise := slices.Clone(r.matches[matches:]), slices.Clone(r.Noise[noise:])
+	r.matches, r.Noise = r.matches[:matches], r.Noise[:noise]
+	setSpans(ea, make([]*record.Span, len(ea)))
+	setSpans(eb, make([]*record.Span, len(eb)))
+	if recorded := compare(aMeta, bMeta); len(recorded) == 0 {
+		return recorded
+	}
+	r.matches, r.Noise = append(r.matches[:matches], timedMatches...), append(r.Noise[:noise], timedNoise...)
+	return byTime
+}
+
+func withoutAssetOrder(metas []responseMeta) []responseMeta {
+	out := slices.Clone(metas)
+	for i := range out {
+		if out[i].kind == respStaticAsset {
+			out[i].bucket = ""
+		}
+	}
+	return out
 }
 
 func appResponseCalls(calls []record.Call) []record.Call {
@@ -1118,6 +1152,13 @@ func transformResponses(items []map[string]any, calls []record.Call, eioPlans ma
 	metas := make([]responseMeta, 0, len(items))
 	streamIDs := map[string]map[string]int{}
 	connections := map[string]int{}
+	add := func(call int, items []map[string]any, ms ...responseMeta) {
+		for i := range ms {
+			ms[i].call = call
+		}
+		out = append(out, items...)
+		metas = append(metas, ms...)
+	}
 	for i, item := range items {
 		var callPtr *record.Call
 		if i < len(calls) {
@@ -1128,8 +1169,7 @@ func transformResponses(items []map[string]any, calls []record.Call, eioPlans ma
 		if plan := eioPlans[p]; plan != nil {
 			if parsed, ok := parseEIOCall(item); ok {
 				unpacked, uMetas := unpackEIOCall(item, parsed, plan)
-				out = append(out, unpacked...)
-				metas = append(metas, uMetas...)
+				add(i, unpacked, uMetas...)
 				continue
 			}
 		}
@@ -1153,8 +1193,7 @@ func transformResponses(items []map[string]any, calls []record.Call, eioPlans ma
 						unpacked[j]["id_group"] = ids[event.id]
 					}
 				}
-				out = append(out, unpacked...)
-				metas = append(metas, uMetas...)
+				add(i, unpacked, uMetas...)
 				continue
 			}
 		}
@@ -1165,8 +1204,7 @@ func transformResponses(items []map[string]any, calls []record.Call, eioPlans ma
 			bucket, label := staticAssetBucket(method, p)
 			meta = responseMeta{kind: respStaticAsset, bucket: bucket, orderLabel: label}
 		}
-		out = append(out, item)
-		metas = append(metas, meta)
+		add(i, []map[string]any{item}, meta)
 	}
 	segment := 0
 	for i, item := range out {
