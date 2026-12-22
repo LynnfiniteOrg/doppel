@@ -236,6 +236,19 @@ func TestDamagedTimingsCompareInRecordedOrder(t *testing.T) {
 	}
 }
 
+func TestRepeatedRequestsKeepTheWordsAroundNoise(t *testing.T) {
+	me := func(first, second string) *Side {
+		return finishOrder(timedCall("GET", "/me", "Hello "+first, 1, 3), timedCall("GET", "/me", "Hello "+second, 2, 4))
+	}
+	base, control := me("Alice 100", "Bob 200"), me("Alice 101", "Bob 201")
+	if r := Compare(base, me("Bob 202", "Alice 102"), control); r.Equal {
+		t.Errorf("swapped answers passed: noise %q", r.Noise)
+	}
+	if r := Compare(base, me("Alice 102", "Bob 202"), control); !r.Equal {
+		t.Errorf("unchanged answers differ: %+v", r.Responses)
+	}
+}
+
 func TestTimesFromOverlapsAreExplained(t *testing.T) {
 	at := func(sec int) time.Time { return time.Date(2026, 1, 5, 9, 0, sec, 0, time.UTC) }
 	side := func(saved, first, second, secondStart int) *Side {

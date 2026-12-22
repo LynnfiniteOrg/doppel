@@ -9,14 +9,10 @@ import (
 type repeats [2][]*entry
 
 func (g *repeats) mixed() bool {
-	common := maps.Clone(g[0][0].noise)
-	for _, x := range g[0][1:] {
-		maps.DeleteFunc(common, func(leaf string, _ bool) bool { return !x.noise[leaf] })
-	}
-	mask := &entry{noise: common}
-	first := responseKey(g[0][0], mask)
-	differs := func(e *entry) bool { return responseKey(e, mask) != first }
-	return slices.ContainsFunc(g[0], differs) || slices.ContainsFunc(g[1], differs)
+	first := g[0][0]
+	differs := func(e *entry) bool { return !sameUnderNoise(first, e) }
+	return slices.ContainsFunc(g[0], func(x *entry) bool { return !sameUnderNoise(x, first) }) ||
+		slices.ContainsFunc(g[0], differs) || slices.ContainsFunc(g[1], differs)
 }
 
 func isResponseField(field string, _ any) bool {
@@ -27,11 +23,6 @@ func requestKey(e *entry, noise map[string]bool) string {
 	request := maps.Clone(maskedValue(e, &entry{noise: noise}))
 	maps.DeleteFunc(request, isResponseField)
 	return canonical(request)
-}
-
-func responseKey(e, noiseFrom *entry) string {
-	value := maskedValue(e, noiseFrom)
-	return canonical([]any{value["status"], value["response"], value["headers"]})
 }
 
 func requestNoise(e *entry) map[string]bool {

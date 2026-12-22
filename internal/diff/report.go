@@ -63,7 +63,8 @@ type Report struct {
 
 	Extra map[string][]ItemDiff `json:"-"`
 
-	matches []match
+	matches    []match
+	overlapped bool
 }
 
 type match struct {
@@ -115,12 +116,14 @@ func Compare(a, b, control *Side) *Report {
 		r.Control = control.Name
 	}
 	r.compareSetup(a, b)
+	r.overlapped = control != nil && (len(overlapWindows(a)) > 0 || len(overlapWindows(control)) > 0)
 	r.compareDatabase(a, b, control)
 	r.findOverlapTimes(a, b)
 	r.compareFiles(a, b, control)
 	if !slices.EqualFunc(a.Calls, b.Calls, identicalCall) || control != nil && !slices.EqualFunc(a.Calls, control.Calls, identicalCall) {
 		r.compareCalls(a, b, control)
 	}
+	r.checkReorderedLists()
 	r.checkReferences()
 	sort.Strings(r.Noise)
 	r.Equal = len(r.Setup)+len(r.Database)+len(r.Files)+len(r.Calls)+len(r.Emails)+len(r.SMS)+r.extraCount()+len(r.Responses)+len(r.Blocked) == 0
@@ -199,6 +202,9 @@ func (r *Report) compareDatabase(a, b, control *Side) {
 			ea, eb := rowEntriesFor(a.Changes[name], control != nil), rowEntriesFor(b.Changes[name], false)
 			if control != nil {
 				r.learn("table "+name, ea, rowEntriesFor(control.Changes[name], true), func(x, y *entry) bool { return true })
+				if r.overlapped {
+					forgetReordered(ea, a.Changes[name], b.Changes[name], control.Changes[name])
+				}
 				r.noiseNames(func(_ *entry, leaf string) string {
 					_, col, _ := strings.Cut(leaf, ".")
 					return "database." + name + "." + col
@@ -233,6 +239,9 @@ func (r *Report) compareDatabase(a, b, control *Side) {
 				ea, eb := rowEntriesFor(a.Changes[name], control != nil), rowEntriesFor(b.Changes[name], false)
 				if control != nil {
 					tr.learn("table "+name, ea, rowEntriesFor(control.Changes[name], true), func(x, y *entry) bool { return true })
+					if r.overlapped {
+						forgetReordered(ea, a.Changes[name], b.Changes[name], control.Changes[name])
+					}
 					tr.noiseNames(func(_ *entry, leaf string) string {
 						_, col, _ := strings.Cut(leaf, ".")
 						return "database." + name + "." + col
@@ -306,7 +315,6 @@ func rowEntriesFor(t *TableChanges, needLearn bool) []*entry {
 		}
 		e := newEntryWithCache(ch.Kind+"|"+k, ch.Kind, value, joinCache)
 		if needLearn {
-			e.rowKey = keyCol
 			changed := changedColumns(ch)
 			e.shape = ch.Kind + ":" + strings.Join(sortedKeys(changed), ",")
 			chCopy := ch
@@ -1165,9 +1173,9 @@ func (r *Report) checkReferences() {
 		for _, leaf := range sortedKeys(m.x.noise) {
 			av, bv := m.x.leaves[leaf], m.y.leaves[leaf]
 			switch {
-			case isRef(av) && isRef(bv):
+			case isRef(av) && isRef(bv) && av != bv:
 				out = append(out, ref{leaf, av.(string), bv.(string)})
-			case isIDField(leaf) && kindOf(av) == "number" && kindOf(bv) == "number":
+			case isIDField(leaf) && kindOf(av) == "number" && kindOf(bv) == "number" && canonical(av) != canonical(bv):
 				out = append(out, ref{leaf, integerScope(m, leaf, named) + canonical(av), integerScope(m, leaf, named) + canonical(bv)})
 			}
 			if t := m.x.strNoise[leaf]; t != nil {
@@ -1236,7 +1244,7 @@ func (r *Report) checkReferences() {
 	for i, m := range r.matches {
 		var bad []Field
 		for _, rf := range allRefs[i] {
-			if rf.av != rf.bv && (majority(aToB[rf.av]) != rf.bv || majority(bToA[rf.bv]) != rf.av) {
+			if majority(aToB[rf.av]) != rf.bv || majority(bToA[rf.bv]) != rf.av {
 				bad = append(bad, Field{Path: rf.leaf, A: rf.av, B: rf.bv})
 			}
 		}

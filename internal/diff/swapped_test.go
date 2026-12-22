@@ -2,6 +2,9 @@ package diff
 
 import (
 	"fmt"
+	"math/rand"
+	"slices"
+	"strings"
 	"testing"
 	"time"
 
@@ -18,18 +21,17 @@ func savedInOrder(key, kind string, rows ...swapRow) *Side {
 	var list []any
 	for i, r := range rows {
 		id := i + 1
-		at := time.Date(2026, 1, 5, 9, 0, i, 0, time.UTC).Format(time.RFC3339)
-		ch := Change{Kind: kind, After: map[string]any{key: id, "name": r.name, "value": r.value, "at": at}}
+		ch := Change{Kind: kind, After: map[string]any{key: id, "name": r.name, "value": r.value}}
 		if kind == "update" {
-			ch.Before = map[string]any{key: id, "name": "", "value": nil, "at": ""}
+			ch.Before = map[string]any{key: id, "name": "", "value": nil}
 		}
 		changes[fmt.Sprint(id)] = ch
 		orders[fmt.Sprint(id)] = Change{Kind: "insert", After: map[string]any{"id": id, "user_id": id, "note": "for " + r.name}}
 		list = append(list, map[string]any{"id": id, "name": r.name, "value": r.value})
 	}
-	c := call("app", record.Response, "GET", "/list", nil, list)
-	c.Status = 200
-	return &Side{Calls: []record.Call{c}, Changes: Changes{
+	c := timedCall("GET", "/list", "", 5, 6)
+	c.Response = list
+	return &Side{Calls: []record.Call{timedCall("POST", "/one", "ok", 1, 3), timedCall("POST", "/two", "ok", 2, 4), c}, Changes: Changes{
 		"users":  &TableChanges{Key: []string{key}, Changes: changes},
 		"orders": &TableChanges{Key: []string{"id"}, Changes: orders},
 	}}
@@ -72,26 +74,140 @@ func TestSwappedControlRowsKeepOtherChecks(t *testing.T) {
 	}
 
 	wrongList := savedInOrder("id", "insert", a, b)
-	wrongList.Calls[0].Response.([]any)[1].(map[string]any)["name"] = "WRONG"
+	wrongList.Calls[2].Response.([]any)[1].(map[string]any)["name"] = "WRONG"
 	if r := Compare(base, wrongList, control); len(r.Responses) == 0 {
 		t.Errorf("a wrong name in a list passed: noise %q", r.Noise)
 	}
 }
 
-func TestRandomColumnsAreStillLearned(t *testing.T) {
-	side := func(first, second any) *Side {
-		return savedInOrder("id", "insert", swapRow{"a", first}, swapRow{"b", second})
+func table(overlapping bool, columns string, rows ...[]any) *Side {
+	changes := map[string]Change{}
+	for i, r := range rows {
+		after := map[string]any{"id": i + 1}
+		for j, col := range strings.Fields(columns) {
+			after[col] = r[j]
+		}
+		changes[fmt.Sprint(i+1)] = Change{Kind: "insert", After: after}
 	}
-	for name, v := range map[string][6]any{
-		"numbers": {0.12, 0.57, 0.91, 0.33, 0.48, 0.75},
-		"text":    {"k3", "x9", "p1", "m4", "z8", "c2"},
+	second := 3
+	if overlapping {
+		second = 1
+	}
+	return &Side{
+		Calls:   []record.Call{timedCall("POST", "/one", "ok", 0, 2), timedCall("POST", "/two", "ok", second, second+3)},
+		Changes: Changes{"t": &TableChanges{Key: []string{"id"}, Changes: changes}},
+	}
+}
+
+func TestControlNeverHidesAColumnItLeftAlone(t *testing.T) {
+	at := func(sec int) string { return time.Date(2026, 1, 5, 9, 0, sec, 0, time.UTC).Format(time.RFC3339) }
+	for name, tc := range map[string]struct {
+		columns               string
+		base, branch, control [][]any
+	}{
+		"owner":  {"account_id prize", [][]any{{10, "A"}, {20, "B"}}, [][]any{{30, "A"}, {20, "B"}}, [][]any{{10, "B"}, {20, "A"}}},
+		"amount": {"amount prize discount", [][]any{{10, "A", 5}, {20, "B", 6}}, [][]any{{999, "A", 5}, {20, "B", 6}}, [][]any{{10, "B", 6}, {20, "A", 5}}},
+		"time":   {"name at", [][]any{{"a", at(1)}, {"b", at(2)}}, [][]any{{"a", at(9)}, {"b", at(2)}}, [][]any{{"b", at(1)}, {"a", at(2)}}},
+		"ids":    {"user_id", [][]any{{11}, {12}}, [][]any{{11}, {11}}, [][]any{{12}, {11}}},
 	} {
-		if r := Compare(side(v[0], v[1]), side(v[4], v[5]), side(v[2], v[3])); len(r.Database) != 0 {
+		if r := Compare(table(true, tc.columns, tc.base...), table(true, tc.columns, tc.branch...), table(true, tc.columns, tc.control...)); len(r.Database) == 0 {
+			t.Errorf("%s: the wrong value passed; noise %q", name, r.Noise)
+		}
+	}
+	batch := func(first, second int) [][]any {
+		var rows [][]any
+		for i := range 400 {
+			rows = append(rows, []any{[]int{first, second}[i/200]})
+		}
+		return rows
+	}
+	wrong := batch(5, 6)
+	wrong[7][0] = 999
+	if r := Compare(table(true, "price", batch(5, 6)...), table(true, "price", wrong...), table(true, "price", batch(6, 5)...)); len(r.Database) == 0 {
+		t.Errorf("large batches: the wrong price passed; noise %q", r.Noise)
+	}
+}
+
+func TestBranchThatMatchesTheControlPasses(t *testing.T) {
+	side := func(first, second int) *Side {
+		s := table(true, "state worker", []any{"done", first}, []any{"done", second})
+		for k, before := range map[string]string{"1": "draft", "2": "review"} {
+			ch := s.Changes["t"].Changes[k]
+			ch.Kind, ch.Before = "update", map[string]any{"id": ch.After["id"], "state": before, "worker": 0}
+			s.Changes["t"].Changes[k] = ch
+		}
+		return s
+	}
+	if r := Compare(side(1, 2), side(2, 1), side(2, 1)); !r.Equal {
+		t.Errorf("%+v", r.Database)
+	}
+}
+
+func TestRandomColumnsAreStillLearned(t *testing.T) {
+	for name, tc := range map[string]struct {
+		overlapping           bool
+		columns               string
+		base, branch, control [][]any
+	}{
+		"numbers":                       {true, "name v", [][]any{{"a", .12}, {"b", .57}}, [][]any{{"a", .48}, {"b", .75}}, [][]any{{"a", .91}, {"b", .33}}},
+		"text in swapped rows":          {true, "name v", [][]any{{"a", "k3"}, {"b", "x9"}}, [][]any{{"a", "z8"}, {"b", "c2"}}, [][]any{{"b", "p1"}, {"a", "m4"}}},
+		"numbers that meet by chance":   {true, "v", [][]any{{1}, {2}}, [][]any{{4}, {5}}, [][]any{{3}, {1}}},
+		"small draws, nothing overlaps": {false, "draw", [][]any{{1}, {2}}, [][]any{{3}, {4}}, [][]any{{2}, {1}}},
+	} {
+		if r := Compare(table(tc.overlapping, tc.columns, tc.base...), table(tc.overlapping, tc.columns, tc.branch...), table(tc.overlapping, tc.columns, tc.control...)); len(r.Database) != 0 {
 			t.Errorf("%s: %+v", name, r.Database)
 		}
 	}
-	swapped := savedInOrder("id", "insert", swapRow{"b", 0.91}, swapRow{"a", 0.33})
-	if r := Compare(side(0.12, 0.57), side(0.48, 0.75), swapped); len(r.Database) != 0 {
-		t.Errorf("random values in swapped rows: %+v", r.Database)
+}
+
+func TestOverlapsNeverLowerTheBarForRows(t *testing.T) {
+	var stricter, passed int
+	for seed := range int64(3000) {
+		rng := rand.New(rand.NewSource(seed))
+		n := 2 + rng.Intn(3)
+		draw := func() any { return []any{rng.Intn(3), rng.Intn(1000), []string{"x", "y"}[rng.Intn(2)]}[rng.Intn(3)] }
+		var saved [][]any
+		for i := range n {
+			saved = append(saved, []any{string(rune('a' + i)), i%2 == 0, 10 + i%3})
+		}
+		random := rng.Intn(3) == 0
+		save := func(rows [][]any, order []int, wrong bool) (timed, untimed *Side) {
+			var out [][]any
+			for _, i := range order {
+				last := any("same")
+				if random {
+					last = draw()
+				}
+				out = append(out, append(slices.Clone(rows[i]), last))
+			}
+			if wrong {
+				out[rng.Intn(n)][rng.Intn(3)] = draw()
+			}
+			timed = table(true, "name flag owner_id last", out...)
+			untimed = &Side{Calls: slices.Clone(timed.Calls), Changes: timed.Changes}
+			for i := range untimed.Calls {
+				untimed.Calls[i].Span = nil
+			}
+			return timed, untimed
+		}
+		wrong := rng.Intn(2) == 0
+		a, plainA := save(saved, rng.Perm(n), false)
+		b, plainB := save(saved, rng.Perm(n), wrong)
+		c, plainC := save(saved, rng.Perm(n), false)
+		now, before := len(Compare(a, b, c).Database), len(Compare(plainA, plainB, plainC).Database)
+		switch {
+		case before > 0 && now == 0:
+			t.Fatalf("seed %d: a difference is hidden once requests overlap", seed)
+		case before == 0 && now > 0 && !wrong && !random:
+			t.Fatalf("seed %d: the same values saved in another order are reported", seed)
+		case before == 0 && now > 0:
+			stricter++
+		case now == 0:
+			passed++
+		}
 	}
+	if stricter == 0 || passed == 0 {
+		t.Fatalf("%d stricter, %d passed; the test needs both kinds", stricter, passed)
+	}
+	t.Logf("%d stricter, %d passed", stricter, passed)
 }

@@ -324,7 +324,6 @@ func noiseOfNaive(x, y *entry) string {
 
 func (r *Report) learnNaive(where string, a, c []*entry, compatible func(x, y *entry) bool) {
 	partner, ambiguous := pairUpNaive(a, c, compatible)
-	pairSwappedRows(a, c, partner, ambiguous)
 	unpaired, unclear, reorderedLists := 0, 0, 0
 	for i, x := range a {
 		x.noise = map[string]bool{}

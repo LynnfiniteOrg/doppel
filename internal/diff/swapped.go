@@ -5,196 +5,178 @@ import (
 	"strings"
 )
 
-const largeBucket = 64
-
-type fit struct{ values, marks int }
-
-func (f fit) compare(g fit) int {
-	if f.values != g.values {
-		return f.values - g.values
+func valuesMatch(keys []string, columns []string, x, y map[string]Change) bool {
+	values := func(rows map[string]Change) []string {
+		out := make([]string, len(keys))
+		for i, k := range keys {
+			row := make([]any, len(columns))
+			for j, col := range columns {
+				row[j] = rows[k].After[col]
+			}
+			out[i] = canonical(row)
+		}
+		slices.Sort(out)
+		return out
 	}
-	return f.marks - g.marks
+	return slices.Equal(values(x), values(y))
 }
 
-func followsArrival(leaf string, v any) bool {
-	if isIDField(leaf) || isRef(v) {
-		return true
+func reorderedColumns(a, b, c *TableChanges) (rows, columns map[string]bool) {
+	if a == nil || b == nil || c == nil {
+		return nil, nil
 	}
-	_, isTime := timeValue(v)
-	return isTime
-}
-
-func fitOf(x, y *entry) fit {
-	var out fit
-	for leaf, v := range x.leaves {
-		if w, ok := y.leaves[leaf]; !ok || !x.countsInFit(leaf) || !equalCanonical(v, w) {
+	rows, columns = map[string]bool{}, map[string]bool{}
+	for k, x := range a.Changes {
+		y, ok := c.Changes[k]
+		if !ok || x.Kind != y.Kind {
 			continue
 		}
-		if followsArrival(leaf, v) {
-			out.marks++
-		} else {
-			out.values++
+		for col, v := range x.After {
+			if !equalCanonical(v, y.After[col]) {
+				rows[k], columns[col] = true, true
+			}
+		}
+	}
+	keys := sortedKeys(rows)
+	for col := range columns {
+		if !valuesMatch(keys, []string{col}, a.Changes, c.Changes) {
+			delete(columns, col)
+		}
+	}
+	names := sortedKeys(columns)
+	if !valuesMatch(keys, names, a.Changes, c.Changes) {
+		for _, col := range names {
+			if valuesMatch(keys, []string{col}, a.Changes, b.Changes) {
+				delete(columns, col)
+			}
+		}
+	} else if valuesMatch(keys, names, a.Changes, b.Changes) {
+		return nil, nil
+	}
+	return rows, columns
+}
+
+func forgetReordered(entries []*entry, a, b, c *TableChanges) {
+	rows, columns := reorderedColumns(a, b, c)
+	if len(columns) == 0 {
+		return
+	}
+	for _, x := range entries {
+		if _, key, _ := strings.Cut(x.key, "|"); !rows[key] {
+			continue
+		}
+		for leaf := range x.noise {
+			_, col, _ := strings.Cut(leaf, ".")
+			for name := range columns {
+				if under(col, name) {
+					delete(x.noise, leaf)
+					delete(x.strNoise, leaf)
+				}
+			}
+		}
+	}
+}
+
+func under(leaf, prefix string) bool {
+	rest, ok := strings.CutPrefix(leaf, prefix)
+	return ok && (rest == "" || rest[0] == '.' || rest[0] == '[')
+}
+
+func listsInNewOrder(av, cv any, prefix string) []string {
+	var out []string
+	switch a := av.(type) {
+	case map[string]any:
+		c, _ := cv.(map[string]any)
+		for _, k := range sortedKeys(a) {
+			p := k
+			if prefix != "" {
+				p = prefix + "." + k
+			}
+			out = append(out, listsInNewOrder(a[k], c[k], p)...)
+		}
+	case []any:
+		c, _ := cv.([]any)
+		if len(a) != len(c) || identicalValue(a, c) {
+			return nil
+		}
+		if x, y := listContent(a), listContent(c); x != nil && y != nil && !slices.Equal(x, y) && sameContent(x, y) {
+			return []string{prefix}
+		}
+		for i := range a {
+			out = append(out, listsInNewOrder(a[i], c[i], prefix+bracketKey(i))...)
 		}
 	}
 	return out
 }
 
-func (e *entry) countsInFit(leaf string) bool {
-	return strings.HasPrefix(leaf, "after.") && !e.generatedKey(leaf)
-}
-
-func (e *entry) generatedKey(leaf string) bool {
-	_, col, _ := strings.Cut(leaf, ".")
-	return e.rowKey[col] && (isIDField(leaf) || isRef(e.leaves[leaf]))
-}
-
-func (e *entry) hasGeneratedKey() bool {
-	for col := range e.rowKey {
-		if e.generatedKey("after." + col) {
-			return true
-		}
+func listAt(v any, at, path string) any {
+	if at == path {
+		return v
 	}
-	return false
-}
-
-func (e *entry) swappable() bool {
-	return len(e.rowKey) > 0 && (e.group == "insert" || e.group == "update")
-}
-
-func differsOutsideKey(x, y *entry) bool {
-	for leaf, v := range x.leaves {
-		if w, ok := y.leaves[leaf]; x.countsInFit(leaf) && (!ok || !equalCanonical(v, w)) {
-			return true
-		}
-	}
-	return false
-}
-
-func pairSwappedRows(a, c []*entry, partner []int, ambiguous []bool) {
-	taken := make([]bool, len(c))
-	var rows []int
-	for i, x := range a {
-		j := partner[i]
-		if x.swappable() && (j < 0 || differsOutsideKey(x, c[j])) {
-			rows = append(rows, i)
-		} else if j >= 0 {
-			taken[j] = true
-		}
-	}
-	if len(rows) < 2 {
-		return
-	}
-	type place struct{ leaf, value string }
-	index := map[place][]int{}
-	places := func(e *entry) (out []place) {
-		for _, leaf := range e.sortedPaths() {
-			if e.countsInFit(leaf) && !followsArrival(leaf, e.leaves[leaf]) {
-				out = append(out, place{leaf, e.leafJSON(leaf)})
+	switch v := v.(type) {
+	case map[string]any:
+		for k, inner := range v {
+			p := k
+			if at != "" {
+				p = at + "." + k
+			}
+			if under(path, p) {
+				return listAt(inner, p, path)
 			}
 		}
-		return out
-	}
-	for j, y := range c {
-		if !taken[j] && y.swappable() {
-			for _, p := range places(y) {
-				index[p] = append(index[p], j)
+	case []any:
+		for i, inner := range v {
+			if p := at + bracketKey(i); under(path, p) {
+				return listAt(inner, p, path)
 			}
 		}
 	}
-	type candidate struct {
-		i, j int
-		fit  fit
-	}
-	var candidates []candidate
-	for _, i := range rows {
-		seen := map[int]bool{}
-		for _, p := range places(a[i]) {
-			if len(index[p]) > largeBucket {
-				continue
-			}
-			for _, j := range index[p] {
-				if !seen[j] && a[i].group == c[j].group {
-					seen[j] = true
-					candidates = append(candidates, candidate{i, j, fitOf(a[i], c[j])})
-				}
+	return nil
+}
+
+func listContent(list []any) []string {
+	out := make([]string, len(list))
+	for i, v := range list {
+		if _, ok := v.(map[string]any); !ok {
+			return nil
+		}
+		values := map[string]any{}
+		for leaf, v := range listElement(v).leaves {
+			if _, isTime := timeValue(v); !isTime && !isIDField(leaf) {
+				values[leaf] = v
 			}
 		}
+		out[i] = canonical(values)
 	}
-	slices.SortStableFunc(candidates, func(p, q candidate) int {
-		if d := q.fit.compare(p.fit); d != 0 {
-			return d
-		}
-		same := func(k candidate) int {
-			if partner[k.i] == k.j {
-				return 0
-			}
-			return 1
-		}
-		return same(p) - same(q)
-	})
-	twin := map[int]int{}
-	for _, k := range candidates {
-		if _, done := twin[k.i]; !done && !taken[k.j] {
-			twin[k.i], taken[k.j] = k.j, true
-		}
-	}
-	for _, i := range rows {
-		if _, done := twin[i]; !done && partner[i] >= 0 && !taken[partner[i]] {
-			twin[i], taken[partner[i]] = partner[i], true
-		}
-	}
-	var before, after fit
-	for _, i := range rows {
-		if j := partner[i]; j >= 0 {
-			f := fitOf(a[i], c[j])
-			before.values, before.marks = before.values+f.values, before.marks+f.marks
-		}
-		if j, ok := twin[i]; ok {
-			f := fitOf(a[i], c[j])
-			after.values, after.marks = after.values+f.values, after.marks+f.marks
-		}
-	}
-	better := after.compare(before)
-	for _, i := range rows {
-		j, ok := twin[i]
-		switch {
-		case !ok:
-			j = -1
-		case j == partner[i]:
+	return out
+}
+
+func sameContent(x, y []string) bool {
+	return slices.Equal(slices.Sorted(slices.Values(x)), slices.Sorted(slices.Values(y)))
+}
+
+func (r *Report) checkReorderedLists() {
+	for _, m := range r.matches {
+		if m.section != "responses" || len(m.x.reordered) == 0 {
 			continue
 		}
-		if better > 0 {
-			partner[i], ambiguous[i] = j, false
-		} else if better == 0 && a[i].hasGeneratedKey() {
-			ambiguous[i] = true
-		}
-	}
-}
-
-func swappedContent(a, c []any) bool {
-	content := func(list []any) ([]string, bool) {
-		out := make([]string, len(list))
-		for i, v := range list {
-			if _, ok := v.(map[string]any); !ok {
-				return nil, false
-			}
-			e := listElement(v)
-			values := map[string]any{}
-			for leaf, v := range e.leaves {
-				if !followsArrival(leaf, v) {
-					values[leaf] = v
+		changed := false
+		for _, prefix := range m.x.reordered {
+			x, _ := listAt(m.x.value, "", prefix).([]any)
+			y, _ := listAt(m.y.value, "", prefix).([]any)
+			if !sameContent(listContent(x), listContent(y)) {
+				changed = true
+				for leaf := range m.x.noise {
+					if under(leaf, prefix) {
+						delete(m.x.noise, leaf)
+						delete(m.x.strNoise, leaf)
+					}
 				}
 			}
-			out[i] = canonical(values)
 		}
-		return out, true
+		if changed {
+			fields := reportedFields(m.x, m.y)
+			r.Responses = append(r.Responses, ItemDiff{Change: "changed", A: omitItem(maskedValue(m.x, m.x), fields, "a"), B: omitItem(maskedValue(m.y, m.x), fields, "b"), Fields: fields})
+		}
 	}
-	x, okA := content(a)
-	y, okC := content(c)
-	if !okA || !okC || slices.Equal(x, y) {
-		return false
-	}
-	slices.Sort(x)
-	slices.Sort(y)
-	return slices.Equal(x, y)
 }

@@ -274,7 +274,7 @@ Pass `--scenario s1 --scenario s2` or `--scenario all` (with `--parallel N`) to 
 
 A page often loads several files at once, and they can finish in any order. `check` and `diff` ignore the order of two responses unless one finished before the other started on one side and the reverse happened on the other. No control run is needed. Changed, missing and extra responses are still reported, and so are requests sent one after another in a new order. The exception is the same request sent several times at once with different responses, such as two users loading `/me`. Doppel can't tell those requests apart, so it compares them in the order they finished, and a different finish order counts as a difference. Have the scenario send them one after another.
 
-If requests ran one after another on one side and overlapped on the other, their order is ignored too. Outbound calls, emails and SMS are still compared in recorded order. So are event streams and Socket.IO messages, and an ordinary response that finishes before a stream on one side and after it on the other can still count as a difference.
+If requests ran one after another on one side and overlapped on the other, their order is ignored too. Outbound calls, emails and SMS are still compared in recorded order. With a control run, so are event streams and Socket.IO messages, and an ordinary response that finishes before a stream on one side and after it on the other can still count as a difference.
 
 Overlapping requests can also change the times rows are saved with. `check` still reports those rows and exits 1, because a real bug can look the same. The diff's `warnings` then say `possible timing difference` and name the table. A request that stays open for a long time, such as an event stream, overlaps everything sent meanwhile, so the warning then says little.
 
@@ -287,6 +287,8 @@ Runs recorded by older versions have no timing, so `diff` compares their respons
 - `always`: always runs a control fork.
 - `off`: skips control runs.
 Note: control runs cannot detect noise in `only_in_b` items that lack a counterpart in `a`.
+
+When requests overlap, the control can save the same values in another order, for example with two rows' IDs swapped. That order is ignored only if the branch saved exactly the same values too. Otherwise the check reports the difference.
 
 With a control run, doppel can compare Engine.IO polling packets and server-sent events individually. It reports volatile session IDs, keepalives, and ordering noise in `noise`. A reordered event stream must follow the base or control order. The comparison preserves SSE connection boundaries when base and control agree on the connection count. It also checks stable portions of variable event IDs and distinguishes repeated IDs from distinct IDs. Engine.IO packets with duplicate JSON keys fall back to the recorded HTTP exchange. For valid JSON objects, the order of keys does not affect equality. Use `--control=off` to compare the recorded HTTP exchanges directly.
 
