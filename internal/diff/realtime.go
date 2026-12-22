@@ -100,10 +100,9 @@ func (r *Report) compareResponses(a, b, c []map[string]any, aCalls, bCalls, cCal
 	eioPlans := r.detectEIOPlans(a, c)
 	ssePlans := r.detectSSEPlans(a, c, aApp, cApp, eioPlans)
 
-	timed := allTimed(aApp) && allTimed(bApp) && allTimed(cApp)
-	aItems, aMeta := transformResponses(a, aApp, eioPlans, ssePlans, timed)
-	cItems, cMeta := transformResponses(c, cApp, eioPlans, ssePlans, timed)
-	bItems, bMeta := transformResponses(b, bApp, eioPlans, ssePlans, timed)
+	aItems, aMeta := transformResponses(a, aApp, eioPlans, ssePlans)
+	cItems, cMeta := transformResponses(c, cApp, eioPlans, ssePlans)
+	bItems, bMeta := transformResponses(b, bApp, eioPlans, ssePlans)
 
 	hasRealtime := len(eioPlans) > 0 || len(ssePlans) > 0
 	hasEligibleAssets := anyStaticAsset(aMeta)
@@ -115,8 +114,6 @@ func (r *Report) compareResponses(a, b, c []map[string]any, aCalls, bCalls, cCal
 	ea := realtimeItemEntries(aItems)
 	eb := realtimeItemEntries(bItems)
 	ec := realtimeItemEntries(cItems)
-	setSpans(ea, metaSpans(aMeta, aApp))
-	setSpans(eb, metaSpans(bMeta, bApp))
 
 	partner, ambiguous := r.learnWithPartners("responses", ea, ec, pathsCompatible)
 	r.noiseNames(func(e *entry, leaf string) string {
@@ -126,7 +123,38 @@ func (r *Report) compareResponses(a, b, c []map[string]any, aCalls, bCalls, cCal
 		return "responses: " + itemWhere(e) + " " + leaf
 	}, ea)
 
-	return r.compareResponseGroups(ea, eb, ec, aMeta, bMeta, cMeta, partner, ambiguous)
+	compare := func(am, bm []responseMeta) []ItemDiff {
+		return r.compareResponseGroups(ea, eb, ec, am, bm, cMeta, partner, ambiguous)
+	}
+	if !allTimed(aApp) || !allTimed(bApp) {
+		return compare(aMeta, bMeta)
+	}
+	matches, noise := len(r.matches), len(r.Noise)
+	setSpans(ea, metaSpans(aMeta, aApp))
+	setSpans(eb, metaSpans(bMeta, bApp))
+	byTime := compare(withoutAssetOrder(aMeta), withoutAssetOrder(bMeta))
+	if len(byTime) == 0 {
+		return byTime
+	}
+	timedMatches, timedNoise := slices.Clone(r.matches[matches:]), slices.Clone(r.Noise[noise:])
+	r.matches, r.Noise = r.matches[:matches], r.Noise[:noise]
+	setSpans(ea, make([]*record.Span, len(ea)))
+	setSpans(eb, make([]*record.Span, len(eb)))
+	if recorded := compare(aMeta, bMeta); len(recorded) == 0 {
+		return recorded
+	}
+	r.matches, r.Noise = append(r.matches[:matches], timedMatches...), append(r.Noise[:noise], timedNoise...)
+	return byTime
+}
+
+func withoutAssetOrder(metas []responseMeta) []responseMeta {
+	out := slices.Clone(metas)
+	for i := range out {
+		if out[i].kind == respStaticAsset {
+			out[i].bucket = ""
+		}
+	}
+	return out
 }
 
 func appResponseCalls(calls []record.Call) []record.Call {
@@ -1119,7 +1147,7 @@ func staticAssetBucket(method, p string) (bucket, label string) {
 	return "asset:" + method + ":dir:" + dir, method + " " + dir + "/*"
 }
 
-func transformResponses(items []map[string]any, calls []record.Call, eioPlans map[string]*eioPathPlan, ssePlans map[string]*ssePathPlan, timed bool) ([]map[string]any, []responseMeta) {
+func transformResponses(items []map[string]any, calls []record.Call, eioPlans map[string]*eioPathPlan, ssePlans map[string]*ssePathPlan) ([]map[string]any, []responseMeta) {
 	out := make([]map[string]any, 0, len(items))
 	metas := make([]responseMeta, 0, len(items))
 	streamIDs := map[string]map[string]int{}
@@ -1172,11 +1200,9 @@ func transformResponses(items []map[string]any, calls []record.Call, eioPlans ma
 
 		meta := responseMeta{kind: respStrict}
 		if isStaticAsset(item, callPtr) {
-			meta.kind = respStaticAsset
-			if !timed {
-				method, _ := item["method"].(string)
-				meta.bucket, meta.orderLabel = staticAssetBucket(method, p)
-			}
+			method, _ := item["method"].(string)
+			bucket, label := staticAssetBucket(method, p)
+			meta = responseMeta{kind: respStaticAsset, bucket: bucket, orderLabel: label}
 		}
 		add(i, []map[string]any{item}, meta)
 	}
@@ -1184,7 +1210,7 @@ func transformResponses(items []map[string]any, calls []record.Call, eioPlans ma
 	for i, item := range out {
 		if metas[i].bucket != "" {
 			metas[i].bucket = strconv.Itoa(segment) + ":" + metas[i].bucket
-		} else if item["protocol"] == nil && metas[i].kind == respStrict {
+		} else if item["protocol"] == nil {
 			segment++
 		}
 	}

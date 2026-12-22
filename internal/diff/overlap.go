@@ -9,10 +9,18 @@ import (
 	"github.com/LynnfiniteOrg/doppel/internal/record"
 )
 
+func spansOf(calls []record.Call) []*record.Span {
+	out := make([]*record.Span, len(calls))
+	for i, c := range calls {
+		out[i] = c.Span
+	}
+	return out
+}
+
 func metaSpans(metas []responseMeta, calls []record.Call) []*record.Span {
 	out := make([]*record.Span, len(metas))
 	for i, m := range metas {
-		if m.call < len(calls) {
+		if m.kind != respRealtimeGET && m.call < len(calls) {
 			out[i] = calls[m.call].Span
 		}
 	}
@@ -20,7 +28,7 @@ func metaSpans(metas []responseMeta, calls []record.Call) []*record.Span {
 }
 
 func allTimed(calls []record.Call) bool {
-	return !slices.ContainsFunc(calls, func(c record.Call) bool { return c.Span == nil })
+	return !slices.ContainsFunc(calls, func(c record.Call) bool { return !c.Span.Valid() })
 }
 
 func setSpans(entries []*entry, spans []*record.Span) {
@@ -28,7 +36,7 @@ func setSpans(entries []*entry, spans []*record.Span) {
 		return
 	}
 	for i, e := range entries {
-		e.span = spans[i]
+		e.span, e.turn = spans[i], 0
 	}
 }
 
@@ -188,7 +196,7 @@ func pairOverlaps(a, b []*entry, index *sameIndex, identity func(map[string]any)
 }
 
 func arrangeOverlaps(a, b []*entry, identity func(map[string]any) string) ([]*entry, []*entry) {
-	timed := func(e *entry) bool { return e.span != nil }
+	timed := func(e *entry) bool { return e.span.Valid() }
 	if len(a) == 0 || len(b) == 0 || !allOf(a, timed) || !allOf(b, timed) || !anyOverlap(a) && !anyOverlap(b) {
 		return a, b
 	}
@@ -305,7 +313,36 @@ func unixTime(f float64) (time.Time, bool) {
 	return time.Time{}, false
 }
 
-func (s *Side) openDuring(from, to time.Time) bool {
+type window struct{ from, to time.Time }
+
+func overlapWindows(s *Side) []window {
+	var spans []*record.Span
+	for _, c := range s.Calls {
+		if c.Span.Valid() {
+			spans = append(spans, c.Span)
+		}
+	}
+	slices.SortFunc(spans, func(x, y *record.Span) int { return x.Start - y.Start })
+	var out []window
+	for i := 0; i < len(spans); {
+		w, finish, first := window{spans[i].From, spans[i].To}, spans[i].Finish, i
+		for i++; i < len(spans) && spans[i].Start < finish; i++ {
+			finish = max(finish, spans[i].Finish)
+			if spans[i].From.Before(w.from) {
+				w.from = spans[i].From
+			}
+			if spans[i].To.After(w.to) {
+				w.to = spans[i].To
+			}
+		}
+		if i > first+1 {
+			out = append(out, w)
+		}
+	}
+	return out
+}
+
+func covers(windows []window, from, to time.Time) bool {
 	if to.Before(from) {
 		from, to = to, from
 	}
@@ -313,13 +350,13 @@ func (s *Side) openDuring(from, to time.Time) bool {
 	if from.Equal(from.Truncate(time.Second)) && to.Equal(to.Truncate(time.Second)) {
 		unit = time.Second
 	}
-	return slices.ContainsFunc(s.Calls, func(c record.Call) bool {
-		return c.Span != nil && c.Span.To.After(c.Span.From) && !c.Span.From.Truncate(unit).After(from) && !c.Span.To.Before(to)
+	return slices.ContainsFunc(windows, func(w window) bool {
+		return !w.from.Truncate(unit).After(from) && !w.to.Before(to)
 	})
 }
 
 func (r *Report) findOverlapTimes(a, b *Side) {
-	rows := map[string]int{}
+	rows, windows := map[string]int{}, append(overlapWindows(a), overlapWindows(b)...)
 	for _, d := range r.Database {
 		if d.A == nil || d.B == nil || d.A.Kind != d.B.Kind || len(d.Fields) == 0 {
 			continue
@@ -328,7 +365,7 @@ func (r *Report) findOverlapTimes(a, b *Side) {
 		for _, f := range d.Fields {
 			x, okA := timeValue(f.A)
 			y, okB := timeValue(f.B)
-			if !okA || !okB || x.Equal(y) || !a.openDuring(x, y) && !b.openDuring(x, y) {
+			if !okA || !okB || x.Equal(y) || !covers(windows, x, y) {
 				timing = false
 				break
 			}

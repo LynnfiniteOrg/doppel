@@ -66,6 +66,8 @@ type Span struct {
 	To     time.Time `json:"to,omitzero"`
 }
 
+func (s *Span) Valid() bool { return s != nil && s.Start < s.Finish }
+
 type Recorder struct {
 	index     lineIndex
 	track     bool

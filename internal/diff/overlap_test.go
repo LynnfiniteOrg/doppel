@@ -228,25 +228,38 @@ func TestRepeatedRequestsWithNoisyTokensKeepTheirOrder(t *testing.T) {
 	}
 }
 
+func TestDamagedTimingsCompareInRecordedOrder(t *testing.T) {
+	one, two := timedCall("GET", "/one", "1", 5, 1), timedCall("GET", "/two", "2", 2, 2)
+	other := timedCall("GET", "/one", "1", 1, 9)
+	if r := Compare(&Side{Calls: []record.Call{one, two}}, &Side{Calls: []record.Call{two, other}}, nil); r.Equal {
+		t.Error("the order was ignored without usable timings")
+	}
+}
+
 func TestTimesFromOverlapsAreExplained(t *testing.T) {
 	at := func(sec int) time.Time { return time.Date(2026, 1, 5, 9, 0, sec, 0, time.UTC) }
-	side := func(saved, to int) *Side {
-		c := timedCall("POST", "/slow", "ok", 1, 2)
-		c.Span.From, c.Span.To = at(1), at(to)
+	side := func(saved, first, second, secondStart int) *Side {
+		slow, next := timedCall("POST", "/slow", "ok", 1, 4), timedCall("POST", "/next", "ok", secondStart, secondStart+3)
+		slow.Span.From, slow.Span.To = at(1), at(first)
+		next.Span.From, next.Span.To = at(second), at(second)
 		row := map[string]any{"id": 1, "at": at(saved).Format(time.RFC3339)}
-		return &Side{Calls: []record.Call{c}, Changes: Changes{"seen": &TableChanges{Key: []string{"id"}, Changes: map[string]Change{"1": {Kind: "insert", After: row}}}}}
+		s := finishOrder(slow, next)
+		s.Changes = Changes{"seen": &TableChanges{Key: []string{"id"}, Changes: map[string]Change{"1": {Kind: "insert", After: row}}}}
+		return s
 	}
-	inMillis := side(1, 1)
+	const overlapping, afterwards = 2, 5
+	inMillis := side(1, 1, 2, afterwards)
 	inMillis.Changes["seen"].Changes["1"].After["at"] = at(1).UnixMilli()
 	for name, tc := range map[string]struct {
 		a, b *Side
 		want bool
 	}{
-		"the same time in another format": {side(1, 3), inMillis, false},
-		"no request moved the clock":      {side(1, 1), side(3, 1), false},
-		"both could save either time":     {side(1, 3), side(3, 3), true},
-		"only one side stayed open":       {side(1, 1), side(3, 3), true},
-		"later than any request ended":    {side(1, 3), side(9, 3), false},
+		"the same time in another format":       {side(1, 3, 3, overlapping), inMillis, false},
+		"nothing overlapped":                    {side(1, 1, 3, afterwards), side(3, 1, 3, afterwards), false},
+		"both could save either time":           {side(1, 3, 3, overlapping), side(3, 3, 3, overlapping), true},
+		"only one side overlapped":              {side(1, 1, 3, afterwards), side(3, 3, 3, overlapping), true},
+		"the clock moved after the first ended": {side(1, 1, 3, overlapping), side(3, 1, 3, afterwards), true},
+		"later than any request ended":          {side(1, 3, 3, overlapping), side(9, 3, 3, overlapping), false},
 	} {
 		r := Compare(tc.a, tc.b, nil)
 		if r.Equal || strings.Contains(strings.Join(r.Warnings, "\n"), "possible timing difference: 1 row in seen") != tc.want {
