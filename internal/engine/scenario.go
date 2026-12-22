@@ -69,7 +69,7 @@ func (p *Project) runScenario(ctx context.Context, c *config.Config, s config.Sc
 			return err
 		}
 	}
-	res.ExpectedExitCode = s.ExitCode
+	res.ExpectedExitCode, res.replayed = s.ExitCode, s.Replay != ""
 	res.OK = res.ExitCode == s.ExitCode
 	res.Output = tail(path, 20)
 	return nil

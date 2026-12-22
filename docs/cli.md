@@ -8,7 +8,7 @@ doppel [global flags] <command> [args]
 
 Global flags: `--config path` (default: nearest `doppel.json` upward), `--store dir` (default: `.doppel` beside config), `--json` (JSON stdout, including errors), `--format markdown` (`diff` and `check` only; mutually exclusive with `--json`). Store commands run inside `runtime.image` when configured ([runtime setup](runtime.md)).
 
-Exit codes: `0` success (with `--expect`: only expected changes), `1` scenario failed or forks differ / unexpected behavior, `2` error.
+Exit codes: `0` success (with `--expect`: only expected changes), `1` scenario failed (`run`) or forks differ / unexpected behavior, `2` error, or a `check` whose [scenario gave no trustworthy comparison](#check).
 
 ## Errors
 
@@ -251,12 +251,12 @@ changes. With `--expect`, inspect `expectations.unexpected` and `expectations.un
 
 | What happened | Exit | Reported as |
 |---|---|---|
-| Failed on both sides, even with different exit codes | `2` | `scenario_failed`, with both outputs |
+| Failed on both sides, even with different exit codes | `2` | `scenario_failed`. The text report prints both outputs. With `--json` they are in `check.scenarios[].base.output` and `.branch.output`. |
 | Failed only in the branch | `1` | A `scenario` difference |
 | Failed only in base | `1` | A `scenario` difference and a warning. This is normal when the branch fixes what the scenario tests. |
-| Base and control ended differently, and base and branch differ | `2` | `control_failed`, with the differences found |
+| Base and control ended differently, and base and branch differ | `2` | `control_failed`, with every difference found and nothing ignored as noise |
 | Base and control ended differently, but base and branch match | `0` | A warning |
-| Every response from the app was an error (400 or above) on both sides | `0` | A warning with the first request, because a scenario can test errors on purpose |
+| Every response from the app was an error (400 or above) on both sides | `0` | A warning with the first request, because a script can test errors on purpose. A `replay` lists the statuses it expects, so it gets none. |
 | Requests with one login worked, then got `401` on both sides | `0` | A warning that the [login may have expired](config.md#a-clock-that-steps) |
 
 `--expect` can approve a `scenario` difference, but never `scenario_failed` or `control_failed`. With several scenarios, one that couldn't be compared makes the whole check exit `2`, and the others keep their own results. `doppel diff` compares whatever the saved forks hold, so it only warns when a fork's scenario failed.

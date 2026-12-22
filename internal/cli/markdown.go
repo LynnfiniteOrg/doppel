@@ -147,6 +147,7 @@ func renderCheckMarkdown(w io.Writer, r *engine.CheckResult) {
 	}
 	markdownCheckWarnings(w, r.Warnings)
 	if v := singleView(r); v.showDiff() {
+		v.diff = withoutShown(v.diff, r.Warnings)
 		markdownCheckBody(w, v, 2)
 	} else {
 		fmt.Fprintf(w, "\nScenario exits: %s.\n", markdownExits(v, true))
@@ -227,6 +228,7 @@ func renderChecksMarkdown(w io.Writer, r *engine.CheckResult) {
 			fmt.Fprintln(w, "**Same behavior.**")
 		}
 		if v := scenarioView(r, s); v.showDiff() {
+			v.diff = withoutShown(v.diff, r.Warnings)
 			markdownCheckBody(w, v, 3)
 		} else if exits := markdownExits(v, true); exits != "" {
 			fmt.Fprintf(w, "\nScenario exits: %s.\n", exits)
@@ -303,6 +305,9 @@ func controlMarkdown(v checkView) string {
 			return "Control (auto): not needed, nothing differed without one."
 		}
 		return ""
+	}
+	if v.controlUnused() {
+		return "Control: not used, because it ended differently from base."
 	}
 	s := "Control: the base code ran a second time, on a control fork. "
 	noise := len(v.diff.Noise)

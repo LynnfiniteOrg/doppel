@@ -2,6 +2,7 @@ package e2e
 
 import (
 	"encoding/json"
+	"os"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -80,6 +81,15 @@ func TestCheckFailedRuns(t *testing.T) {
 			}
 		}
 	})
+	t.Run("an approval can't pass a failed scenario", func(t *testing.T) {
+		expect := filepath.Join(t.TempDir(), "expect.json")
+		if err := os.WriteFile(expect, []byte(`{"expect": []}`), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		if got := failed(t, "scenario_failed", e, "--code", same, "--scenario", "crash", "--expect", expect); got.Expectations != nil {
+			t.Fatalf("nothing was compared, so nothing can be as expected: %+v", got.Expectations)
+		}
+	})
 	t.Run("a scenario meant to fail", func(t *testing.T) {
 		warned(t, "", "--code", same, "--scenario", "refuses")
 	})
@@ -87,7 +97,7 @@ func TestCheckFailedRuns(t *testing.T) {
 		warned(t, "GET /note returned 404", "--code", same, "--scenario", "missing")
 	})
 	t.Run("a login expires before the changed response", func(t *testing.T) {
-		warned(t, "may have outlived its login: POST /notes", "--code", report, "--scenario", "expired")
+		warned(t, "may have outlived its login: in both checkouts, POST /notes returned 401", "--code", report, "--scenario", "expired")
 	})
 	t.Run("logging out on purpose", func(t *testing.T) {
 		warned(t, "", "--code", same, "--scenario", "logout")
@@ -113,8 +123,8 @@ func TestCheckFailedRuns(t *testing.T) {
 		}
 		e, branch := fresh()
 		got := failed(t, "control_failed", e, "--code", branch, "--scenario", "flaky", "--control=auto")
-		if got.Diff == nil || got.Diff.Equal {
-			t.Fatalf("the differences should stay in the report: %+v", got.Diff)
+		if got.Diff == nil || len(got.Diff.Responses) != 1 || len(got.Diff.Noise) != 0 {
+			t.Fatalf("a failed control must not hide the change: %+v", got.Diff)
 		}
 		for _, format := range []string{"text", "markdown"} {
 			e, branch := fresh()

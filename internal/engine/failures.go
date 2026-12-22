@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"net/http"
 	"path/filepath"
+	"regexp"
 	"slices"
 	"strings"
 
@@ -13,8 +14,8 @@ import (
 func outcomeText(r *RunResult) string {
 	switch {
 	case r.AppExited:
-		return "app exited"
-	case r.ExpectedExitCode != 0:
+		return "the app exited"
+	case r.ExitCode != r.ExpectedExitCode && r.ExpectedExitCode != 0:
 		return fmt.Sprintf("exit %d, not the expected %d", r.ExitCode, r.ExpectedExitCode)
 	}
 	return fmt.Sprintf("exit %d", r.ExitCode)
@@ -22,29 +23,42 @@ func outcomeText(r *RunResult) string {
 
 func sameOutcome(a, b *RunResult) bool { return a.OK == b.OK && a.ExitCode == b.ExitCode }
 
+func (s *ScenarioCheckResult) controlUnusable() bool {
+	return s.Control != nil && !sameOutcome(s.Base, s.Control)
+}
+
+func ScenarioWarning(name string, err error) string {
+	return fmt.Sprintf("scenario %q: %s", name, err)
+}
+
 func bothFailed(name string, base, branch *RunResult) error {
-	return errorf(ErrScenarioFailed, "the scenario failed in both checkouts (base: %s, branch: %s), so there is no working run to compare. Read base.output and branch.output in --json, fix the scenario and rerun. If it is meant to exit non-zero, set scenarios.%s.exit_code.", outcomeText(base), outcomeText(branch), name)
+	advice := fmt.Sprintf("Fix the scenario and rerun. If it is meant to exit non-zero, set scenarios.%s.exit_code.", name)
+	switch {
+	case base.AppExited || branch.AppExited:
+		advice = "Rerun with --keep to read the app's log in the kept forks."
+	case base.replayed || branch.replayed:
+		advice = "The output names the step that failed. Fix the replay file and rerun."
+	}
+	return errorf(ErrScenarioFailed, "the scenario failed in both checkouts (base: %s, branch: %s), so there is no working run to compare. %s", outcomeText(base), outcomeText(branch), advice)
 }
 
 func unreliableControl(base, control *RunResult) error {
-	return errorf(ErrControlFailed, "the scenario ended differently in two runs of the base code (base: %s, control: %s), so doppel can't tell your changes from ones that happen anyway. Read control.output in --json, make the scenario give the same result every time and rerun.", outcomeText(base), outcomeText(control))
+	return errorf(ErrControlFailed, "the scenario ended differently in two runs of the base code (base: %s, control: %s), so doppel can't tell your changes from ones that happen anyway. Make the scenario give the same result every time and rerun.", outcomeText(base), outcomeText(control))
 }
 
 func outcomeWarnings(s *ScenarioCheckResult) []string {
 	var out []string
 	switch {
-	case s.Base == nil || s.Branch == nil:
-		return nil
 	case !s.Base.OK && s.Branch.OK:
 		out = append(out, fmt.Sprintf("scenario %q failed in base (%s) and passed in branch, so some differences may only show where base stopped. That is normal when the branch fixes what the scenario tests.", s.Name, outcomeText(s.Base)))
-	case s.Control != nil && !sameOutcome(s.Base, s.Control):
+	case s.controlUnusable():
 		out = append(out, fmt.Sprintf("scenario %q ended differently in two runs of the base code (base: %s, control: %s). Base and branch still matched, but the scenario is unreliable.", s.Name, outcomeText(s.Base), outcomeText(s.Control)))
 	}
-	if s.Base.refused != "" && s.Branch.refused != "" {
+	if s.Base.refused != "" && s.Branch.refused != "" && !s.Branch.replayed {
 		out = append(out, fmt.Sprintf("scenario %q got no successful response from the app in either checkout (%s). If it isn't meant to test errors, fix the scenario, because little of the app ran.", s.Name, s.Branch.refused))
 	}
 	if s.Base.expired != "" && s.Branch.expired != "" {
-		out = append(out, fmt.Sprintf("scenario %q may have outlived its login: %s worked, then returned 401 with the same credentials in both checkouts, so later requests may not have been compared. See \"Long scenarios can outlive a login\" in docs/config.md.", s.Name, s.Branch.expired))
+		out = append(out, fmt.Sprintf("scenario %q may have outlived its login: in both checkouts, %s returned 401 for a login that had worked. Later requests may not have been compared. See \"Long scenarios can outlive a login\" in docs/config.md.", s.Name, s.Branch.expired))
 	}
 	return out
 }
@@ -71,88 +85,130 @@ func refusedRequests(calls []record.Call) string {
 	return first
 }
 
-func credentialOf(c record.Call) string {
-	if c.Traffic == nil {
-		return ""
+var endsLogin = regexp.MustCompile(`(?i)(log|sign)[-_]?(out|off)|revoke|^(POST|PUT|PATCH|DELETE) .*(invalidate|disable|deactivate|suspend|session|password|token)`)
+
+type login struct {
+	successes      int
+	worked, proven map[string]bool
+	pending        []string
+	denied         []string
+	suspect        string
+	suspectKind    string
+}
+
+func (l *login) succeeded(kind string) {
+	if len(l.denied) == 0 {
+		for _, k := range l.pending {
+			l.proven[k] = true
+		}
 	}
-	return strings.Join(slices.Concat(c.Traffic.Headers.Values("Authorization"), c.Traffic.Headers.Values("Cookie")), "\n")
+	if l.suspectKind == "" || l.suspectKind == kind {
+		l.suspect, l.suspectKind = "", ""
+	}
+	l.pending, l.denied = nil, nil
+	l.successes++
+	l.worked[kind] = true
 }
 
-type requestKind struct{ method, path string }
-
-type kindStatus struct {
-	requestKind
-	status int
-}
-
-type credentialKind struct {
-	credential string
-	requestKind
+func (l *login) refused(kind string) {
+	l.denied = append(l.denied, kind)
+	if l.suspect != "" || l.successes < 2 || slices.ContainsFunc(l.pending, func(k string) bool { return !l.proven[k] || endsLogin.MatchString(k) }) {
+		return
+	}
+	if l.worked[kind] {
+		l.suspect, l.suspectKind = kind, kind
+	} else if slices.ContainsFunc(l.denied, func(k string) bool { return k != kind }) {
+		l.suspect = kind
+	}
 }
 
 func expiredLogin(calls []record.Call) string {
-	seenIDs := map[string]bool{}
 	var app []record.Call
 	denied := false
 	for _, c := range calls {
-		if c.Service != "app" || c.Kind != record.Response {
-			continue
+		if c.Service == "app" && c.Kind == record.Response {
+			app = append(app, c)
+			denied = denied || c.Status == http.StatusUnauthorized
 		}
-		app = append(app, c)
-		collectSeenIDs(c.Response, seenIDs)
-		denied = denied || c.Status == http.StatusUnauthorized && credentialOf(c) != ""
 	}
 	if !denied {
 		return ""
 	}
-
-	kinds := make([]requestKind, len(app))
-	firstSeen := map[kindStatus]int{}
-	lastSuccess := map[string]int{}
-	worked := map[credentialKind]bool{}
-	suspects := map[credentialKind]int{}
-	for i, c := range app {
-		kinds[i] = requestKind{c.Method, c.Path}
-		if c.Method == http.MethodGet || c.Method == http.MethodHead {
-			kinds[i].path = normalizeCoverageCallPath(c, seenIDs)
+	seenIDs := map[string]bool{}
+	for _, c := range app {
+		collectSeenIDs(c.Response, seenIDs)
+	}
+	rotating := rotatingCookies(app)
+	logins := map[string]*login{}
+	var order []*login
+	for _, c := range app {
+		label := c.Method + " " + normalizeCoverageCallPath(c, seenIDs)
+		kind := fmt.Sprint(label, " ", c.Status)
+		credential := credentialOf(c, rotating)
+		own := logins[credential]
+		if own == nil && credential != "" && c.Status < http.StatusBadRequest {
+			own = &login{worked: map[string]bool{}, proven: map[string]bool{}}
+			logins[credential], order = own, append(order, own)
 		}
-		if ks := (kindStatus{kinds[i], c.Status}); !hasKey(firstSeen, ks) {
-			firstSeen[ks] = i
+		if own != nil && c.Status < http.StatusBadRequest {
+			own.succeeded(label)
 		}
-		credential := credentialOf(c)
-		if credential == "" {
+		if own != nil && c.Status == http.StatusUnauthorized {
+			own.refused(label)
 			continue
 		}
-		ck := credentialKind{credential, kinds[i]}
-		switch {
-		case c.Status < http.StatusBadRequest:
-			lastSuccess[credential], worked[ck] = i, true
-			delete(suspects, ck)
-		case c.Status == http.StatusUnauthorized && worked[ck] && !hasKey(suspects, ck):
-			last := lastSuccess[credential]
-			harmless := true
-			for j := last; j < i && harmless; j++ {
-				harmless = app[j].Status == http.StatusUnauthorized && credentialOf(app[j]) == credential ||
-					firstSeen[kindStatus{kinds[j], app[j].Status}] < last
-			}
-			if harmless {
-				suspects[ck] = i
-			}
+		reads := c.Method == http.MethodGet || c.Method == http.MethodHead || c.Method == http.MethodOptions
+		if reads && !endsLogin.MatchString(label) {
+			continue
+		}
+		for _, l := range order {
+			l.pending = append(l.pending, kind)
 		}
 	}
-	first := len(app)
-	for _, i := range suspects {
-		first = min(first, i)
+	for _, l := range order {
+		if l.suspect != "" {
+			return l.suspect
+		}
 	}
-	if first == len(app) {
-		return ""
-	}
-	return app[first].Method + " " + kinds[first].path
+	return ""
 }
 
-func hasKey[K comparable, V any](m map[K]V, k K) bool {
-	_, ok := m[k]
-	return ok
+func rotatingCookies(calls []record.Call) map[string]bool {
+	values, uses := map[string]map[string]bool{}, map[string]int{}
+	for _, c := range calls {
+		for _, cookie := range cookiesOf(c) {
+			if values[cookie.Name] == nil {
+				values[cookie.Name] = map[string]bool{}
+			}
+			values[cookie.Name][cookie.Value] = true
+			uses[cookie.Name]++
+		}
+	}
+	out := map[string]bool{}
+	for name, n := range uses {
+		out[name] = n > 2 && 2*len(values[name]) > n
+	}
+	return out
+}
+
+func cookiesOf(c record.Call) []*http.Cookie {
+	if c.Traffic == nil {
+		return nil
+	}
+	return (&http.Request{Header: http.Header{"Cookie": c.Traffic.Headers.Values("Cookie")}}).Cookies()
+}
+
+func credentialOf(c record.Call, rotating map[string]bool) string {
+	if c.Traffic == nil {
+		return ""
+	}
+	parts := slices.Clone(c.Traffic.Headers.Values("Authorization"))
+	for _, cookie := range cookiesOf(c) {
+		if !rotating[cookie.Name] {
+			parts = append(parts, cookie.Name+"="+cookie.Value)
+		}
+	}
+	return strings.Join(parts, "\n")
 }
 
 func (p *Project) failedRunWarnings(forks ...string) []string {

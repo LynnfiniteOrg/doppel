@@ -40,8 +40,8 @@ it once and read the file; don't re-run it to read different parts.
 - **2: doppel couldn't finish.** Read `.error.code` and `.error.message`, `.check.summary.top` (when
   `.check` is present), and each `.check.scenarios[].error`. Fix the cause (a failing setup, an app
   that won't start) if it is in your change; otherwise report it. Never describe the change as verified.
-  - `scenario_failed`: the scenario failed on both sides. Read `base.output` and `branch.output` and
-    fix the scenario or its setup.
+  - `scenario_failed`: the scenario failed on both sides. Read `base.output` and
+    `branch.output` in `.check.scenarios[]` and fix the scenario or its setup.
   - `control_failed`: the scenario ended differently in two runs of the base code. Make it give the
     same result every time. Until then its differences prove nothing.
 - **1: behavior changed.** When using `--expect`, read `.expectations.unexpected` and

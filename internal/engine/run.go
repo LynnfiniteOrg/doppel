@@ -177,6 +177,7 @@ type RunResult struct {
 	unmatched []string
 	refused   string
 	expired   string
+	replayed  bool
 }
 
 type preparedFork struct {

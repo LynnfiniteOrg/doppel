@@ -21,6 +21,16 @@ type checkView struct {
 	failed bool
 }
 
+func (v checkView) controlUnused() bool {
+	return v.base != nil && v.control != nil && (v.base.OK != v.control.OK || v.base.ExitCode != v.control.ExitCode)
+}
+
+func withoutShown(d *diff.Report, shown []string) *diff.Report {
+	out := *d
+	out.Warnings = slices.DeleteFunc(slices.Clone(d.Warnings), func(w string) bool { return slices.Contains(shown, w) })
+	return &out
+}
+
 func (v checkView) showDiff() bool { return v.diff != nil && !(v.failed && v.diff.Equal) }
 
 func singleView(r *engine.CheckResult) checkView {
@@ -130,7 +140,7 @@ func renderCheck(w io.Writer, r *engine.CheckResult) {
 	}
 	if v.showDiff() {
 		fmt.Fprintln(w)
-		renderDiffWithSummary(w, r.Diff, v.summary)
+		renderDiffWithSummary(w, withoutShown(r.Diff, r.Warnings), v.summary)
 	} else if r.Expectations == nil {
 		renderSummaryText(w, v.summary)
 	}
@@ -189,7 +199,7 @@ func renderChecks(w io.Writer, r *engine.CheckResult) {
 		}
 		if v.showDiff() {
 			fmt.Fprintln(w)
-			renderDiffWithSummary(w, s.Diff, v.summary)
+			renderDiffWithSummary(w, withoutShown(s.Diff, r.Warnings), v.summary)
 		}
 	}
 }
@@ -312,6 +322,11 @@ func renderCheckNotes(w io.Writer, r *engine.CheckResult) {
 		fmt.Fprintf(w, "  cost: %d %s (%d pooled, %s), peak disk %s\n", r.Cost.ForksCreated, pluralForm(r.Cost.ForksCreated, "fork", "forks"), r.Cost.PooledForks, r.Cost.CloneMethod, formatBytes(r.Cost.PeakDiskBytes))
 	}
 	for _, warning := range r.Warnings {
+		if slices.ContainsFunc(r.Scenarios, func(s engine.ScenarioCheckResult) bool {
+			return s.Error != nil && warning == engine.ScenarioWarning(s.Name, s.Error)
+		}) {
+			continue
+		}
 		fmt.Fprintf(w, "  warning: %s\n", warning)
 	}
 }
@@ -353,6 +368,9 @@ func viewControlSummary(v checkView) string {
 	}
 	if v.diff == nil {
 		return ""
+	}
+	if v.controlUnused() {
+		return "control: not used, because it ended differently from base"
 	}
 	noise := len(v.diff.Noise)
 	switch {

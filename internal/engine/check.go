@@ -478,7 +478,7 @@ func (p *Project) Check(ctx context.Context, o CheckOptions) (*CheckResult, erro
 		var reports []diff.ScenarioReport
 		var owners []int
 		for i := range res.Scenarios {
-			if s := &res.Scenarios[i]; s.Diff != nil {
+			if s := &res.Scenarios[i]; s.Diff != nil && outcomes[i].verdict == nil {
 				reports = append(reports, diff.ScenarioReport{Name: s.Name, Report: s.Diff, Outcome: outcomes[i].scenario})
 				owners = append(owners, i)
 			}
@@ -529,9 +529,9 @@ func (p *Project) Check(ctx context.Context, o CheckOptions) (*CheckResult, erro
 		}
 		if errs[i] == nil && outcomes[i].verdict != nil {
 			errs[i] = outcomes[i].verdict
-			res.Warnings = append(res.Warnings, fmt.Sprintf("scenario %q: %s", s.Name, errs[i]))
+			res.Warnings = append(res.Warnings, ScenarioWarning(s.Name, errs[i]))
 		} else if errs[i] == nil {
-			res.Warnings = append(res.Warnings, outcomeWarnings(s)...)
+			res.Warnings = append(res.Warnings, outcomes[i].warnings...)
 		}
 		if errs[i] != nil {
 			s.Error = checkError(errs[i])
@@ -964,6 +964,7 @@ func (k *forkKeeper) drain() []heldForks {
 type scenarioOutcome struct {
 	scenario *diff.Finding
 	verdict  error
+	warnings []string
 
 	took time.Duration
 
@@ -1043,7 +1044,11 @@ func (p *Project) checkScenario(ctx context.Context, cr *checkRun, i int, s *Sce
 		}
 	}
 	defer func() {
-		cr.saves.done(i, s.Diff, out.took)
+		saved := s.Diff
+		if out.verdict != nil {
+			saved = nil
+		}
+		cr.saves.done(i, saved, out.took)
 		finalizeCost()
 		s.Kept = len(s.Forks) > 0 && (o.Keep || err != nil)
 		if s.Kept || cr.keeper.hold(i, s.Forks) {
@@ -1100,8 +1105,11 @@ func (p *Project) checkScenario(ctx context.Context, cr *checkRun, i int, s *Sce
 	recordRunCost(s.Base)
 	recordRunCost(s.Branch)
 	recordRunCost(s.Control)
-	if err := firstError(baseErr, branchErr, controlErr); err != nil {
+	if err := firstError(baseErr, branchErr); err != nil {
 		return err
+	}
+	if controlErr != nil {
+		return fmt.Errorf("control run: %w", controlErr)
 	}
 
 	preparedForks := map[string]preparedFork{
@@ -1113,7 +1121,7 @@ func (p *Project) checkScenario(ctx context.Context, cr *checkRun, i int, s *Sce
 	var r *diff.Report
 	var plainEqual bool
 	var cachedBB *cachedBaseBranch
-	if always {
+	if always && !s.controlUnusable() {
 		r, plainEqual, _, err = p.compareCheck(ctx, f.base, f.branch, f.control, prepared, preparedForks, cr.cache, true, false)
 	} else {
 		r, _, cachedBB, err = p.compareCheck(ctx, f.base, f.branch, "", prepared, preparedForks, cr.cache, false, o.Control == ControlAuto)
@@ -1152,9 +1160,13 @@ func (p *Project) checkScenario(ctx context.Context, cr *checkRun, i int, s *Sce
 		runMS += time.Since(cStart).Milliseconds()
 		recordRunCost(s.Control)
 		if controlErr != nil {
-			return fail(controlErr)
+			return fail(fmt.Errorf("control run: %w", controlErr))
 		}
 		preparedForks[f.control] = controlDump
+		if s.controlUnusable() {
+			out.verdict = unreliableControl(s.Base, s.Control)
+			return fail(nil)
+		}
 		diffStart = time.Now()
 		if r, err = p.compareCheckControl(ctx, cachedBB, f.base, f.branch, f.control, prepared, preparedForks, cr.cache); err != nil {
 			return fail(err)
@@ -1165,18 +1177,18 @@ func (p *Project) checkScenario(ctx context.Context, cr *checkRun, i int, s *Sce
 	switch {
 	case !s.Base.OK && !s.Branch.OK:
 		out.verdict = bothFailed(s.Name, s.Base, s.Branch)
-	case s.Control != nil && !sameOutcome(s.Base, s.Control) && (!plainEqual || exitsDiffer):
+	case s.controlUnusable() && (!r.Equal || exitsDiffer):
 		out.verdict = unreliableControl(s.Base, s.Control)
-	}
-	if out.verdict != nil {
-		r.Warnings = append(r.Warnings, out.verdict.Error())
+	default:
+		out.warnings = outcomeWarnings(s)
+		r.Warnings = append(r.Warnings, out.warnings...)
 	}
 	s.Diff = r
 	if s.Diff != nil && s.Diff.Cost != nil {
 		s.Diff.Cost.PeakDiskBytes = max(scenarioDisks.peakBytes(), s.Diff.Cost.TotalDiskBytes)
 	}
 	s.Changed = !r.Equal || exitsDiffer
-	if s.Control != nil && out.verdict == nil {
+	if s.Control != nil && !s.controlUnusable() {
 		s.ControlChangedOutcome = (!plainEqual || exitsDiffer) && !s.Changed
 	}
 	return nil

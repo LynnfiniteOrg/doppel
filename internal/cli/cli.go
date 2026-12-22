@@ -59,7 +59,7 @@ Flags for every command:
   --config path    the config file (default: doppel.json in this or a parent directory)
   --store dir      the store directory (default: .doppel next to the config)
 
-Exit codes: 0 success, 1 scenario failed or forks differ (check: behavior changed), 2 error.
+Exit codes: 0 success, 1 scenario failed or forks differ (check: behavior changed), 2 error (check: also when a scenario gave no trustworthy comparison).
 `
 
 type globals struct {
