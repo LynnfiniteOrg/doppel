@@ -89,8 +89,7 @@ type parsedSSECall struct {
 func (r *Report) compareResponses(a, b, c []map[string]any, aCalls, bCalls, cCalls []record.Call, haveControl bool) []ItemDiff {
 	aApp := appResponseCalls(aCalls)
 	bApp := appResponseCalls(bCalls)
-	aSenders, bSenders := sendersOf(aApp, bApp)
-	aArrivals, bArrivals := arrivalsOf(aApp, aSenders), arrivalsOf(bApp, bSenders)
+	aArrivals, bArrivals := arrivalsOf(aApp, bApp)
 	plain := func() []ItemDiff {
 		return r.compareEntries("responses", itemEntries, a, b, c, haveControl, callIdentity, aArrivals, bArrivals)
 	}

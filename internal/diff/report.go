@@ -118,7 +118,7 @@ func Compare(a, b, control *Side) *Report {
 	r.compareDatabase(a, b, control)
 	r.findOverlapTimes(a, b)
 	r.compareFiles(a, b, control)
-	if !slices.EqualFunc(a.Calls, b.Calls, identicalCall) || control != nil && !slices.EqualFunc(a.Calls, control.Calls, identicalCall) {
+	if !sameCalls(a, b) || control != nil && !slices.EqualFunc(a.Calls, control.Calls, identicalCall) {
 		r.compareCalls(a, b, control)
 	}
 	r.checkReferences()
@@ -126,6 +126,10 @@ func Compare(a, b, control *Side) *Report {
 	r.Equal = len(r.Setup)+len(r.Database)+len(r.Files)+len(r.Calls)+len(r.Emails)+len(r.SMS)+r.extraCount()+len(r.Responses)+len(r.Blocked) == 0
 	r.Summary = r.BuildSummary()
 	return r
+}
+
+func sameCalls(a, b *Side) bool {
+	return slices.EqualFunc(a.Calls, b.Calls, identicalCall) && sameResponseSenders(a.Calls, b.Calls)
 }
 
 func identicalCall(a, b record.Call) bool {
@@ -865,7 +869,7 @@ func identicalObject(a, b map[string]any) bool {
 func (r *Report) compareEntries(section string, entries func([]map[string]any) []*entry, a, b, c []map[string]any, haveControl bool, identity func(map[string]any) string, aArrivals, bArrivals []arrival) []ItemDiff {
 	learnNoise := haveControl && !slices.EqualFunc(a, c, identicalObject)
 	if !learnNoise {
-		if slices.EqualFunc(a, b, identicalObject) {
+		if sameSenders(aArrivals, bArrivals) && slices.EqualFunc(a, b, identicalObject) {
 			return []ItemDiff{}
 		}
 		for aArrivals == nil && len(a) > 0 && len(b) > 0 && identicalObject(a[0], b[0]) {

@@ -174,33 +174,29 @@ func TestOverlappingRequestsKeepTheirSender(t *testing.T) {
 		c.Traffic = &record.Traffic{Path: "/me", Headers: http.Header{header: {value}}}
 		return c
 	}
-	for _, tc := range []struct {
-		name, header, alice, bob string
-	}{
+	for _, tc := range []struct{ name, header, alice, bob string }{
 		{"cookie", "Cookie", "sid=alice", "sid=bob"},
+		{"api key", "X-Api-Key", "sid=alice", "sid=bob"},
 		{"cookie that differs between runs", "Cookie", "sid=91", "sid=92"},
-		{"custom header", "X-User", "alice", "bob"},
 	} {
+		alice := func(body string, start, finish int) record.Call { return get(tc.header, tc.alice, body, start, finish) }
+		bob := func(body string, start, finish int) record.Call { return get(tc.header, tc.bob, body, start, finish) }
 		a := finishOrder(get(tc.header, "sid=alice", "alice", 1, 3), get(tc.header, "sid=bob", "bob", 2, 4))
-		if tc.header == "X-User" {
-			a = finishOrder(get(tc.header, "alice", "alice", 1, 3), get(tc.header, "bob", "bob", 2, 4))
-		}
-		late := finishOrder(get(tc.header, tc.alice, "alice", 1, 4), get(tc.header, tc.bob, "bob", 2, 3))
-		crossed := finishOrder(get(tc.header, tc.alice, "bob", 1, 3), get(tc.header, tc.bob, "alice", 2, 4))
-		if r := Compare(a, late, nil); !r.Equal {
+		if r := Compare(a, finishOrder(alice("alice", 1, 4), bob("bob", 2, 3)), nil); !r.Equal {
 			t.Errorf("%s: another finish order differs: %+v", tc.name, r.Responses)
 		}
-		if Compare(a, crossed, nil).Equal || SidesEqual(a, crossed) {
-			t.Errorf("%s: each user got the other's response, and it matched", tc.name)
+		crossed := map[string]*Side{"another order": finishOrder(alice("bob", 1, 3), bob("alice", 2, 4))}
+		if tc.alice == "sid=alice" {
+			crossed["the same order"] = finishOrder(alice("bob", 1, 4), bob("alice", 2, 3))
+		}
+		for order, b := range crossed {
+			if Compare(a, b, nil).Equal || Compare(a, b, a).Equal || SidesEqual(a, b) {
+				t.Errorf("%s: each user got the other's response in %s, and it matched", tc.name, order)
+			}
 		}
 	}
-	id := func(n string, path string, start, finish int) record.Call {
-		c := timedCall("GET", path, "x", start, finish)
-		c.Traffic = &record.Traffic{Path: path, Headers: http.Header{"X-Request-Id": {n}}}
-		return c
-	}
-	if r := Compare(finishOrder(id("1", "/a", 1, 3), id("2", "/a", 2, 5), id("3", "/b", 4, 6)), finishOrder(id("1", "/a", 1, 5), id("4", "/a", 2, 3), id("2", "/b", 4, 6)), nil); !r.Equal {
-		t.Errorf("request ids that vary between runs: %+v", r.Responses)
+	if a, b := finishOrder(get("X-Request-Id", "1", "1", 1, 3), get("X-Request-Id", "2", "2", 2, 4)), finishOrder(get("X-Request-Id", "2", "1", 1, 3), get("X-Request-Id", "1", "2", 2, 4)); !Compare(a, b, nil).Equal {
+		t.Error("a request id is not a user")
 	}
 }
 

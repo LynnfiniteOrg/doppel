@@ -3,6 +3,7 @@ package diff
 import (
 	"encoding/json"
 	"fmt"
+	"maps"
 	"slices"
 	"strings"
 	"time"
@@ -10,17 +11,95 @@ import (
 	"github.com/LynnfiniteOrg/doppel/internal/record"
 )
 
+var credentialHeaders = []string{"Authorization", "Cookie", "X-Api-Key"}
+
 type arrival struct {
 	span   *record.Span
 	sender string
+	named  bool
 }
 
-func arrivalsOf(calls []record.Call, senders []string) []arrival {
-	out := make([]arrival, len(calls))
-	for i, c := range calls {
-		out[i] = arrival{c.Span, senders[i]}
+func arrivalsOf(a, b []record.Call) ([]arrival, []arrival) {
+	out := [2][]arrival{make([]arrival, len(a)), make([]arrival, len(b))}
+	groups := map[string]*[2][]int{}
+	for side, calls := range [2][]record.Call{a, b} {
+		for i, c := range calls {
+			out[side][i].span = c.Span
+			if c.Traffic == nil {
+				continue
+			}
+			id := c.Method + " " + c.Traffic.Path + "?" + c.Traffic.Query
+			if groups[id] == nil {
+				groups[id] = &[2][]int{}
+			}
+			groups[id][side] = append(groups[id][side], i)
+		}
 	}
-	return out
+	ranks := [2]map[string]int{credentialRanks(a), credentialRanks(b)}
+	for _, g := range groups {
+		if len(g[0]) < 2 || len(g[1]) < 2 {
+			continue
+		}
+		seen := [2]map[string]bool{{}, {}}
+		for side, calls := range [2][]record.Call{a, b} {
+			for _, i := range g[side] {
+				seen[side][credentials(calls[i])] = true
+			}
+		}
+		named := maps.Equal(seen[0], seen[1])
+		for side, calls := range [2][]record.Call{a, b} {
+			for _, i := range g[side] {
+				sender := credentials(calls[i])
+				if !named {
+					sender = fmt.Sprint(ranks[side][sender])
+				}
+				out[side][i].sender, out[side][i].named = sender, named
+			}
+		}
+	}
+	return out[0], out[1]
+}
+
+func credentials(c record.Call) string {
+	if c.Traffic == nil {
+		return ""
+	}
+	var parts []string
+	for _, name := range credentialHeaders {
+		for _, v := range c.Traffic.Headers.Values(name) {
+			parts = append(parts, name+": "+v)
+		}
+	}
+	return strings.Join(parts, "\n")
+}
+
+func credentialRanks(calls []record.Call) map[string]int {
+	if !allTimed(calls) {
+		return nil
+	}
+	ranks := map[string]int{"": 0}
+	for _, c := range slices.SortedStableFunc(slices.Values(calls), func(x, y record.Call) int { return x.Span.Start - y.Span.Start }) {
+		if id := credentials(c); !hasRank(ranks, id) {
+			ranks[id] = len(ranks)
+		}
+	}
+	return ranks
+}
+
+func hasRank(ranks map[string]int, id string) bool {
+	_, ok := ranks[id]
+	return ok
+}
+
+func sameSenders(a, b []arrival) bool {
+	return !slices.ContainsFunc(a[:min(len(a), len(b))], func(x arrival) bool { return x.named }) ||
+		slices.EqualFunc(a, b, sameSender)
+}
+
+func sameSender(x, y arrival) bool { return !x.named || !y.named || x.sender == y.sender }
+
+func sameResponseSenders(a, b []record.Call) bool {
+	return sameSenders(arrivalsOf(appResponseCalls(a), appResponseCalls(b)))
 }
 
 func metaArrivals(metas []responseMeta, arrivals []arrival) []arrival {
@@ -42,101 +121,6 @@ func setArrivals(entries []*entry, arrivals []arrival) {
 	for i, e := range entries {
 		e.arrival = arrivals[i]
 	}
-}
-
-func sendersOf(a, b []record.Call) ([]string, []string) {
-	out := [2][]string{make([]string, len(a)), make([]string, len(b))}
-	groups := map[string]*[2][]int{}
-	for side, calls := range [2][]record.Call{a, b} {
-		for i, c := range calls {
-			if c.Traffic == nil {
-				continue
-			}
-			id := c.Method + " " + c.Traffic.Path + "?" + c.Traffic.Query
-			if groups[id] == nil {
-				groups[id] = &[2][]int{}
-			}
-			groups[id][side] = append(groups[id][side], i)
-		}
-	}
-	ranks := [2]map[string]int{credentialRanks(a), credentialRanks(b)}
-	for _, g := range groups {
-		if len(g[0]) < 2 && len(g[1]) < 2 {
-			continue
-		}
-		names := map[string]bool{}
-		for side, calls := range [2][]record.Call{a, b} {
-			for _, i := range g[side] {
-				for name := range calls[i].Traffic.Headers {
-					names[name] = true
-				}
-			}
-		}
-		for _, name := range sortedKeys(names) {
-			values := [2][]string{}
-			for side, calls := range [2][]record.Call{a, b} {
-				for _, i := range g[side] {
-					values[side] = append(values[side], strings.Join(calls[i].Traffic.Headers.Values(name), "\n"))
-				}
-			}
-			if !sameValues(values[0], values[1]) {
-				if !isCredential(name) {
-					continue
-				}
-				for side := range values {
-					for k, v := range values[side] {
-						values[side][k] = fmt.Sprint(ranks[side][name+"\n"+v])
-					}
-				}
-			}
-			for side := range values {
-				for k, i := range g[side] {
-					out[side][i] += name + ": " + values[side][k] + "\n"
-				}
-			}
-		}
-	}
-	return out[0], out[1]
-}
-
-func isCredential(name string) bool { return name == "Authorization" || name == "Cookie" }
-
-func sameValues(a, b []string) bool {
-	seen := map[string]bool{}
-	for _, v := range a {
-		seen[v] = true
-	}
-	for _, v := range b {
-		if !seen[v] {
-			return false
-		}
-	}
-	other := map[string]bool{}
-	for _, v := range b {
-		other[v] = true
-	}
-	return len(seen) == len(other)
-}
-
-func credentialRanks(calls []record.Call) map[string]int {
-	if !allTimed(calls) {
-		return nil
-	}
-	ranks, next := map[string]int{}, map[string]int{}
-	for _, c := range slices.SortedStableFunc(slices.Values(calls), func(x, y record.Call) int { return x.Span.Start - y.Span.Start }) {
-		if c.Traffic == nil {
-			continue
-		}
-		for _, name := range []string{"Authorization", "Cookie"} {
-			v := strings.Join(c.Traffic.Headers.Values(name), "\n")
-			if v == "" || ranks[name+"\n"+v] != 0 {
-				continue
-			}
-			next[name]++
-			ranks[name+"\n"+v] = next[name]
-		}
-	}
-	return ranks
 }
 
 func byStart(entries []*entry) []int {
@@ -306,7 +290,7 @@ func arrangeOverlaps(a, b []*entry, identity func(map[string]any) string) ([]*en
 	if len(a) == len(b) {
 		aligned := true
 		for i, x := range a {
-			if !slices.Contains(index.of(x), i) {
+			if !sameSender(x.arrival, b[i].arrival) || !slices.Contains(index.of(x), i) {
 				aligned = false
 				break
 			}
