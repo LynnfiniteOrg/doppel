@@ -2,7 +2,6 @@ package mailmsg
 
 import (
 	"bytes"
-	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -78,7 +77,7 @@ func (a *App) send(rec *record.Recorder, d Delivery) Result {
 	a.mu.Unlock()
 	client := &http.Client{Timeout: 30 * time.Second, Transport: transport,
 		CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
-	req, err := http.NewRequestWithContext(record.FromScenario(context.Background()), "POST", d.Target, bytes.NewReader(d.Body))
+	req, err := http.NewRequest("POST", d.Target, bytes.NewReader(d.Body))
 	if err != nil {
 		return Result{Error: "delivery failed: " + err.Error()}
 	}

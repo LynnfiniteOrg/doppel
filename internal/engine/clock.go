@@ -92,7 +92,7 @@ func clockDrift(s *ScenarioCheckResult) string {
 		times = "time"
 	}
 	step := s.Base.step
-	return fmt.Sprintf("scenario %q: requests moved the clock %d more %s in %s than in %s, by %s each, so later times in %s can be up to %s ahead for no other reason. Check the differences that are not times first. See \"When request counts differ\" in docs/config.md.", s.Name, n, times, side, other, step, side, time.Duration(n)*step)
+	return fmt.Sprintf("scenario %q: requests moved the clock %d more %s in %s than in %s, so it ended %s ahead there. Times saved along the way can differ by more or less than that for no other reason. Check the differences that are not times first. See \"When request counts differ\" in docs/config.md.", s.Name, n, times, side, other, time.Duration(n)*step)
 }
 
 func saveForkClock(fork *ForkMeta, clk *clock.Clock) error {

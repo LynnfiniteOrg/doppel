@@ -11,7 +11,7 @@ import (
 	"github.com/LynnfiniteOrg/doppel/internal/record"
 )
 
-var smsDate = regexp.MustCompile(`^Mon, 05 Jan 2026 09:00:\d\d \+0000$`)
+var smsDate = regexp.MustCompile(`^Mon, 05 Jan 2026 09:00:[0-5]\d \+0000$`)
 
 const skipCancelSMS = "await sendSms(booking.user_id, id, `Booking ${id} is cancelled.`);"
 

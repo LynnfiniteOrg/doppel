@@ -684,8 +684,9 @@ func (p *Project) runSession(ctx context.Context, c *config.Config, fork *ForkMe
 	requests := record.NewRequests()
 	if clk.Steps() {
 		requests.KeepPollsApart()
+		fk.BeforeInbound(func() { clk.At(int64(requests.Next())) })
 	}
-	fk.SetApp(url, requests.Deliveries(clk.Transport(toApp)))
+	fk.SetApp(url, requests.Deliveries(toApp))
 	normalizeAddresses(rec, strings.TrimPrefix(url, "http://"), fk.Addresses())
 	l, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {

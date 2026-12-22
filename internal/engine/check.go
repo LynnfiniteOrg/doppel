@@ -548,7 +548,7 @@ func (p *Project) Check(ctx context.Context, o CheckOptions) (*CheckResult, erro
 		if w := clockDrift(s); w != "" {
 			res.Warnings = append(res.Warnings, w)
 		}
-		if w := replayGap(s); w != "" {
+		if w := replayGap(s, o.Snapshot); w != "" {
 			res.Warnings = append(res.Warnings, w)
 		}
 		res.Changed = res.Changed || s.Changed

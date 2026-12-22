@@ -141,35 +141,3 @@ func TestCurrentRequest(t *testing.T) {
 		t.Fatalf("got %q, want %q", strings.Join(got, "|"), want)
 	}
 }
-
-func TestScenarioDeliveriesCountAsRequests(t *testing.T) {
-	for _, stepping := range []bool{false, true} {
-		r := NewRequests()
-		if stepping {
-			r.KeepPollsApart()
-		}
-		var got []string
-		rt := r.Deliveries(roundTrip(func(req *http.Request) (*http.Response, error) {
-			got = append(got, req.Header.Get(RequestHeader))
-			return &http.Response{Body: http.NoBody}, nil
-		}))
-		req := httptest.NewRequest("POST", "http://app/inbound", nil)
-		inbound := req.WithContext(FromScenario(req.Context()))
-		for _, q := range []*http.Request{inbound, inbound, req} {
-			if _, err := rt.RoundTrip(q); err != nil {
-				t.Fatal(err)
-			}
-		}
-		want := "0.w1 0.w2 0.w3"
-		if stepping {
-			want = "1 2 2.w1"
-		}
-		if strings.Join(got, " ") != want {
-			t.Errorf("stepping %v: %q, want %q", stepping, got, want)
-		}
-	}
-}
-
-type roundTrip func(*http.Request) (*http.Response, error)
-
-func (f roundTrip) RoundTrip(r *http.Request) (*http.Response, error) { return f(r) }

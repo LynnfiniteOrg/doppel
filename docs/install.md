@@ -103,10 +103,10 @@ reads the newest row. In a project without `clock_step`, setting only
 To keep the old behaviour, including existing snapshots, recordings and
 approvals, set `"clock_step": "0s"`. Projects that already set `clock_step`
 keep their step. For them, only [Socket.IO polls, event streams](config.md#a-clock-that-steps)
-and emails injected with `/_doppel/inbound` change: polls and
-streams no longer move the clock or shift later random IDs, and injected
-emails now do. If your seed uses
-any of them, rebuild with `doppel snapshot base --replace`.
+and emails injected with `/_doppel/inbound` change. Polls and streams no longer
+move the clock or shift later random IDs, and injected emails now do. If your
+seed uses any of them, rebuild with `doppel snapshot base --replace`. Add
+`--record` if the snapshot has HTTP recordings, or they are lost.
 
 ## Prebuilt CLI
 

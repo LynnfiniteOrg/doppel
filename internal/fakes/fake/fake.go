@@ -10,6 +10,7 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"sync/atomic"
 	"time"
 
 	"github.com/LynnfiniteOrg/doppel/internal/fakes/webhook"
@@ -86,6 +87,7 @@ type shared struct {
 	names   [][2]string
 	routes  [][2]string
 	served  []served
+	inbound atomic.Pointer[func()]
 }
 
 type served struct {
@@ -107,6 +109,7 @@ func Fixed(t time.Time) func() time.Time { return func() time.Time { return t } 
 func (h *Host) StateFile() string { return filepath.Join(h.Dir, h.name+".json") }
 
 func (h *Host) Serve(handler http.Handler) (string, error) {
+	handler = h.stepped(handler)
 	url, err := h.serve(handler)
 	if err == nil {
 		h.Name(strings.TrimPrefix(url, "http://"), StableHost(h.name))
@@ -229,6 +232,22 @@ func (h *Host) serve(handler http.Handler) (string, error) {
 func (h *Host) dated(handler http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Date", h.Clock().UTC().Format(http.TimeFormat))
+		handler.ServeHTTP(w, r)
+	})
+}
+
+const InboundPath = "/_doppel/inbound"
+
+func (h *Host) BeforeInbound(do func()) { h.shared.inbound.Store(&do) }
+
+func (h *Host) stepped(handler http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method == http.MethodPost && r.URL.Path == InboundPath {
+			if do := h.shared.inbound.Load(); do != nil {
+				(*do)()
+				w.Header().Set("Date", h.Clock().UTC().Format(http.TimeFormat))
+			}
+		}
 		handler.ServeHTTP(w, r)
 	})
 }

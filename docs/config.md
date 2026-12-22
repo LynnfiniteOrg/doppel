@@ -215,7 +215,7 @@ The app's clock starts at `clock` (default `2026-01-05T09:00:00Z`). It moves by 
 **What still shares a time**
 - Rows saved by one request, one command or one background job. If the scenario depends on which of them is newest, give them explicit times in the seed script.
 - A row saved when an event stream opens and the request before it, so two streams in a row can tie. This covers every `GET` whose `Accept` is exactly `text/event-stream`. Break ties by id in the app's query, or give the rows explicit times if the scenario depends on their order.
-- A request and the webhooks a fake sends because of it, such as Stripe events or SMS statuses. If they moved the clock, one missing webhook would shift every later time. Emails the scenario injects with `/_doppel/inbound` do move it.
+- A request and the webhooks a fake sends because of it, such as Stripe events or SMS statuses. If they moved the clock, one missing webhook would shift every later time. QStash schedules and Google Calendar changes that the scenario triggers share a time for a similar reason: they return before the app has handled them. To separate them, call [`/_doppel/wait`](#the-wait-endpoint) and then send any request to the app before the next one. Emails injected with `/_doppel/inbound` do move the clock.
 - Requests that overlap. The app has one clock, so both can read the later time. A row saved partway through a stream gets the time of the latest request to arrive, so its time can vary between runs of the same code.
 - Times made by code the [shims](#determinism) don't reach, such as SQLite's `unixepoch()` on Windows. These follow the real clock.
 - Rows a scenario command writes straight to the database, until its next request to the app.
