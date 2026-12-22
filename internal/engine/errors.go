@@ -30,6 +30,8 @@ const (
 	ErrScenarioNotFound       ErrorCode = "scenario_not_found"
 	ErrScenarioInvalid        ErrorCode = "scenario_invalid"
 	ErrScenarioTimeout        ErrorCode = "scenario_timeout"
+	ErrScenarioFailed         ErrorCode = "scenario_failed"
+	ErrControlFailed          ErrorCode = "control_failed"
 	ErrScenarioExportFailed   ErrorCode = "scenario_export_failed"
 	ErrSetupFailed            ErrorCode = "setup_failed"
 	ErrSeedFailed             ErrorCode = "seed_failed"

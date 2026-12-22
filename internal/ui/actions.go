@@ -221,6 +221,7 @@ type uiScenarioPayload struct {
 	Timeout        string            `json:"timeout,omitempty"`
 	Command        []string          `json:"command,omitempty"`
 	StartEarly     bool              `json:"start_early,omitempty"`
+	ExitCode       int               `json:"exit_code,omitempty"`
 	Env            map[string]string `json:"env,omitempty"`
 	ReplayPath     string            `json:"replay_path,omitempty"`
 	Steps          []uiStep          `json:"steps,omitempty"`
@@ -305,6 +306,7 @@ func (a *app) handleScenarioGet(w http.ResponseWriter, r *http.Request) error {
 	if sc.Replay == "" {
 		resp.Kind, resp.Command, resp.Env = "command", sc.Command, sc.Env
 		resp.StartEarly = sc.StartEarly
+		resp.ExitCode = sc.ExitCode
 		if resp.Env == nil {
 			resp.Env = map[string]string{}
 		}
@@ -436,6 +438,9 @@ func (a *app) handleScenarioSave(w http.ResponseWriter, r *http.Request) error {
 		entry["command"] = req.Command
 		if req.StartEarly {
 			entry["start_early"] = true
+		}
+		if req.ExitCode != 0 {
+			entry["exit_code"] = req.ExitCode
 		}
 		if len(req.Env) > 0 {
 			entry["env"] = req.Env

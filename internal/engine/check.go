@@ -527,6 +527,12 @@ func (p *Project) Check(ctx context.Context, o CheckOptions) (*CheckResult, erro
 			totalCost.Timings.RunMS += s.Cost.Timings.RunMS
 			totalCost.Timings.DiffMS += s.Cost.Timings.DiffMS
 		}
+		if errs[i] == nil && outcomes[i].verdict != nil {
+			errs[i] = outcomes[i].verdict
+			res.Warnings = append(res.Warnings, fmt.Sprintf("scenario %q: %s", s.Name, errs[i]))
+		} else if errs[i] == nil {
+			res.Warnings = append(res.Warnings, outcomeWarnings(s)...)
+		}
 		if errs[i] != nil {
 			s.Error = checkError(errs[i])
 			failed++
@@ -541,9 +547,6 @@ func (p *Project) Check(ctx context.Context, o CheckOptions) (*CheckResult, erro
 		s.Summary = diff.SummarizeScenario(s.Name, s.Diff, outcomes[i].scenario, errCode)
 		if s.Branch != nil && s.Branch.Coverage != nil {
 			s.Coverage = s.Branch.Coverage
-		}
-		if s.Error == nil && s.Base != nil && s.Branch != nil && !s.Base.OK && !s.Branch.OK {
-			res.Warnings = append(res.Warnings, fmt.Sprintf("scenario %q failed in both checkouts. Inspect base.output and branch.output in --json before trusting this comparison.", s.Name))
 		}
 		if w := clockDrift(s); w != "" {
 			res.Warnings = append(res.Warnings, w)
@@ -960,6 +963,7 @@ func (k *forkKeeper) drain() []heldForks {
 
 type scenarioOutcome struct {
 	scenario *diff.Finding
+	verdict  error
 
 	took time.Duration
 
@@ -1122,7 +1126,7 @@ func (p *Project) checkScenario(ctx context.Context, cr *checkRun, i int, s *Sce
 	out.scenario = diff.ScenarioDifference(s.Base.OK, s.Base.ExitCode, s.Branch.OK, s.Branch.ExitCode)
 	exitsDiffer := out.scenario != nil
 	baseBranchPeak := scenarioDisks.peakBytes()
-	if o.Control == ControlAuto && !r.Equal {
+	if o.Control == ControlAuto && !r.Equal && (s.Base.OK || s.Branch.OK) {
 		plain := r
 		plainEqual = false
 		fail := func(err error) error {
@@ -1158,15 +1162,21 @@ func (p *Project) checkScenario(ctx context.Context, cr *checkRun, i int, s *Sce
 		out.took = time.Since(diffStart)
 		diffMS += out.took.Milliseconds()
 	}
-	if s.Control != nil && s.Control.ExitCode != s.Base.ExitCode {
-		r.Warnings = append(r.Warnings, fmt.Sprintf("the control run's scenario exited %d and the base run's %d: the scenario's result varies between runs of the same code", s.Control.ExitCode, s.Base.ExitCode))
+	switch {
+	case !s.Base.OK && !s.Branch.OK:
+		out.verdict = bothFailed(s.Name, s.Base, s.Branch)
+	case s.Control != nil && !sameOutcome(s.Base, s.Control) && (!plainEqual || exitsDiffer):
+		out.verdict = unreliableControl(s.Base, s.Control)
+	}
+	if out.verdict != nil {
+		r.Warnings = append(r.Warnings, out.verdict.Error())
 	}
 	s.Diff = r
 	if s.Diff != nil && s.Diff.Cost != nil {
 		s.Diff.Cost.PeakDiskBytes = max(scenarioDisks.peakBytes(), s.Diff.Cost.TotalDiskBytes)
 	}
 	s.Changed = !r.Equal || exitsDiffer
-	if s.Control != nil {
+	if s.Control != nil && out.verdict == nil {
 		s.ControlChangedOutcome = (!plainEqual || exitsDiffer) && !s.Changed
 	}
 	return nil

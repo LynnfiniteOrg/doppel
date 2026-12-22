@@ -136,7 +136,9 @@ func renderCheckMarkdown(w io.Writer, r *engine.CheckResult) {
 		renderChecksMarkdown(w, r)
 		return
 	}
-	if r.Expectations != nil {
+	if checkIncomplete(r) {
+		fmt.Fprintf(w, "**Check incomplete (`%s`).**\n", r.Scenarios[0].Error.Code)
+	} else if r.Expectations != nil {
 		markdownExpectationVerdict(w, r.Expectations)
 	} else if r.Changed {
 		fmt.Fprintln(w, "**Behavior changed.**")
@@ -144,7 +146,11 @@ func renderCheckMarkdown(w io.Writer, r *engine.CheckResult) {
 		fmt.Fprintln(w, "**Same behavior.**")
 	}
 	markdownCheckWarnings(w, r.Warnings)
-	markdownCheckBody(w, singleView(r), 2)
+	if v := singleView(r); v.showDiff() {
+		markdownCheckBody(w, v, 2)
+	} else {
+		fmt.Fprintf(w, "\nScenario exits: %s.\n", markdownExits(v, true))
+	}
 }
 
 func markdownCheckWarnings(w io.Writer, warnings []string) {
@@ -208,6 +214,8 @@ func renderChecksMarkdown(w io.Writer, r *engine.CheckResult) {
 	for _, s := range r.Scenarios {
 		fmt.Fprintf(w, "\n## Scenario: %s\n\n", mdText(s.Name))
 		switch {
+		case s.Error != nil && (s.Error.Code == engine.ErrScenarioFailed || s.Error.Code == engine.ErrControlFailed):
+			fmt.Fprintf(w, "**Error: %s.** %s\n", mdText(string(s.Error.Code)), mdText(s.Error.Message))
 		case s.Error != nil:
 
 			fmt.Fprintf(w, "**Error: %s.** The JSON output and the kept forks' run logs have the details.\n", mdText(string(s.Error.Code)))
@@ -218,9 +226,9 @@ func renderChecksMarkdown(w io.Writer, r *engine.CheckResult) {
 		default:
 			fmt.Fprintln(w, "**Same behavior.**")
 		}
-		if s.Diff != nil {
-			markdownCheckBody(w, scenarioView(r, s), 3)
-		} else if exits := markdownExits(scenarioView(r, s), true); exits != "" {
+		if v := scenarioView(r, s); v.showDiff() {
+			markdownCheckBody(w, v, 3)
+		} else if exits := markdownExits(v, true); exits != "" {
 			fmt.Fprintf(w, "\nScenario exits: %s.\n", exits)
 		}
 	}

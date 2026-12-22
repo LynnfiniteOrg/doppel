@@ -3,6 +3,7 @@ package cli
 import (
 	"fmt"
 	"io"
+	"slices"
 	"strings"
 
 	"github.com/LynnfiniteOrg/doppel/internal/diff"
@@ -20,8 +21,14 @@ type checkView struct {
 	failed bool
 }
 
+func (v checkView) showDiff() bool { return v.diff != nil && !(v.failed && v.diff.Equal) }
+
 func singleView(r *engine.CheckResult) checkView {
-	return checkView{r.Base, r.Branch, r.Control, r.ControlMode, r.ControlChangedOutcome, r.Diff, checkEffectiveSummary(r), r.Coverage, false}
+	return checkView{r.Base, r.Branch, r.Control, r.ControlMode, r.ControlChangedOutcome, r.Diff, checkEffectiveSummary(r), r.Coverage, checkIncomplete(r)}
+}
+
+func checkIncomplete(r *engine.CheckResult) bool {
+	return slices.ContainsFunc(r.Scenarios, func(s engine.ScenarioCheckResult) bool { return s.Error != nil })
 }
 
 func scenarioView(r *engine.CheckResult, s engine.ScenarioCheckResult) checkView {
@@ -107,6 +114,9 @@ func renderCheck(w io.Writer, r *engine.CheckResult) {
 			verdict = "UNEXPECTED behavior"
 		}
 	}
+	if checkIncomplete(r) {
+		verdict = "FAILED, not a reliable comparison"
+	}
 	fmt.Fprintf(w, "check: %s (%s)\n", verdict, ms(r.DurationMS))
 	renderCheckNotes(w, r)
 	v := singleView(r)
@@ -115,7 +125,10 @@ func renderCheck(w io.Writer, r *engine.CheckResult) {
 	if r.Kept {
 		fmt.Fprintf(w, "  forks kept: %s\n", strings.Join(r.Forks, ", "))
 	}
-	if r.Diff != nil {
+	if v.failed {
+		renderFailedOutputs(w, v)
+	}
+	if v.showDiff() {
 		fmt.Fprintln(w)
 		renderDiffWithSummary(w, r.Diff, v.summary)
 	} else if r.Expectations == nil {
@@ -171,7 +184,10 @@ func renderChecks(w io.Writer, r *engine.CheckResult) {
 		if s.Kept && len(s.Forks) > 0 {
 			fmt.Fprintf(w, "  forks kept: %s\n", strings.Join(s.Forks, ", "))
 		}
-		if s.Diff != nil {
+		if v.failed {
+			renderFailedOutputs(w, v)
+		}
+		if v.showDiff() {
 			fmt.Fprintln(w)
 			renderDiffWithSummary(w, s.Diff, v.summary)
 		}
@@ -275,6 +291,17 @@ func scenarioVerdict(s engine.ScenarioCheckResult) string {
 		return "CHANGED behavior"
 	}
 	return "same behavior"
+}
+
+func renderFailedOutputs(w io.Writer, v checkView) {
+	for _, side := range []struct {
+		name string
+		run  *engine.RunResult
+	}{{"base", v.base}, {"branch", v.branch}, {"control", v.control}} {
+		if side.run != nil && !side.run.OK && strings.TrimSpace(side.run.Output) != "" {
+			fmt.Fprintf(w, "  %s output:\n%s\n", side.name, indent(terminalText(strings.ReplaceAll(side.run.Output, "\r\n", "\n"))))
+		}
+	}
 }
 
 func renderCheckNotes(w io.Writer, r *engine.CheckResult) {

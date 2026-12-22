@@ -32,13 +32,18 @@ it once and read the file; don't re-run it to read different parts.
 
 ## 3. Act on the exit code
 
-- **0: same behavior.** Inspect `.coverage` (`endpoints`, `tables_observed`, `tables`,
+- **0: same behavior.** Read `.warnings` first: a scenario that got only error responses, or whose
+  login may have expired, compared little. Inspect `.coverage` (`endpoints`, `tables_observed`, `tables`,
   `untouched_tables`, `fakes`, `unused_fakes`). Confirm `tables_observed` is `true` before trusting
   `untouched_tables`; if your change sits in untouched endpoints, tables, or fakes, expand scenario
   coverage before claiming verification; otherwise report the scenarios and coverage checked.
 - **2: doppel couldn't finish.** Read `.error.code` and `.error.message`, `.check.summary.top` (when
   `.check` is present), and each `.check.scenarios[].error`. Fix the cause (a failing setup, an app
   that won't start) if it is in your change; otherwise report it. Never describe the change as verified.
+  - `scenario_failed`: the scenario failed on both sides. Read `base.output` and `branch.output` and
+    fix the scenario or its setup.
+  - `control_failed`: the scenario ended differently in two runs of the base code. Make it give the
+    same result every time. Until then its differences prove nothing.
 - **1: behavior changed.** When using `--expect`, read `.expectations.unexpected` and
   `.expectations.unmet` (since `.summary` reflects the raw diff). Otherwise read `.summary.top` first
   to orient across all scenarios, then inspect the detailed entries in `.scenarios[].diff`

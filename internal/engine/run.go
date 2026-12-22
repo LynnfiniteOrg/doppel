@@ -146,8 +146,11 @@ type RunResult struct {
 	Scenario    string           `json:"scenario"`
 	CodeDir     string           `json:"code_dir"`
 
-	OK         bool           `json:"ok"`
-	ExitCode   int            `json:"exit_code"`
+	OK       bool `json:"ok"`
+	ExitCode int  `json:"exit_code"`
+
+	ExpectedExitCode int `json:"expected_exit_code,omitempty"`
+
 	DurationMS int64          `json:"duration_ms"`
 	Calls      map[string]int `json:"calls"`
 
@@ -172,6 +175,8 @@ type RunResult struct {
 	ticks     int64
 	step      time.Duration
 	unmatched []string
+	refused   string
+	expired   string
 }
 
 type preparedFork struct {
@@ -511,6 +516,7 @@ func (p *Project) run(ctx context.Context, c *config.Config, snap SnapshotMeta, 
 		res.Warnings = append(res.Warnings, "load calls for coverage: "+cerr.Error())
 	}
 	res.unmatched = unmatchedReplays(calls)
+	res.refused, res.expired = refusedRequests(calls), expiredLogin(calls)
 	var changes diff.Changes
 	res.Coverage, changes = coverageAndChanges(calls, fakes.ConfiguredServices(c.Fakes), beforeTables, afterTables, callsOK, beforeOK && afterOK)
 	if n == 1 && afterOK && (capture == nil || capture.keep) {

@@ -30,6 +30,8 @@ With `--json`, errors emit `{"error":{"code":"...","message":"..."}}` on stdout;
 | `app_requires_isolation` | Host app bound exposed TCP instead of `DOPPEL_APP_SOCKET`; set `runtime.image`. |
 | `runtime_unavailable` | Docker daemon, `runtime.image`, or bind mounts unavailable. |
 | `scenario_timeout` | Scenario exceeded its configured timeout. |
+| `scenario_failed` | `check`: the scenario failed on both sides, so there was no working run to compare. |
+| `control_failed` | `check`: base and branch differed, and the scenario ended differently in the control run, so the differences can't be trusted. |
 | `fork_not_run` | `diff` target fork has no completed run. |
 | `snapshot_changed` | Original snapshot build of a fork is unavailable. |
 | `snapshot_recovery_failed` | Interrupted snapshot publication failed recovery; manual inspection needed. |
@@ -233,9 +235,8 @@ Built-in fakes may declare dedicated diff sections spliced between `sms` and `re
 ## check
 
 From the unchanged checkout, run `doppel snapshot` and then `doppel check --code . --json`
-twice. Look for `changed: false`, successful `base.ok` and `branch.ok`, and the intended
-paths and statuses in `coverage.endpoints`. Matching failures can exit 0, so read the
-warnings and scenario output too. For several scenarios inspect each entry in `scenarios`.
+twice. Look for exit 0, `changed: false`, no surprising `warnings`, and the intended
+paths and statuses in `coverage.endpoints`. For several scenarios inspect each entry in `scenarios`.
 
 A snapshot preserves state. Keep the original source checkout and run
 `doppel check --code ../candidate --control=auto --json` from it after editing the other
@@ -245,6 +246,20 @@ both directories and install dependencies in both. Inspect `summary` and `diff` 
 changes. With `--expect`, inspect `expectations.unexpected` and `expectations.unmet`.
 
 `doppel check --code dir [--base dir] [--snapshot name] [--scenario s|all]... [--parallel N] [--max-concurrent-runs N] [--keep] [--expect file.json] [--allow-stale] [--control[=auto|always|off]] [--format text|markdown] [--json]`. Auto-rebuilds stale snapshots unless `--allow-stale` is set (fails on stale `--record` HTTP cassettes without `--allow-stale`), creates/claims isolated forks, runs base and branch code, and diffs them (reporting top-level & per-scenario `summary`, `coverage`, and `cost`). With `DOPPEL_EPHEMERAL_DIR` set, SQLite forks of a check without `--keep` can live in that directory instead of the store ([RAM-backed check forks](performance.md#ram-backed-check-forks)). Exit `0` unchanged/as expected, `1` behavior changed/unexpected, `2` failure.
+
+**When a scenario fails.** A run fails when the scenario's exit code isn't the expected one (0, or [`exit_code`](config.md#a-scenario-that-should-fail)) or the app dies during it.
+
+| What happened | Exit | Reported as |
+|---|---|---|
+| Failed on both sides, even with different exit codes | `2` | `scenario_failed`, with both outputs |
+| Failed only in the branch | `1` | A `scenario` difference |
+| Failed only in base | `1` | A `scenario` difference and a warning. This is normal when the branch fixes what the scenario tests. |
+| Base and control ended differently, and base and branch differ | `2` | `control_failed`, with the differences found |
+| Base and control ended differently, but base and branch match | `0` | A warning |
+| Every response from the app was an error (400 or above) on both sides | `0` | A warning with the first request, because a scenario can test errors on purpose |
+| Requests with one login worked, then got `401` on both sides | `0` | A warning that the [login may have expired](config.md#a-clock-that-steps) |
+
+`--expect` can approve a `scenario` difference, but never `scenario_failed` or `control_failed`. With several scenarios, one that couldn't be compared makes the whole check exit `2`, and the others keep their own results. `doppel diff` compares whatever the saved forks hold, so it only warns when a fork's scenario failed.
 
 Each scenario checks the project inputs again when comparing its forks. If setup changes a tracked input such as a lockfile, the scenario diff can report a stale snapshot even when the check started with a fresh one.
 

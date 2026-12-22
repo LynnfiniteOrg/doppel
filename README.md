@@ -115,7 +115,7 @@ doppel init
 
 Review [`doppel.json`](docs/config.md) and any manual setup steps. Connect the app to the SQLite or Postgres database doppel creates for each fork, seed the data your scenario needs, and script one user flow. For TCP-only apps, see the [isolated runtime](docs/runtime.md).
 
-Run `doppel check --code . --json` twice on unchanged code. Look for `base.ok: true`, `branch.ok: true` and `changed: false`. Check [coverage](docs/compatibility.md#when-a-clean-diff-can-mislead) for the endpoints and status codes you care about. A clean diff says nothing about paths the scenario never exercised.
+Run `doppel check --code . --json` twice on unchanged code. Look for exit 0, `changed: false` and no surprising `warnings`. Check [coverage](docs/compatibility.md#when-a-clean-diff-can-mislead) for the endpoints and status codes you care about. A clean diff says nothing about paths the scenario never exercised.
 
 Keep that checkout unchanged. Give your agent a separate checkout with the same config and scripts, install dependencies in both, then compare the agent’s change.
 

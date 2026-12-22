@@ -48,8 +48,8 @@ From an unchanged checkout with a reviewed config (see doppel help config)
   doppel snapshot
   doppel check --code . --json
   doppel check --code . --json
-  Verify changed=false, base.ok and branch.ok, and inspect coverage.endpoints.
-  Matching failures can exit 0. Read base.output and branch.output on failure.
+  Verify exit 0 and changed=false, read warnings, and inspect coverage.endpoints.
+  A scenario that fails on both sides exits 2. Read base.output and branch.output.
   For multiple scenarios inspect these fields under each scenarios[] entry.
   A passing health probe alone says nothing about the feature under test.
 
@@ -62,6 +62,7 @@ in both, edit the second checkout and run from the first
 
 Exit 0 means unchanged or as expected. Exit 1 means changed behavior; inspect
 summary and diff, including responses and database writes. With --expect,
-check expectations.unexpected and expectations.unmet. Exit 2 means an error.
+check expectations.unexpected and expectations.unmet. Exit 2 means an error,
+or a scenario that failed on both sides or gave no reliable comparison.
 Use --keep to retain forks for inspection.
 `
