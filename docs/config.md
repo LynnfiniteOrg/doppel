@@ -214,17 +214,17 @@ The app's clock starts at `clock` (default `2026-01-05T09:00:00Z`). It moves by 
 
 **What still shares a time**
 - Rows saved by one request, one command or one background job. If the scenario depends on which of them is newest, give them explicit times in the seed script.
-- Repeated event stream connections to the same URL. Only the first moves the clock.
+- A row saved when an event stream opens and the request before it, so two streams in a row can tie. This covers every `GET` whose `Accept` is exactly `text/event-stream`. Break ties by id in the app's query, or give the rows explicit times if the scenario depends on their order.
 - A request and the webhooks a fake sends because of it, such as Stripe events or SMS statuses. If they moved the clock, one missing webhook would shift every later time. Emails the scenario injects with `/_doppel/inbound` do move it.
-- Requests that overlap. The app has one clock, so both can read the later time.
+- Requests that overlap. The app has one clock, so both can read the later time. A row saved partway through a stream gets the time of the latest request to arrive, so its time can vary between runs of the same code.
 - Times made by code the [shims](#determinism) don't reach, such as SQLite's `unixepoch()` on Windows. These follow the real clock.
 - Rows a scenario command writes straight to the database, until its next request to the app.
 - Times stored in a unit coarser than the step. An app that stores whole minutes needs `"clock_step": "1m"`.
 
 **When request counts differ**
 - If one side sends an extra request, its later times are one step ahead. The extra response is a difference in its own right, and `check` adds a warning saying which side's clock moved further.
-- Socket.IO long polls in an open session, their keepalives and event stream reconnections vary in number from run to run, so they don't move the clock. A reconnection repeats a URL or sends `Last-Event-ID`.
-- Requests sent at the same moment get their times in the order they arrive, which can vary. [`--control`](cli.md#control) can learn that noise.
+- Socket.IO long polls in an open session, their keepalives and event streams don't move the clock. How many there are, or whether one arrives before or after a request sent alongside it, varies from run to run.
+- Requests sent at the same moment get their times in the order they arrive, which can vary. [`--control`](cli.md#control) often misses this: it learns the noise only if the two runs of the original happen to differ. Have the scenario wait for one request before sending the next.
 
 `"clock_step": "0s"` keeps the clock at `clock`. Rows from different requests then share one time, and a change to code that reads the newest row can go unnoticed. Set it in both checkouts. Changing it rebuilds the snapshot, and one made with `--record` must be recorded again. Use it to keep [approvals and recordings from an older version](install.md#when-upgrading-changes-results) valid, or to see a comparison without time differences.
 

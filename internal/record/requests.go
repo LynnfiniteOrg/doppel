@@ -18,7 +18,6 @@ type Requests struct {
 	last string
 
 	pollsApart bool
-	streams    map[string]bool
 }
 
 func NewRequests() *Requests { return &Requests{} }
@@ -26,7 +25,7 @@ func NewRequests() *Requests { return &Requests{} }
 func (r *Requests) KeepPollsApart() { r.pollsApart = true }
 
 func (r *Requests) Number(req *http.Request, body []byte) string {
-	if r.pollsApart && (isEnginePoll(req, body) || isEventStream(req) && r.reconnects(req)) {
+	if r.pollsApart && (isEnginePoll(req, body) || isEventStream(req)) {
 		return r.Poll()
 	}
 	return strconv.Itoa(r.Next())
@@ -55,18 +54,6 @@ func (r *Requests) Poll() string {
 	r.p++
 	r.last = strconv.Itoa(r.n) + ".p" + strconv.Itoa(r.p)
 	return r.last
-}
-
-func (r *Requests) reconnects(req *http.Request) bool {
-	r.mu.Lock()
-	defer r.mu.Unlock()
-	url := req.URL.RequestURI()
-	seen := r.streams[url]
-	if r.streams == nil {
-		r.streams = map[string]bool{}
-	}
-	r.streams[url] = true
-	return seen || req.Header.Get("Last-Event-ID") != ""
 }
 
 func isEventStream(r *http.Request) bool {

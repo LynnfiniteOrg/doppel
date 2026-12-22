@@ -42,29 +42,30 @@ func TestFixedClockNumbersPollsLikeOtherRequests(t *testing.T) {
 	}
 }
 
-func TestFirstConnectionToAnEventStreamMovesTheClock(t *testing.T) {
+func TestEventStreamsKeepTheNumbersOfOtherRequests(t *testing.T) {
+	number := func(r *Requests, method, url, accept string) string {
+		req := httptest.NewRequest(method, url, nil)
+		req.Header.Set("Accept", accept)
+		return r.Number(req, nil)
+	}
+	for _, streamFirst := range []bool{true, false} {
+		r := NewRequests()
+		r.KeepPollsApart()
+		if streamFirst {
+			number(r, "GET", "/mcp", "text/event-stream")
+		}
+		save := number(r, "POST", "/mcp", "application/json, text/event-stream")
+		if !streamFirst {
+			number(r, "GET", "/mcp", "text/event-stream")
+		}
+		if next := number(r, "POST", "/mcp", "text/event-stream"); save != "1" || next != "2" {
+			t.Errorf("stream first %v: requests numbered %s and %s, want 1 and 2", streamFirst, save, next)
+		}
+	}
 	r := NewRequests()
 	r.KeepPollsApart()
-	var got []string
-	for _, c := range []struct{ method, url, accept, last string }{
-		{"GET", "/chat?q=a", "text/event-stream", ""},
-		{"GET", "/chat?q=b", "text/event-stream", ""},
-		{"GET", "/chat?q=b", "text/event-stream", ""},
-		{"GET", "/chat?q=c", "text/event-stream", "7"},
-		{"GET", "/jobs", "application/json, text/event-stream;q=0", ""},
-		{"GET", "/jobs", "application/json, text/event-stream;q=0", ""},
-		{"POST", "/mcp", "text/event-stream", ""},
-		{"POST", "/mcp", "text/event-stream", ""},
-	} {
-		req := httptest.NewRequest(c.method, c.url, nil)
-		req.Header.Set("Accept", c.accept)
-		if c.last != "" {
-			req.Header.Set("Last-Event-ID", c.last)
-		}
-		got = append(got, r.Number(req, nil))
-	}
-	if want := "1 2 2.p1 2.p2 3 4 5 6"; strings.Join(got, " ") != want {
-		t.Fatalf("got %q, want %q", strings.Join(got, " "), want)
+	if got := number(r, "GET", "/jobs", "application/json, text/event-stream;q=0"); got != "1" {
+		t.Errorf("a JSON read that refuses event streams is %s, want 1", got)
 	}
 }
 
