@@ -97,6 +97,8 @@ reads the newest row. In a project without `clock_step`, setting only
 - Snapshots made with `--record` are reported as stale. Record them again.
   A recorded reply is matched on the exact request, so an app that sends the
   current time to a recorded service needs `"clock_step": "0s"`.
+- A scenario with many requests can now reach the expiry of a login or code
+  and get `401` on both sides. See [long scenarios](config.md#a-clock-that-steps).
 
 To keep the old behaviour, including existing snapshots, recordings and
 approvals, set `"clock_step": "0s"`. Projects that already set `clock_step`

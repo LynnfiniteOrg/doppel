@@ -42,7 +42,33 @@ func TestFixedClockNumbersPollsLikeOtherRequests(t *testing.T) {
 	}
 }
 
-func TestIsRealtimePoll(t *testing.T) {
+func TestFirstConnectionToAnEventStreamMovesTheClock(t *testing.T) {
+	r := NewRequests()
+	r.KeepPollsApart()
+	var got []string
+	for _, c := range []struct{ method, url, accept, last string }{
+		{"GET", "/chat?q=a", "text/event-stream", ""},
+		{"GET", "/chat?q=b", "text/event-stream", ""},
+		{"GET", "/chat?q=b", "text/event-stream", ""},
+		{"GET", "/chat?q=c", "text/event-stream", "7"},
+		{"GET", "/jobs", "application/json, text/event-stream;q=0", ""},
+		{"GET", "/jobs", "application/json, text/event-stream;q=0", ""},
+		{"POST", "/mcp", "text/event-stream", ""},
+		{"POST", "/mcp", "text/event-stream", ""},
+	} {
+		req := httptest.NewRequest(c.method, c.url, nil)
+		req.Header.Set("Accept", c.accept)
+		if c.last != "" {
+			req.Header.Set("Last-Event-ID", c.last)
+		}
+		got = append(got, r.Number(req, nil))
+	}
+	if want := "1 2 2.p1 2.p2 3 4 5 6"; strings.Join(got, " ") != want {
+		t.Fatalf("got %q, want %q", strings.Join(got, " "), want)
+	}
+}
+
+func TestIsEnginePoll(t *testing.T) {
 	const poll = "/socket.io/?EIO=4&transport=polling&sid=a"
 	for _, tc := range []struct {
 		name, method, url, accept, body string
@@ -52,8 +78,6 @@ func TestIsRealtimePoll(t *testing.T) {
 		{"Engine.IO 3 long poll", "GET", "/socket.io/?EIO=3&transport=polling", "", "", true},
 		{"pong", "POST", poll, "", "3", true},
 		{"Engine.IO 3 ping", "POST", "/socket.io/?EIO=3&transport=polling", "", "1:2", true},
-		{"event stream", "GET", "/events", "text/event-stream", "", true},
-		{"JSON read that refuses event streams", "GET", "/pings", "application/json, text/event-stream;q=0", "", false},
 		{"message", "POST", poll, "", `42["save",{"id":1}]`, false},
 		{"pong and message", "POST", poll, "", "3\x1e" + `42["save",{"id":1}]`, false},
 		{"namespace connect", "POST", poll, "", "40", false},
@@ -61,11 +85,10 @@ func TestIsRealtimePoll(t *testing.T) {
 		{"other transport", "GET", "/socket.io/?EIO=4&transport=websocket", "", "", false},
 		{"unknown version", "GET", "/socket.io/?EIO=99&transport=polling", "", "", false},
 		{"plain read", "GET", "/jobs", "application/json", "", false},
-		{"streamed answer to a post", "POST", "/mcp", "application/json, text/event-stream", "{}", false},
 	} {
 		req := httptest.NewRequest(tc.method, tc.url, nil)
 		req.Header.Set("Accept", tc.accept)
-		if got := IsRealtimePoll(req, []byte(tc.body)); got != tc.want {
+		if got := isEnginePoll(req, []byte(tc.body)); got != tc.want {
 			t.Errorf("%s: %v, want %v", tc.name, got, tc.want)
 		}
 	}

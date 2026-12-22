@@ -206,10 +206,13 @@ Node apps observe a stable deterministic `process.pid` (read via `process[Symbol
 
 ### A clock that steps
 
-The app's clock starts at `clock` (default `2026-01-05T09:00:00Z`). It moves by `clock_step` (default `"1s"`, `1ms`–`24h`) just before each seed or scenario request reaches the app and stands still between requests, however long they take. Rows saved by requests sent one after another therefore get different times, in order. Code that picks "the latest" row picks the one it would in production, and rate limits, token expiry and debounces move on.
+The app's clock starts at `clock` (default `2026-01-05T09:00:00Z`). It moves by `clock_step` (default `"1s"`, `1ms`–`24h`) just before each seed or scenario request reaches the app and stands still between requests, however long they take. Rows saved by requests sent one after another therefore get different times, in order. Code that picks the latest of those rows then has a clear answer. Rate limits, token expiry and debounces move on too.
+
+**Long scenarios can outlive a login.** With the default step, a 15-minute session expires after about 900 requests and a one-minute code after about 60, however short the real run is. Both sides then get the same `401`, and `check` can report the same behavior for code it never reached. Look for an unexpected `401` or `403` next to `200` in `coverage.endpoints`, and make the scenario fail on responses it doesn't expect. To fix it, give the app a longer lifetime in `app.env`, split the scenario (each one starts from the snapshot's time), or set a smaller step such as `"100ms"`, which leaves times stored in whole seconds tied.
 
 **What still shares a time**
 - Rows saved by one request, one command or one background job. If the scenario depends on which of them is newest, give them explicit times in the seed script.
+- Repeated event stream connections to the same URL. Only the first moves the clock.
 - A request and the webhooks a fake sends because of it.
 - Requests that overlap. The app has one clock, so both can read the later time.
 - Times made by code the [shims](#determinism) don't reach, such as SQLite's `unixepoch()` on Windows. These follow the real clock.
@@ -218,7 +221,7 @@ The app's clock starts at `clock` (default `2026-01-05T09:00:00Z`). It moves by 
 
 **When request counts differ**
 - If one side sends an extra request, its later times are one step ahead. The extra response is a difference in its own right, and `check` adds a warning saying which side handled more requests.
-- Socket.IO long polls, their keepalives and event stream connections vary in number from run to run, so they don't move the clock.
+- Socket.IO long polls, their keepalives and event stream reconnections vary in number from run to run, so they don't move the clock. A reconnection repeats a URL or sends `Last-Event-ID`.
 - Requests sent at the same moment get their times in the order they arrive, which can vary. [`--control`](cli.md#control) can learn that noise.
 
 `"clock_step": "0s"` keeps the clock at `clock`. Rows from different requests then share one time, and a change to code that reads the newest row can go unnoticed. Set it in both checkouts. Use it to keep [approvals and recordings from an older version](install.md#when-upgrading-changes-results) valid, or to see a comparison without time differences.

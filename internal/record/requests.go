@@ -17,6 +17,7 @@ type Requests struct {
 	last string
 
 	pollsApart bool
+	streams    map[string]bool
 }
 
 func NewRequests() *Requests { return &Requests{} }
@@ -24,7 +25,7 @@ func NewRequests() *Requests { return &Requests{} }
 func (r *Requests) KeepPollsApart() { r.pollsApart = true }
 
 func (r *Requests) Number(req *http.Request, body []byte) string {
-	if r.pollsApart && IsRealtimePoll(req, body) {
+	if r.pollsApart && (isEnginePoll(req, body) || isEventStream(req) && r.reconnects(req)) {
 		return r.Poll()
 	}
 	return strconv.Itoa(r.Next())
@@ -55,10 +56,23 @@ func (r *Requests) Poll() string {
 	return r.last
 }
 
-func IsRealtimePoll(r *http.Request, body []byte) bool {
-	if r.Method == http.MethodGet && strings.EqualFold(strings.TrimSpace(r.Header.Get("Accept")), "text/event-stream") {
-		return true
+func (r *Requests) reconnects(req *http.Request) bool {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	url := req.URL.RequestURI()
+	seen := r.streams[url]
+	if r.streams == nil {
+		r.streams = map[string]bool{}
 	}
+	r.streams[url] = true
+	return seen || req.Header.Get("Last-Event-ID") != ""
+}
+
+func isEventStream(r *http.Request) bool {
+	return r.Method == http.MethodGet && strings.EqualFold(strings.TrimSpace(r.Header.Get("Accept")), "text/event-stream")
+}
+
+func isEnginePoll(r *http.Request, body []byte) bool {
 	q := r.URL.Query()
 	if v := q.Get("EIO"); v != "3" && v != "4" || q.Get("transport") != "polling" {
 		return false
