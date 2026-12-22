@@ -90,9 +90,8 @@ func (r *Report) compareResponses(a, b, c []map[string]any, aCalls, bCalls, cCal
 	aApp := appResponseCalls(aCalls)
 	bApp := appResponseCalls(bCalls)
 	cApp := appResponseCalls(cCalls)
-	timing := arrivalsOf(aApp, bApp, cApp)
 	plain := func() []ItemDiff {
-		return r.compareEntries("responses", itemEntries, a, b, c, haveControl, callIdentity, timing)
+		return r.compareEntries("responses", itemEntries, a, b, c, haveControl, callIdentity, spansOf(aApp), spansOf(bApp))
 	}
 	if !haveControl || slices.EqualFunc(a, c, identicalObject) {
 		return plain()
@@ -116,12 +115,10 @@ func (r *Report) compareResponses(a, b, c []map[string]any, aCalls, bCalls, cCal
 	ea := realtimeItemEntries(aItems)
 	eb := realtimeItemEntries(bItems)
 	ec := realtimeItemEntries(cItems)
-	setArrivals(ea, metaArrivals(aMeta, timing.learnA))
-	setArrivals(ec, metaArrivals(cMeta, timing.learnC))
-	setArrivals(eb, metaArrivals(bMeta, timing.b))
+	setSpans(ea, metaSpans(aMeta, aApp))
+	setSpans(eb, metaSpans(bMeta, bApp))
 
-	partner, ambiguous := r.learnWithPartners("responses", ea, ec, pathsAndSendersCompatible)
-	setArrivals(ea, metaArrivals(aMeta, timing.a))
+	partner, ambiguous := r.learnWithPartners("responses", ea, ec, pathsCompatible)
 	r.noiseNames(func(e *entry, leaf string) string {
 		if strings.HasPrefix(leaf, "path/") {
 			leaf = "(path id)"

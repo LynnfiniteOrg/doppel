@@ -11,6 +11,8 @@ import (
 	"strings"
 	"sync"
 	"time"
+
+	"github.com/LynnfiniteOrg/doppel/internal/record"
 )
 
 type entry struct {
@@ -25,7 +27,8 @@ type entry struct {
 	ids       map[int]bool
 	shape     string
 	where     string
-	arrival
+	span      *record.Span
+	turn      int
 
 	canon     *string
 	leafCanon map[string]string
@@ -313,7 +316,7 @@ func pairUp(xs, ys []*entry, compatible func(x, y *entry) bool) (partner []int, 
 			}
 		}
 	}
-	phase(func(e *entry) string { return e.key }, func(x, y *entry) bool { return x.sender == y.sender })
+	phase(func(e *entry) string { return e.key }, func(x, y *entry) bool { return true })
 	phase(func(e *entry) string { return e.group }, compatible)
 	return partner, ambiguous
 }
@@ -1521,12 +1524,12 @@ func (s *sameIndex) exactOf(x *entry) []int {
 
 func (s *sameIndex) of(x *entry) []int {
 	alike := s.alike(x)
-	if !slices.ContainsFunc(alike, func(j int) bool { return s.ys[j].sender != x.sender }) {
+	if !slices.ContainsFunc(alike, func(j int) bool { return s.ys[j].turn != x.turn }) {
 		return alike
 	}
 	var out []int
 	for _, j := range alike {
-		if s.ys[j].sender == x.sender {
+		if s.ys[j].turn == x.turn {
 			out = append(out, j)
 		}
 	}

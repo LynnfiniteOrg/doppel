@@ -3,7 +3,6 @@ package diff
 import (
 	"fmt"
 	"math/rand"
-	"net/http"
 	"slices"
 	"strings"
 	"testing"
@@ -168,96 +167,64 @@ func spanText(s *Side) string {
 	return b.String()
 }
 
-func sent(c record.Call, headers ...string) record.Call {
-	c.Traffic = &record.Traffic{Path: c.Path, Headers: http.Header{}, ResponseHeaders: http.Header{"Vary": {"Accept-Language"}}}
-	for i := 0; i < len(headers); i += 2 {
-		c.Traffic.Headers.Set(headers[i], headers[i+1])
-	}
-	return c
-}
-
-func logIn(user, sid string, start, finish int) record.Call {
-	c := sent(timedCall("POST", "/login", "ok", start, finish))
-	c.Request = map[string]any{"user": user, "csrf": sid}
-	c.Traffic.ResponseHeaders.Set("Set-Cookie", "sid="+sid+"; Path=/")
-	return c
-}
-
-func TestOverlappingRequestsKeepTheirSender(t *testing.T) {
-	get := func(body string, start, finish int, headers ...string) record.Call {
-		return sent(timedCall("GET", "/me", body, start, finish), headers...)
-	}
-	pair := func(name, first, second, x, y string, startX, finishX, startY, finishY int) *Side {
-		one, two := get(x, startX, finishX, name, first), get(y, startY, finishY)
-		if second != "" {
-			two = get(y, startY, finishY, name, second)
+func TestRepeatedRequestsKeepTheirOrderWhenAnswersDiffer(t *testing.T) {
+	rng := rand.New(rand.NewSource(3))
+	side := func(repeats int) *Side {
+		marks := rng.Perm(2*repeats + 4)
+		var calls []record.Call
+		for i := range repeats + 2 {
+			start, finish := min(marks[2*i], marks[2*i+1]), max(marks[2*i], marks[2*i+1])
+			c := timedCall("GET", "/me", "", start, finish)
+			c.Status, c.Headers = 302, map[string]any{"location": fmt.Sprint("/", rng.Intn(2))}
+			if i >= repeats {
+				c = timedCall("GET", fmt.Sprint("/file", i-repeats), "x", 100+start, 200+finish)
+			}
+			calls = append(calls, c)
 		}
-		return finishOrder(one, two)
+		return finishOrder(calls...)
 	}
-	signedIn := func(alice, bob, x, y string, finishX, finishY int, logins ...record.Call) *Side {
-		return finishOrder(append(logins, get(x, 5, finishX, "Cookie", "sid="+alice), get(y, 6, finishY, "Cookie", "sid="+bob))...)
-	}
-	fresh := func(alice, bob string) []record.Call {
-		return []record.Call{logIn("alice", alice, 1, 2), logIn("bob", bob, 3, 4)}
-	}
-	raced := func(alice, bob string) []record.Call {
-		return []record.Call{logIn("alice", alice, 1, 3), logIn("bob", bob, 2, 4)}
-	}
-	twice := func(first, second, third string, finishes ...int) *Side {
-		return finishOrder(get(first, 1, finishes[0], "Cookie", "sid=a"), get(second, 2, finishes[1], "Cookie", "sid=b"), get(third, 3, finishes[2], "Cookie", "sid=b"))
-	}
-	tracked := func(x, y string, finishX, finishY int, seen ...string) *Side {
-		return finishOrder(get(x, 1, finishX, "Authorization", "Bearer a", "Cookie", "seen="+seen[0]), get(y, 2, finishY, "Authorization", "Bearer b", "Cookie", "seen="+seen[1]))
-	}
-	for name, tc := range map[string]struct {
-		a, b    *Side
-		changed bool
-	}{
-		"another order":                  {pair("Cookie", "sid=a", "sid=b", "a", "b", 1, 3, 2, 4), pair("Cookie", "sid=a", "sid=b", "a", "b", 1, 4, 2, 3), false},
-		"swapped":                        {pair("Cookie", "sid=a", "sid=b", "a", "b", 1, 3, 2, 4), pair("Cookie", "sid=a", "sid=b", "b", "a", 1, 3, 2, 4), true},
-		"swapped in the same order":      {pair("Cookie", "sid=a", "sid=b", "a", "b", 1, 3, 2, 4), pair("Cookie", "sid=a", "sid=b", "b", "a", 1, 4, 2, 3), true},
-		"responses that name the sender": {pair("Cookie", "sid=alice", "sid=bobby", "alice", "bobby", 1, 3, 2, 4), pair("Cookie", "sid=alice", "sid=bobby", "alice", "bobby", 1, 4, 2, 3), false},
-		"swapped, and named":             {pair("Cookie", "sid=alice", "sid=bobby", "alice", "bobby", 1, 3, 2, 4), pair("Cookie", "sid=alice", "sid=bobby", "bobby", "alice", 1, 4, 2, 3), true},
-		"swapped by client key":          {pair("X-Client-Key", "a", "b", "a", "b", 1, 3, 2, 4), pair("X-Client-Key", "a", "b", "b", "a", 1, 4, 2, 3), true},
-		"swapped languages":              {pair("Accept-Language", "en", "fr", "a", "b", 1, 3, 2, 4), pair("Accept-Language", "en", "fr", "b", "a", 1, 4, 2, 3), true},
-		"signed in and anonymous":        {pair("Cookie", "sid=a", "", "a", "b", 1, 3, 2, 4), pair("Cookie", "sid=a", "", "a", "b", 1, 4, 2, 3), false},
-		"swapped with anonymous":         {pair("Cookie", "sid=a", "", "a", "b", 1, 3, 2, 4), pair("Cookie", "sid=a", "", "b", "a", 1, 4, 2, 3), true},
-		"unknown header, same order":     {pair("X-Trace", "1", "2", "a", "b", 1, 3, 2, 4), pair("X-Trace", "2", "1", "a", "b", 1, 3, 2, 4), false},
-		"unknown header, swapped":        {pair("X-Trace", "1", "2", "a", "b", 1, 3, 2, 4), pair("X-Trace", "1", "2", "b", "a", 1, 3, 2, 4), true},
-		"one leak among repeats":         {twice("a", "b", "b", 4, 5, 6), twice("a", "a", "b", 6, 4, 5), true},
-		"a tracking cookie":              {tracked("a", "b", 3, 4, "1", "2"), tracked("a", "b", 4, 3, "4", "3"), false},
-		"a tracking cookie, swapped":     {tracked("a", "b", 3, 4, "1", "2"), tracked("b", "a", 4, 3, "3", "4"), true},
-		"new sessions, the same order":   {signedIn("s-1", "s-2", "a", "b", 7, 8, fresh("s-1", "s-2")...), signedIn("s-3", "s-4", "a", "b", 7, 8, fresh("s-1", "s-2")...), false},
-		"new sessions, swapped":          {signedIn("s-1", "s-2", "a", "b", 7, 8, fresh("s-1", "s-2")...), signedIn("s-3", "s-4", "b", "a", 7, 8, fresh("s-1", "s-2")...), true},
-		"numbered by racing logins":      {signedIn("s-1", "s-2", "a", "b", 7, 8, raced("s-1", "s-2")...), signedIn("s-2", "s-1", "a", "b", 7, 8, raced("s-1", "s-2")...), false},
-		"numbered by races and swapped":  {signedIn("s-1", "s-2", "a", "b", 7, 8, raced("s-1", "s-2")...), signedIn("s-2", "s-1", "b", "a", 7, 8, raced("s-1", "s-2")...), true},
-	} {
-		for control, c := range map[string]*Side{"no control": nil, "control": tc.a} {
-			r := Compare(tc.a, tc.b, c)
-			if r.Equal == tc.changed || slices.ContainsFunc(r.Responses, func(d ItemDiff) bool { return d.Change != "changed" }) {
-				t.Errorf("%s, %s: want changed %v, got %+v", name, control, tc.changed, r.Responses)
+	answers := func(s *Side) string {
+		out := ""
+		for _, c := range s.Calls {
+			if c.Path == "/me" {
+				out += c.Headers["location"].(string)
 			}
 		}
-		if SidesEqual(tc.a, tc.b) == tc.changed {
-			t.Errorf("%s: SidesEqual disagrees with Compare", name)
+		return out
+	}
+	equal := 0
+	for trial := range 2000 {
+		repeats := 2 + rng.Intn(2)
+		a, b := side(repeats), side(repeats)
+		same := answers(a) == answers(b)
+		if same {
+			equal++
 		}
+		if r := Compare(a, b, nil); r.Equal && !same || SidesEqual(a, b) != r.Equal {
+			t.Fatalf("trial %d: equal %v, SidesEqual %v, but the answers were %s and %s", trial, r.Equal, SidesEqual(a, b), answers(a), answers(b))
+		} else if !r.Equal && same {
+			t.Fatalf("trial %d: the same answers in the same order differ: %+v", trial, r.Responses)
+		}
+	}
+	if equal < 200 || equal > 1800 {
+		t.Fatalf("%d of 2000 trials were equal; the test needs both kinds", equal)
 	}
 }
 
-func TestControlLearnsFromTheSameSender(t *testing.T) {
-	me := func(sid, user string, n, start, finish int) record.Call {
-		c := sent(timedCall("GET", "/me", "", start, finish), "Cookie", "sid="+sid)
-		c.Response = map[string]any{"user": user, "seq": n, "trace": 10 * n}
+func TestRepeatedRequestsWithNoisyTokensKeepTheirOrder(t *testing.T) {
+	me := func(token, user string, start, finish int) record.Call {
+		c := timedCall("POST", "/me", user, start, finish)
+		c.Request = map[string]any{"csrf": token}
 		return c
 	}
-	base := finishOrder(me("a", "alice", 1, 1, 3), me("b", "bob", 2, 2, 4))
-	control := finishOrder(me("b", "bob", 1, 1, 3), me("a", "alice", 2, 2, 4))
-	swapped := finishOrder(me("a", "bob", 1, 1, 3), me("b", "alice", 2, 2, 4))
-	if r := Compare(base, swapped, control); r.Equal || slices.Contains(r.Noise, "responses: GET /me response.user") {
-		t.Errorf("swapped users passed: noise %q", r.Noise)
+	base := finishOrder(me("t1", "alice", 1, 3), me("t2", "bob", 2, 4))
+	control := finishOrder(me("t3", "alice", 1, 3), me("t4", "bob", 2, 4))
+	swapped := finishOrder(me("t5", "bob", 1, 3), me("t6", "alice", 2, 4))
+	if r := Compare(base, swapped, control); r.Equal || len(r.Responses) != 2 || r.Responses[0].Change != "changed" {
+		t.Errorf("swapped answers: equal %v, %+v", r.Equal, r.Responses)
 	}
-	if r := Compare(base, control, control); !r.Equal {
-		t.Errorf("the control's own behavior differs: %+v", r.Responses)
+	if r := Compare(base, finishOrder(me("t5", "alice", 1, 3), me("t6", "bob", 2, 4)), control); !r.Equal {
+		t.Errorf("unchanged answers differ: %+v", r.Responses)
 	}
 }
 

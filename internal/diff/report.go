@@ -118,7 +118,7 @@ func Compare(a, b, control *Side) *Report {
 	r.compareDatabase(a, b, control)
 	r.findOverlapTimes(a, b)
 	r.compareFiles(a, b, control)
-	if !sameCalls(a, b) || control != nil && !slices.EqualFunc(a.Calls, control.Calls, identicalCall) {
+	if !slices.EqualFunc(a.Calls, b.Calls, identicalCall) || control != nil && !slices.EqualFunc(a.Calls, control.Calls, identicalCall) {
 		r.compareCalls(a, b, control)
 	}
 	r.checkReferences()
@@ -126,10 +126,6 @@ func Compare(a, b, control *Side) *Report {
 	r.Equal = len(r.Setup)+len(r.Database)+len(r.Files)+len(r.Calls)+len(r.Emails)+len(r.SMS)+r.extraCount()+len(r.Responses)+len(r.Blocked) == 0
 	r.Summary = r.BuildSummary()
 	return r
-}
-
-func sameCalls(a, b *Side) bool {
-	return slices.EqualFunc(a.Calls, b.Calls, identicalCall) && sameResponseSenders(a.Calls, b.Calls)
 }
 
 func identicalCall(a, b record.Call) bool {
@@ -845,7 +841,7 @@ func ruleKey(item map[string]any) string {
 }
 
 func (r *Report) compareItems(section string, a, b, c []map[string]any, haveControl bool, identity func(map[string]any) string) []ItemDiff {
-	return r.compareEntries(section, itemEntries, a, b, c, haveControl, identity, nil)
+	return r.compareEntries(section, itemEntries, a, b, c, haveControl, identity, nil, nil)
 }
 
 func identicalValue(a, b any) bool {
@@ -866,13 +862,13 @@ func identicalObject(a, b map[string]any) bool {
 	return (a == nil) == (b == nil) && maps.EqualFunc(a, b, identicalValue)
 }
 
-func (r *Report) compareEntries(section string, entries func([]map[string]any) []*entry, a, b, c []map[string]any, haveControl bool, identity func(map[string]any) string, timing *arrivals) []ItemDiff {
+func (r *Report) compareEntries(section string, entries func([]map[string]any) []*entry, a, b, c []map[string]any, haveControl bool, identity func(map[string]any) string, spansA, spansB []*record.Span) []ItemDiff {
 	learnNoise := haveControl && !slices.EqualFunc(a, c, identicalObject)
 	if !learnNoise {
-		if timing.sameSenders() && slices.EqualFunc(a, b, identicalObject) {
+		if slices.EqualFunc(a, b, identicalObject) {
 			return []ItemDiff{}
 		}
-		for timing == nil && len(a) > 0 && len(b) > 0 && identicalObject(a[0], b[0]) {
+		for spansA == nil && len(a) > 0 && len(b) > 0 && identicalObject(a[0], b[0]) {
 			a, b = a[1:], b[1:]
 		}
 		if len(a) == 0 && len(b) == 0 {
@@ -881,12 +877,7 @@ func (r *Report) compareEntries(section string, entries func([]map[string]any) [
 	}
 	ea, eb := entries(a), entries(b)
 	if learnNoise {
-		ec := entries(c)
-		if timing != nil {
-			setArrivals(ea, timing.learnA)
-			setArrivals(ec, timing.learnC)
-		}
-		r.learn(section, ea, ec, pathsAndSendersCompatible)
+		r.learn(section, ea, entries(c), pathsCompatible)
 		r.noiseNames(func(e *entry, leaf string) string {
 			if strings.HasPrefix(leaf, "path/") {
 				leaf = "(path id)"
@@ -894,10 +885,8 @@ func (r *Report) compareEntries(section string, entries func([]map[string]any) [
 			return section + ": " + itemWhere(e) + " " + leaf
 		}, ea)
 	}
-	if timing != nil {
-		setArrivals(ea, timing.a)
-		setArrivals(eb, timing.b)
-	}
+	setSpans(ea, spansA)
+	setSpans(eb, spansB)
 	return r.compareEntrySlices(section, ea, eb, identity)
 }
 
@@ -987,12 +976,12 @@ func (r *Report) compareEntrySlices(section string, ea, eb []*entry, identity fu
 			if !ok {
 				ids = map[string][]int{}
 				for j, y := range onlyB {
-					id := y.sender + identity(shown(y, x))
+					id := strconv.Itoa(y.turn) + identity(shown(y, x))
 					ids[id] = append(ids[id], j)
 				}
 				byIdentity[sig] = ids
 			}
-			id := x.sender + identity(shown(x, x))
+			id := strconv.Itoa(x.turn) + identity(shown(x, x))
 			queue := ids[id]
 			for len(queue) > 0 && used[queue[0]] {
 				queue = queue[1:]

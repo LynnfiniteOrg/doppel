@@ -9,50 +9,12 @@ import (
 	"github.com/LynnfiniteOrg/doppel/internal/record"
 )
 
-type arrival struct {
-	span   *record.Span
-	sender string
-}
-
-type arrivals struct{ a, b, learnA, learnC []arrival }
-
-func arrivalsOf(a, b, c []record.Call) *arrivals {
-	out := &arrivals{}
-	out.a, out.b = pairArrivals(a, b, true)
-	if c != nil {
-		out.learnA, out.learnC = pairArrivals(a, c, false)
-	}
-	return out
-}
-
-func pairArrivals(x, y []record.Call, keepOrder bool) ([]arrival, []arrival) {
-	fromX, fromY := sendersOf(x, y, keepOrder)
-	out := [2][]arrival{make([]arrival, len(x)), make([]arrival, len(y))}
-	for i, c := range x {
-		out[0][i] = arrival{c.Span, fromX[i]}
-	}
-	for i, c := range y {
-		out[1][i] = arrival{c.Span, fromY[i]}
-	}
-	return out[0], out[1]
-}
-
-func (t *arrivals) sameSenders() bool {
-	return t == nil || slices.EqualFunc(t.a, t.b, func(x, y arrival) bool { return x.sender == y.sender })
-}
-
-func sameResponseSenders(a, b []record.Call) bool {
-	return arrivalsOf(appResponseCalls(a), appResponseCalls(b), nil).sameSenders()
-}
-
-func pathsAndSendersCompatible(x, y *entry) bool {
-	return x.sender == y.sender && pathsCompatible(x, y)
-}
-
-func metaArrivals(metas []responseMeta, arrivals []arrival) []arrival {
-	out := make([]arrival, len(metas))
+func metaSpans(metas []responseMeta, calls []record.Call) []*record.Span {
+	out := make([]*record.Span, len(metas))
 	for i, m := range metas {
-		out[i] = arrivals[m.call]
+		if m.call < len(calls) {
+			out[i] = calls[m.call].Span
+		}
 	}
 	return out
 }
@@ -61,12 +23,12 @@ func allTimed(calls []record.Call) bool {
 	return !slices.ContainsFunc(calls, func(c record.Call) bool { return c.Span == nil })
 }
 
-func setArrivals(entries []*entry, arrivals []arrival) {
-	if len(entries) != len(arrivals) {
+func setSpans(entries []*entry, spans []*record.Span) {
+	if len(entries) != len(spans) {
 		return
 	}
 	for i, e := range entries {
-		e.arrival = arrivals[i]
+		e.span = spans[i]
 	}
 }
 
@@ -80,11 +42,15 @@ func byStart(entries []*entry) []int {
 }
 
 func anyOverlap(entries []*entry) bool {
-	spans := make([]*record.Span, len(entries))
-	for k, i := range byStart(entries) {
-		spans[k] = entries[i].span
+	finish, last := -1, (*record.Span)(nil)
+	for _, i := range byStart(entries) {
+		s := entries[i].span
+		if s != last && s.Start < finish {
+			return true
+		}
+		finish, last = max(finish, s.Finish), s
 	}
-	return spansOverlap(spans)
+	return false
 }
 
 type overlapNode struct {
@@ -191,7 +157,7 @@ func pairOverlaps(a, b []*entry, index *sameIndex, identity func(map[string]any)
 	inA := byStart(a)
 	for _, pass := range []struct {
 		candidates func(*entry) []int
-		sender     bool
+		sameTurn   bool
 		alike      bool
 	}{{index.of, true, true}, {sameIdentity, true, false}, {sameIdentity, false, false}} {
 		for _, i := range inA {
@@ -201,7 +167,7 @@ func pairOverlaps(a, b []*entry, index *sameIndex, identity func(map[string]any)
 			best := -1
 			candidates := pass.candidates(a[i])
 			for _, j := range candidates {
-				if !taken[j] && (!pass.sender || a[i].sender == b[j].sender) && (best < 0 || startRank[j] < startRank[best]) {
+				if !taken[j] && (!pass.sameTurn || a[i].turn == b[j].turn) && (best < 0 || startRank[j] < startRank[best]) {
 					best = j
 				}
 			}
@@ -226,6 +192,7 @@ func arrangeOverlaps(a, b []*entry, identity func(map[string]any) string) ([]*en
 	if len(a) == 0 || len(b) == 0 || !allOf(a, timed) || !allOf(b, timed) || !anyOverlap(a) && !anyOverlap(b) {
 		return a, b
 	}
+	numberRepeats(a, b)
 	index := newSameIndex(b)
 	if len(a) == len(b) {
 		aligned := true

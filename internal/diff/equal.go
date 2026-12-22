@@ -142,15 +142,14 @@ func filesEqual(a, b *Side) bool {
 }
 
 func callsEqual(a, b *Side) bool {
-	sameSenders := sameResponseSenders(a.Calls, b.Calls)
-	if sameSenders && slices.EqualFunc(a.Calls, b.Calls, identicalCall) {
+	if slices.EqualFunc(a.Calls, b.Calls, identicalCall) {
 		return true
 	}
 	aSec, bSec := split(a.Calls), split(b.Calls)
 	if !itemsEqual(aSec.calls, bSec.calls) ||
 		!itemsEqual(aSec.emails, bSec.emails) ||
 		!itemsEqual(aSec.sms, bSec.sms) ||
-		(!itemsEqual(aSec.responses, bSec.responses) || !sameSenders) && len(new(Report).compareResponses(aSec.responses, bSec.responses, nil, a.Calls, b.Calls, nil, false)) > 0 ||
+		!itemsEqual(aSec.responses, bSec.responses) && len(new(Report).compareResponses(aSec.responses, bSec.responses, nil, a.Calls, b.Calls, nil, false)) > 0 ||
 		!itemsEqual(aSec.blocked, bSec.blocked) {
 		return false
 	}
