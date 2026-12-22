@@ -85,7 +85,7 @@ func TestRequestsAreNumbered(t *testing.T) {
 	requests := record.NewRequests()
 	proxy := New("/private", app.URL, nil, rec, record.NewActivity(), record.NewGate())
 	proxy.NumberRequests(requests)
-	for i, path := range []string{"/private/a", "/elsewhere", "/private/b", "/private/c"} {
+	for i, path := range []string{"/private/a", "/elsewhere", "/private/b", "/private/socket.io/?EIO=4&transport=polling", "/private/c"} {
 		req := httptest.NewRequest("GET", "http://proxy"+path, nil)
 		if i == 2 {
 			req.Header.Set(record.RequestHeader, "99")
@@ -98,8 +98,8 @@ func TestRequestsAreNumbered(t *testing.T) {
 		}
 	}
 	rec.Close()
-	if strings.Join(got, " ") != "1 2 3" {
-		t.Fatalf("the app saw numbers %q, want 1 2 3 (the stray is not numbered)", got)
+	if strings.Join(got, " ") != "1 2 2.p1 3" {
+		t.Fatalf("the app saw numbers %q, want 1 2 2.p1 3 (the stray is not numbered, the poll belongs to 2)", got)
 	}
 	calls, err := record.Load(file)
 	if err != nil {

@@ -66,6 +66,25 @@ func runClockBase(c *config.Config, snap SnapshotMeta, fork *ForkMeta) (time.Tim
 	return c.ClockTime(), nil
 }
 
+func clockDrift(s *ScenarioCheckResult, step time.Duration) string {
+	if step == 0 || !s.Changed || s.Base == nil || s.Branch == nil || !s.Base.OK || !s.Branch.OK {
+		return ""
+	}
+	side, other, drift := "branch", "base", s.Branch.clockEnd.Sub(s.Base.clockEnd)
+	if drift == 0 {
+		return ""
+	}
+	if drift < 0 {
+		side, other, drift = other, side, -drift
+	}
+	n := int64(drift / step)
+	requests := "requests"
+	if n == 1 {
+		requests = "request"
+	}
+	return fmt.Sprintf("scenario %q: %s handled %d more %s than %s. The clock moves %s per request, so later times on that side can be up to %s ahead for no other reason. Rerun with \"clock_step\": \"0s\" to see the other differences alone.", s.Name, side, n, requests, other, step, drift)
+}
+
 func saveForkClock(fork *ForkMeta, clk *clock.Clock) error {
 	if !clk.Steps() {
 		return nil

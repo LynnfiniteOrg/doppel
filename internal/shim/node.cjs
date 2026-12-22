@@ -109,7 +109,7 @@ if (processKey !== undefined) {
 // threads share it through a SharedArrayBuffer, and it never goes backwards.
 //
 // - A process that receives a request doppel numbered (Doppel-Request: n, or "<n>.w<k>" for a
-//   fake's delivery, which keeps request n's time) moves its clock to request n's time as the
+//   fake's delivery and "<n>.p<k>" for a realtime poll, which keep request n's time) moves its clock to request n's time as the
 //   request arrives, before the app's handler runs. From then on requests alone move it: work
 //   after the response, timers and jobs see the time of the latest request. The request code below
 //   reads the header, once, for every server (http, https, http2), and calls clockRequest.
@@ -250,8 +250,8 @@ function stream(seed) {
 }
 
 // Requests. Each request doppel sends the app carries its number in a Doppel-Request header: 1, 2,
-// ... for seed and scenario requests, "<n>.w<k>" for the fakes' requests (webhooks). The shim takes
-// the header off before the app sees it, wherever an HTTP server receives a request (http, https,
+// ... for seed and scenario requests, "<n>.w<k>" for the fakes' requests (webhooks) and "<n>.p<k>"
+// for polls whose number depends on timing. The shim takes the header off before the app sees it, wherever an HTTP server receives a request (http, https,
 // http2 and every framework built on them), and runs the request in a random stream of its own,
 // "<key>/request/<n>": its handlers, everything they start (promises, timers, events), and the
 // events of its request and response objects, through AsyncLocalStorage. So one more draw in one
@@ -313,8 +313,8 @@ const currentRequest = () => requestStreams?.getStore();
     else if (events.has(type)) number = fromMessage(args[0]);
     // This is the one place the header is read. The clock moves to the request's time first, so
     // everything the request runs, from its first line in its own stream, sees that time.
-    if (number !== undefined && /^\d+(\.w\d+)?$/.test(number)) clockRequest?.(number);
-    if (number === undefined || requestStreams === undefined || !/^\d+(\.w\d+)?$/.test(number)) {
+    if (number !== undefined && /^\d+(\.[wp]\d+)?$/.test(number)) clockRequest?.(number);
+    if (number === undefined || requestStreams === undefined || !/^\d+(\.[wp]\d+)?$/.test(number)) {
       return Reflect.apply(parent.emit, this, [type, ...args]);
     }
     const key = `${seed}/request/${number}`;

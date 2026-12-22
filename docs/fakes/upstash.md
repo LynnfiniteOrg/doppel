@@ -55,10 +55,10 @@ There is no general Lua interpreter; known scripts execute natively in Go by SHA
 
 ### Expiry, rate limits, and the clock
 
-Expiry and `TIME` read doppel's clock (`DOPPEL_CLOCK`, or the stepping clock when [`clock_step`](../config.md#a-clock-that-steps) is configured):
+Expiry and `TIME` read doppel's clock (see [A clock that steps](../config.md#a-clock-that-steps)):
 
-- **With `clock_step`:** Keys expire and `@upstash/ratelimit` windows/buckets advance across app requests (`blockUntilReady` still loops within one request because the clock only steps between requests; see [A clock that steps](../config.md#a-clock-that-steps)).
-- **With fixed clock:** Keys with positive TTLs do not expire during or across runs on a fork (past `EXPIREAT` / `EXPIRE 0` expires immediately); rate-limit windows stay fixed, and `blockUntilReady` hangs until timeout once limited.
+- **By default, or with your own `clock_step`:** Keys expire and `@upstash/ratelimit` windows/buckets advance across app requests (`blockUntilReady` still loops within one request because the clock only steps between requests; see [A clock that steps](../config.md#a-clock-that-steps)).
+- **With `"clock_step": "0s"`:** Keys with positive TTLs do not expire during or across runs on a fork (past `EXPIREAT` / `EXPIRE 0` expires immediately); rate-limit windows stay fixed, and `blockUntilReady` hangs until timeout once limited.
 - **Control expiry:** `POST {DOPPEL_FAKE_UPSTASH_URL}/_doppel/redis/expire` (optional `{"database": "default", "keys": [...]}`; waits for idleness per [Ordering](../config.md#determinism)) immediately deletes matching keys that have a TTL and returns `{"expired": [...]}`. Note `@upstash/ratelimit`'s in-memory `ephemeralCache` may still block identifiers locally until reset.
 - `@upstash/ratelimit` `analytics: true` writes via `ZINCRBY` (succeeds), while reading analytics fails (unknown Lua script). `enableProtection` downloads IP deny lists from GitHub (blocked offline).
 

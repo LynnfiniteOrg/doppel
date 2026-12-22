@@ -23,6 +23,44 @@ func TestRequestNumbers(t *testing.T) {
 	}
 }
 
+func TestPollsKeepTheNumbersOfOtherRequests(t *testing.T) {
+	r := NewRequests()
+	var got []string
+	got = append(got, r.Poll(), strconv.Itoa(r.Next()), r.Poll(), r.Poll(), r.Current(), r.Delivery(), r.Poll())
+	got = append(got, strconv.Itoa(r.Next()), r.Current(), r.Poll())
+	if want := "0.p1 1 1.p1 1.p2 1.p2 1.w1 1.p3 2 2 2.p1"; strings.Join(got, " ") != want {
+		t.Fatalf("got %q, want %q", strings.Join(got, " "), want)
+	}
+}
+
+func TestIsRealtimePoll(t *testing.T) {
+	const poll = "/socket.io/?EIO=4&transport=polling&sid=a"
+	for _, tc := range []struct {
+		name, method, url, accept, body string
+		want                            bool
+	}{
+		{"long poll", "GET", poll, "*/*", "", true},
+		{"Engine.IO 3 long poll", "GET", "/socket.io/?EIO=3&transport=polling", "", "", true},
+		{"pong", "POST", poll, "", "3", true},
+		{"Engine.IO 3 ping", "POST", "/socket.io/?EIO=3&transport=polling", "", "1:2", true},
+		{"event stream", "GET", "/events", "text/event-stream", "", true},
+		{"message", "POST", poll, "", `42["save",{"id":1}]`, false},
+		{"pong and message", "POST", poll, "", "3\x1e" + `42["save",{"id":1}]`, false},
+		{"namespace connect", "POST", poll, "", "40", false},
+		{"empty post", "POST", poll, "", "", false},
+		{"other transport", "GET", "/socket.io/?EIO=4&transport=websocket", "", "", false},
+		{"unknown version", "GET", "/socket.io/?EIO=99&transport=polling", "", "", false},
+		{"plain read", "GET", "/jobs", "application/json", "", false},
+		{"streamed answer to a post", "POST", "/mcp", "application/json, text/event-stream", "{}", false},
+	} {
+		req := httptest.NewRequest(tc.method, tc.url, nil)
+		req.Header.Set("Accept", tc.accept)
+		if got := IsRealtimePoll(req, []byte(tc.body)); got != tc.want {
+			t.Errorf("%s: %v, want %v", tc.name, got, tc.want)
+		}
+	}
+}
+
 func TestDeliveriesNumbersWithoutChangingTheRequest(t *testing.T) {
 	var seen []string
 	app := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {

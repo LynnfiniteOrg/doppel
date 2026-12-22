@@ -9,7 +9,7 @@ import { createServer } from "node:http";
 import { DatabaseSync } from "node:sqlite";
 
 const db = new DatabaseSync(process.env.DATABASE_PATH);
-db.exec("CREATE TABLE IF NOT EXISTS actions (id INTEGER PRIMARY KEY AUTOINCREMENT, step TEXT NOT NULL)");
+db.exec("CREATE TABLE IF NOT EXISTS actions (id INTEGER PRIMARY KEY AUTOINCREMENT, step TEXT NOT NULL, created_at TEXT NOT NULL)");
 
 const realPid = process[Symbol.for("doppel.pid")] ?? process.pid;
 let entropyCounter = 0;
@@ -268,13 +268,13 @@ createServer(async (req, res) => {
 
   if (url.pathname === "/api/actions/a" && req.method === "POST") {
     const body = JSON.parse(await readBody(req));
-    db.prepare("INSERT INTO actions (step) VALUES (?)").run(body.step);
+    db.prepare("INSERT INTO actions (step, created_at) VALUES (?, ?)").run(body.step, new Date().toISOString());
     return send(res, 200, "application/json", JSON.stringify({ ok: true, step: body.step }));
   }
 
   if (url.pathname === "/api/actions/b" && req.method === "POST") {
     const body = JSON.parse(await readBody(req));
-    db.prepare("INSERT INTO actions (step) VALUES (?)").run(body.step);
+    db.prepare("INSERT INTO actions (step, created_at) VALUES (?, ?)").run(body.step, new Date().toISOString());
     return send(res, 200, "application/json", JSON.stringify({ ok: true, step: body.step }));
   }
 

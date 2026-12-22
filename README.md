@@ -86,9 +86,9 @@ In the booking demo, the app requests a refund through the Stripe SDK. A [local 
 
 The [booking app](examples/booking/src/server.ts) calls `new Date()` and `crypto.randomUUID()` when it creates a user. Before Node.js loads the app, doppel loads a small module called a shim that intercepts those calls. This keeps timestamps and IDs repeatable while the code runs, so doppel can still flag a genuine change to either field.
 
-**Time stays fixed by default.** The app's clock starts at `2026-01-05T09:00:00Z` unless you set `clock` in [`doppel.json`](examples/booking/doppel.json). To test a token expiry or rate limit, add `"clock_step": "1s"`. The clock then advances one second before each seed or scenario request reaches the app, regardless of how long the test takes.
+**Time moves one second per request.** The app's clock starts at `2026-01-05T09:00:00Z` unless you set `clock` in [`doppel.json`](examples/booking/doppel.json). It advances one second before each seed or scenario request reaches the app, regardless of how long the test takes. Rows saved by different requests get different times, so code that picks the latest row picks the right one. Set `clock_step` to change the step, or to `"0s"` to keep time fixed.
 
-| Booking scenario | Default clock (UTC) | With a one-second step (UTC) |
+| Booking scenario | With `"clock_step": "0s"` (UTC) | Default clock (UTC) |
 | --- | --- | --- |
 | `POST /users` | 09:00:00 | 09:00:01 |
 | `GET /slots` | 09:00:00 | 09:00:02 |

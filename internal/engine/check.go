@@ -545,6 +545,9 @@ func (p *Project) Check(ctx context.Context, o CheckOptions) (*CheckResult, erro
 		if s.Error == nil && s.Base != nil && s.Branch != nil && !s.Base.OK && !s.Branch.OK {
 			res.Warnings = append(res.Warnings, fmt.Sprintf("scenario %q failed in both checkouts. Inspect base.output and branch.output in --json before trusting this comparison.", s.Name))
 		}
+		if w := clockDrift(s, baseConfig.ClockStep.Duration); w != "" {
+			res.Warnings = append(res.Warnings, w)
+		}
 		res.Changed = res.Changed || s.Changed
 		res.Kept = res.Kept || s.Kept
 		res.Forks = append(res.Forks, s.Forks...)

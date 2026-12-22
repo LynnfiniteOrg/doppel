@@ -84,6 +84,23 @@ refuse an existing directory. Switch paths only after verification. To
 roll back, use the earlier directory. If an install fails, choose a fresh
 directory for the retry.
 
+### When upgrading changes results
+
+**The clock now moves one second per request by default.** It used to stay
+fixed unless `clock_step` was set, which could hide a change to code that
+reads the newest row. In a project without `clock_step`, setting only
+`clock` doesn't keep it fixed:
+
+- Snapshots rebuild on the next `check` and report `config clock_step added`.
+- Approvals saved for `--expect` that contain times no longer match. Review
+  the new report and save it again.
+- Snapshots made with `--record` are reported as stale. Record them again.
+
+To keep the old behaviour, including existing snapshots, recordings and
+approvals, set `"clock_step": "0s"`. Projects that already set `clock_step`
+keep their step. For them, only [realtime polls](config.md#a-clock-that-steps)
+change: they no longer move the clock.
+
 ## Prebuilt CLI
 
 Each beta archive includes `LICENSE` and `THIRD_PARTY_NOTICES`. The manual

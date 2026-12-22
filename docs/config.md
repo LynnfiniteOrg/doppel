@@ -42,7 +42,7 @@ Key defaults: `state.databases: ["app.db"]`, `state.database: "app"`, `app.ready
 
 ## Snapshot inputs and staleness
 
-Snapshots record SHA-256 fingerprints of `state`, `env`, `runtime`, `runtime.env`, `snapshot.setup`, `snapshot.seed`, `snapshot.inputs`, `app.command`, `app.env`, `app.ready`, `fakes`, `clock`, `seed`, `streams`, and when set `files.dirs`, `app.host`, and `clock_step`. Excluded: `name`, `run.setup`, `scenarios`, and `app.idle`.
+Snapshots record SHA-256 fingerprints of `state`, `env`, `runtime`, `runtime.env`, `snapshot.setup`, `snapshot.seed`, `snapshot.inputs`, `app.command`, `app.env`, `app.ready`, `fakes`, `clock`, `seed`, `streams`, `clock_step` unless it is `"0s"`, and when set `files.dirs` and `app.host`. Excluded: `name`, `run.setup`, `scenarios`, and `app.idle`.
 
 Tracked files automatically include existing files named in `snapshot.setup`/`snapshot.seed`/`app.command` arguments (or in expanded user env vars) and any standard lockfiles (`package-lock.json`, `go.sum`, `Cargo.lock`, etc.) under the project root. Add indirect assets/templates/fixtures via `snapshot.inputs` relative paths or globs (symlinks outside or inside globs are skipped). Generated `DOPPEL_*` and proxy vars stay symbolic so dynamic ports/dirs don't cause rebuilds.
 
@@ -206,7 +206,19 @@ Node apps observe a stable deterministic `process.pid` (read via `process[Symbol
 
 ### A clock that steps
 
-`"clock_step": "1s"` (`1ms`–`24h`) advances the shared clock by that duration on every seed/scenario request to the app while keeping it fixed between requests. Use `clock_step` when apps have rate-limiter refill buckets, token TTLs, or time-based debounces.
+The app's clock starts at `clock` (default `2026-01-05T09:00:00Z`). It moves by `clock_step` (default `"1s"`, `1ms`–`24h`) just before each seed or scenario request reaches the app and stands still between requests, however long they take. Rows saved by different requests therefore get different times, in order. Code that picks "the latest" row picks the one it would in production, and rate limits, token expiry and debounces move on.
+
+**What still shares a time**
+- Rows saved by one request, one command or one background job. If the scenario depends on which of them is newest, give them explicit times in the seed script.
+- Rows a scenario command writes straight to the database, until its next request to the app.
+- Times stored in a unit coarser than the step. An app that stores whole minutes needs `"clock_step": "1m"`.
+
+**When request counts differ**
+- If one side sends an extra request, its later times are one step ahead. The extra response is a difference in its own right, and `check` adds a warning saying which side handled more requests.
+- Socket.IO long polls, their keepalives and event stream connections vary in number from run to run, so they don't move the clock.
+- Requests sent at the same moment get their times in the order they arrive, which can vary. [`--control`](cli.md#control) can learn that noise.
+
+`"clock_step": "0s"` keeps the clock at `clock`. Rows from different requests then share one time, and a change to code that reads the newest row can go unnoticed. Use it to keep [approvals and recordings from an older version](install.md#when-upgrading-changes-results) valid, or to see a comparison without time differences.
 
 ## Outbound calls
 

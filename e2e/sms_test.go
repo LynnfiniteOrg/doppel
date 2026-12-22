@@ -1,6 +1,7 @@
 package e2e
 
 import (
+	"fmt"
 	"os/exec"
 	"path/filepath"
 	"strings"
@@ -45,7 +46,7 @@ func TestSMSFake(t *testing.T) {
 					continue
 				}
 				m := c.Response.(map[string]any)
-				if m["date_created"] != "Mon, 05 Jan 2026 09:00:00 +0000" || m["status"] != "queued" || c.Status != 201 {
+				if !strings.HasPrefix(fmt.Sprint(m["date_created"]), "Mon, 05 Jan 2026 09:00:") || m["status"] != "queued" || c.Status != 201 {
 					t.Fatalf("%s: %+v", r.Fork, c)
 				}
 				sids = append(sids, m["sid"].(string))

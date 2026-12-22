@@ -239,6 +239,10 @@ srv.serve_forever()
 	if r2["now"] != atMS(5) || r2["child"] != atMS(5) {
 		t.Fatalf("delivery 5.w1 step mismatch: %+v", r2)
 	}
+	r3 := askStep("7.p2")
+	if r3["now"] != atMS(7) || r3["child"] != atMS(7) {
+		t.Fatalf("poll 7.p2 step mismatch: %+v", r3)
+	}
 }
 
 func TestPythonShimRandomStreamsAndChildren(t *testing.T) {

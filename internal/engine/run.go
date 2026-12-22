@@ -168,6 +168,8 @@ type RunResult struct {
 	Coverage *Coverage `json:"coverage,omitempty"`
 
 	Warnings []string `json:"warnings,omitempty"`
+
+	clockEnd time.Time
 }
 
 type preparedFork struct {
@@ -390,6 +392,7 @@ func (p *Project) run(ctx context.Context, c *config.Config, snap SnapshotMeta, 
 		return err
 	}
 	defer func() {
+		res.clockEnd = clk.Now()
 		if cerr := saveForkClock(fork, clk); err == nil && cerr != nil {
 			err = cerr
 		}

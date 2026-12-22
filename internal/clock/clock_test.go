@@ -71,7 +71,7 @@ func TestSteppedMovesWithRequestsAndTheFile(t *testing.T) {
 }
 
 func TestNumber(t *testing.T) {
-	for v, want := range map[string]int64{"1": 1, "12": 12, "3.w2": 3, "0.w1": 0} {
+	for v, want := range map[string]int64{"1": 1, "12": 12, "3.w2": 3, "0.w1": 0, "7.p4": 7} {
 		if n, ok := Number(v); !ok || n != want {
 			t.Errorf("Number(%q) = %d %v", v, n, ok)
 		}

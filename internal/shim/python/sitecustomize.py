@@ -1190,7 +1190,7 @@ def _install():
 
         _request_var = contextvars.ContextVar("_doppel_request", default=None)
 
-        _REQ_NUM_RE = re.compile(r"^\d+(?:\.w\d+)?$")
+        _REQ_NUM_RE = re.compile(r"^\d+(?:\.[wp]\d+)?$")
         _real_parse_request = _http_server.BaseHTTPRequestHandler.parse_request
         _real_handle_one_request = _http_server.BaseHTTPRequestHandler.handle_one_request
         _real_handle = _http_server.BaseHTTPRequestHandler.handle

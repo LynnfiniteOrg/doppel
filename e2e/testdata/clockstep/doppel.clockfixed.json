@@ -1,5 +1,6 @@
 {
   "name": "clockfixed",
+  "clock_step": "0s",
   "state": { "type": "sqlite", "databases": ["events.db"] },
   "env": { "DATABASE_PATH": "${DOPPEL_SQLITE_PATH}", "STRIPE_URL": "${DOPPEL_FAKE_STRIPE_URL}" },
   "snapshot": {
