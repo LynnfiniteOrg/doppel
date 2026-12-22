@@ -306,6 +306,7 @@ func rowEntriesFor(t *TableChanges, needLearn bool) []*entry {
 		}
 		e := newEntryWithCache(ch.Kind+"|"+k, ch.Kind, value, joinCache)
 		if needLearn {
+			e.rowKey = keyCol
 			changed := changedColumns(ch)
 			e.shape = ch.Kind + ":" + strings.Join(sortedKeys(changed), ",")
 			chCopy := ch
@@ -1164,9 +1165,9 @@ func (r *Report) checkReferences() {
 		for _, leaf := range sortedKeys(m.x.noise) {
 			av, bv := m.x.leaves[leaf], m.y.leaves[leaf]
 			switch {
-			case isRef(av) && isRef(bv) && av != bv:
+			case isRef(av) && isRef(bv):
 				out = append(out, ref{leaf, av.(string), bv.(string)})
-			case isIDField(leaf) && kindOf(av) == "number" && kindOf(bv) == "number" && canonical(av) != canonical(bv):
+			case isIDField(leaf) && kindOf(av) == "number" && kindOf(bv) == "number":
 				out = append(out, ref{leaf, integerScope(m, leaf, named) + canonical(av), integerScope(m, leaf, named) + canonical(bv)})
 			}
 			if t := m.x.strNoise[leaf]; t != nil {
@@ -1235,7 +1236,7 @@ func (r *Report) checkReferences() {
 	for i, m := range r.matches {
 		var bad []Field
 		for _, rf := range allRefs[i] {
-			if majority(aToB[rf.av]) != rf.bv || majority(bToA[rf.bv]) != rf.av {
+			if rf.av != rf.bv && (majority(aToB[rf.av]) != rf.bv || majority(bToA[rf.bv]) != rf.av) {
 				bad = append(bad, Field{Path: rf.leaf, A: rf.av, B: rf.bv})
 			}
 		}

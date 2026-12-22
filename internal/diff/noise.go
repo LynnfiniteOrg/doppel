@@ -29,6 +29,7 @@ type entry struct {
 	where     string
 	span      *record.Span
 	turn      int
+	rowKey    map[string]bool
 
 	canon     *string
 	leafCanon map[string]string
@@ -338,6 +339,7 @@ func (r *Report) learn(where string, a, c []*entry, compatible func(x, y *entry)
 
 func (r *Report) learnWithPartners(where string, a, c []*entry, compatible func(x, y *entry) bool) ([]int, []bool) {
 	partner, ambiguous := pairUp(a, c, compatible)
+	pairSwappedRows(a, c, partner, ambiguous)
 	unpaired, unclear, reorderedLists := 0, 0, 0
 	type tmplJob struct {
 		x      *entry
@@ -468,7 +470,7 @@ func misalignedInto(av, cv any, prefix string, out *map[string]bool) {
 		if !ok {
 			return
 		}
-		if len(a) > 1 && len(a) == len(c) && reordered(a, c) {
+		if len(a) > 1 && len(a) == len(c) && (reordered(a, c) || swappedContent(a, c)) {
 			if *out == nil {
 				*out = map[string]bool{}
 			}
