@@ -478,7 +478,7 @@ func (p *Project) Check(ctx context.Context, o CheckOptions) (*CheckResult, erro
 		var reports []diff.ScenarioReport
 		var owners []int
 		for i := range res.Scenarios {
-			if s := &res.Scenarios[i]; s.Diff != nil && outcomes[i].verdict == nil {
+			if s := &res.Scenarios[i]; s.Diff != nil && errs[i] == nil && outcomes[i].verdict == nil {
 				reports = append(reports, diff.ScenarioReport{Name: s.Name, Report: s.Diff, Outcome: outcomes[i].scenario})
 				owners = append(owners, i)
 			}
@@ -1045,7 +1045,7 @@ func (p *Project) checkScenario(ctx context.Context, cr *checkRun, i int, s *Sce
 	}
 	defer func() {
 		saved := s.Diff
-		if out.verdict != nil {
+		if out.verdict != nil || err != nil {
 			saved = nil
 		}
 		cr.saves.done(i, saved, out.took)
@@ -1109,7 +1109,7 @@ func (p *Project) checkScenario(ctx context.Context, cr *checkRun, i int, s *Sce
 		return err
 	}
 	if controlErr != nil {
-		return fmt.Errorf("control run: %w", controlErr)
+		return controlStopped(controlErr)
 	}
 
 	preparedForks := map[string]preparedFork{
@@ -1160,7 +1160,7 @@ func (p *Project) checkScenario(ctx context.Context, cr *checkRun, i int, s *Sce
 		runMS += time.Since(cStart).Milliseconds()
 		recordRunCost(s.Control)
 		if controlErr != nil {
-			return fail(fmt.Errorf("control run: %w", controlErr))
+			return fail(controlStopped(controlErr))
 		}
 		preparedForks[f.control] = controlDump
 		if s.controlUnusable() {
@@ -1182,6 +1182,9 @@ func (p *Project) checkScenario(ctx context.Context, cr *checkRun, i int, s *Sce
 	default:
 		out.warnings = outcomeWarnings(s)
 		r.Warnings = append(r.Warnings, out.warnings...)
+		if r.Equal && exitsDiffer {
+			r.Warnings = append(r.Warnings, fmt.Sprintf("the app did the same on both sides, but the scenario ended differently (base: %s, branch: %s)", outcomeText(s.Base), outcomeText(s.Branch)))
+		}
 	}
 	s.Diff = r
 	if s.Diff != nil && s.Diff.Cost != nil {
@@ -1192,6 +1195,11 @@ func (p *Project) checkScenario(ctx context.Context, cr *checkRun, i int, s *Sce
 		s.ControlChangedOutcome = (!plainEqual || exitsDiffer) && !s.Changed
 	}
 	return nil
+}
+
+func controlStopped(err error) error {
+	e := checkError(err)
+	return &Error{Code: e.Code, Message: "the control run of the base code failed: " + e.Message}
 }
 
 func checkError(err error) *Error {

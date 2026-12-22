@@ -118,6 +118,7 @@ func TestCheckFailedRuns(t *testing.T) {
 			for _, app := range apps {
 				replaceIn(t, filepath.Join(app, "failures", "scenario.mjs"), `"runs"`, string(runs))
 			}
+			replaceIn(t, filepath.Join(apps[0], server), "LATEST_IN_CONTROL = LATEST", `LATEST_IN_CONTROL = "third draft"`)
 			replaceIn(t, filepath.Join(apps[1], server), `"first draft"`, `"second draft"`)
 			return &env{t: t, b: e.b, app: apps[0], store: filepath.Join(t.TempDir(), "store")}, apps[1]
 		}

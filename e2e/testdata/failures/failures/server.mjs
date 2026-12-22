@@ -4,6 +4,7 @@ import { DatabaseSync } from "node:sqlite";
 const db = new DatabaseSync(process.env.DATABASE_PATH);
 db.exec("CREATE TABLE IF NOT EXISTS notes (id INTEGER PRIMARY KEY, text TEXT)");
 const LATEST = "first draft";
+const LATEST_IN_CONTROL = LATEST;
 const LIMIT = 20_000;
 const logins = new Map();
 
@@ -16,7 +17,7 @@ http.createServer((req, res) => {
     logins.set(issued, Date.now());
     return send(200, issued);
   }
-  if (req.url === "/latest") return send(200, LATEST);
+  if (req.url === "/latest") return send(200, process.env.DATABASE_PATH.includes("-control") ? LATEST_IN_CONTROL : LATEST);
   if (!["/notes", "/logout", "/report"].includes(req.url)) return send(404, "not found");
   if (!logins.has(token) || Date.now() - logins.get(token) > LIMIT) return send(401, "log in");
   if (req.url === "/logout") { logins.delete(token); return send(204); }

@@ -257,6 +257,7 @@ changes. With `--expect`, inspect `expectations.unexpected` and `expectations.un
 | Base and control ended differently, and base and branch differ | `2` | `control_failed`, with every difference found and nothing ignored as noise |
 | Base and control ended differently, but base and branch match | `0` | A warning |
 | Every response from the app was an error (400 or above) on both sides | `0` | A warning with the first request, because a script can test errors on purpose. A `replay` lists the statuses it expects, so it gets none. |
+| Requests were sent, but none reached the app on either side | `0` | A warning that their URLs left out the path in `DOPPEL_APP_URL` |
 | Requests with one login worked, then got `401` on both sides | `0` | A warning that the [login may have expired](config.md#a-clock-that-steps) |
 
 `--expect` can approve a `scenario` difference, but never `scenario_failed` or `control_failed`. With several scenarios, one that couldn't be compared makes the whole check exit `2`, and the others keep their own results. `doppel diff` compares whatever the saved forks hold, so it only warns when a fork's scenario failed.

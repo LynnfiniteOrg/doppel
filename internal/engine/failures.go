@@ -2,10 +2,10 @@ package engine
 
 import (
 	"fmt"
+	"maps"
 	"net/http"
 	"path/filepath"
 	"regexp"
-	"slices"
 	"strings"
 
 	"github.com/LynnfiniteOrg/doppel/internal/record"
@@ -21,7 +21,9 @@ func outcomeText(r *RunResult) string {
 	return fmt.Sprintf("exit %d", r.ExitCode)
 }
 
-func sameOutcome(a, b *RunResult) bool { return a.OK == b.OK && a.ExitCode == b.ExitCode }
+func sameOutcome(a, b *RunResult) bool {
+	return a.OK == b.OK && a.ExitCode == b.ExitCode && a.AppExited == b.AppExited
+}
 
 func (s *ScenarioCheckResult) controlUnusable() bool {
 	return s.Control != nil && !sameOutcome(s.Base, s.Control)
@@ -31,11 +33,13 @@ func ScenarioWarning(name string, err error) string {
 	return fmt.Sprintf("scenario %q: %s", name, err)
 }
 
+func (r *RunResult) unreached() bool { return r.Stray > 0 && r.Calls["app"] == 0 }
+
 func bothFailed(name string, base, branch *RunResult) error {
 	advice := fmt.Sprintf("Fix the scenario and rerun. If it is meant to exit non-zero, set scenarios.%s.exit_code.", name)
 	switch {
 	case base.AppExited || branch.AppExited:
-		advice = "Rerun with --keep to read the app's log in the kept forks."
+		advice = "The app's log says why. It is in the forks, which --keep saves."
 	case base.replayed || branch.replayed:
 		advice = "The output names the step that failed. Fix the replay file and rerun."
 	}
@@ -54,7 +58,13 @@ func outcomeWarnings(s *ScenarioCheckResult) []string {
 	case s.controlUnusable():
 		out = append(out, fmt.Sprintf("scenario %q ended differently in two runs of the base code (base: %s, control: %s). Base and branch still matched, but the scenario is unreliable.", s.Name, outcomeText(s.Base), outcomeText(s.Control)))
 	}
-	if s.Base.refused != "" && s.Branch.refused != "" && !s.Branch.replayed {
+	if !s.Base.OK && s.Branch.OK || s.Base.OK && !s.Branch.OK || s.Branch.replayed {
+		return out
+	}
+	if s.Base.unreached() && s.Branch.unreached() {
+		out = append(out, fmt.Sprintf("scenario %q sent requests that never reached the app in either checkout, because their URLs left out the path in DOPPEL_APP_URL. Add each path to the end of DOPPEL_APP_URL instead of replacing its path.", s.Name))
+	}
+	if s.Base.refused != "" && s.Branch.refused != "" {
 		out = append(out, fmt.Sprintf("scenario %q got no successful response from the app in either checkout (%s). If it isn't meant to test errors, fix the scenario, because little of the app ran.", s.Name, s.Branch.refused))
 	}
 	if s.Base.expired != "" && s.Branch.expired != "" {
@@ -85,41 +95,27 @@ func refusedRequests(calls []record.Call) string {
 	return first
 }
 
-var endsLogin = regexp.MustCompile(`(?i)(log|sign)[-_]?(out|off)|revoke|^(POST|PUT|PATCH|DELETE) .*(invalidate|disable|deactivate|suspend|session|password|token)`)
+var endsLogin = regexp.MustCompile(`(?i)(log|sign)[-_]?(out|off)|revoke`)
 
-type login struct {
-	successes      int
-	worked, proven map[string]bool
-	pending        []string
-	denied         []string
-	suspect        string
-	suspectKind    string
+type loginRequest struct {
+	method, path, label, credential string
+	status                          int
 }
 
-func (l *login) succeeded(kind string) {
-	if len(l.denied) == 0 {
-		for _, k := range l.pending {
-			l.proven[k] = true
-		}
-	}
-	if l.suspectKind == "" || l.suspectKind == kind {
-		l.suspect, l.suspectKind = "", ""
-	}
-	l.pending, l.denied = nil, nil
-	l.successes++
-	l.worked[kind] = true
+func (r loginRequest) mayEndLogin() bool {
+	reads := r.method == http.MethodGet || r.method == http.MethodHead || r.method == http.MethodOptions
+	return !reads || endsLogin.MatchString(r.path)
 }
 
-func (l *login) refused(kind string) {
-	l.denied = append(l.denied, kind)
-	if l.suspect != "" || l.successes < 2 || slices.ContainsFunc(l.pending, func(k string) bool { return !l.proven[k] || endsLogin.MatchString(k) }) {
-		return
+func (r loginRequest) kind(credential string) string {
+	label, sender := r.label, "own"
+	if r.credential != credential {
+		sender = "other"
 	}
-	if l.worked[kind] {
-		l.suspect, l.suspectKind = kind, kind
-	} else if slices.ContainsFunc(l.denied, func(k string) bool { return k != kind }) {
-		l.suspect = kind
+	if sender == "other" || r.method == http.MethodDelete {
+		label = r.method + " " + r.path
 	}
+	return fmt.Sprint(sender, " ", label, " ", r.status)
 }
 
 func expiredLogin(calls []record.Call) string {
@@ -139,38 +135,61 @@ func expiredLogin(calls []record.Call) string {
 		collectSeenIDs(c.Response, seenIDs)
 	}
 	rotating := rotatingCookies(app)
-	logins := map[string]*login{}
-	var order []*login
-	for _, c := range app {
-		label := c.Method + " " + normalizeCoverageCallPath(c, seenIDs)
-		kind := fmt.Sprint(label, " ", c.Status)
-		credential := credentialOf(c, rotating)
-		own := logins[credential]
-		if own == nil && credential != "" && c.Status < http.StatusBadRequest {
-			own = &login{worked: map[string]bool{}, proven: map[string]bool{}}
-			logins[credential], order = own, append(order, own)
-		}
-		if own != nil && c.Status < http.StatusBadRequest {
-			own.succeeded(label)
-		}
-		if own != nil && c.Status == http.StatusUnauthorized {
-			own.refused(label)
+	requests := make([]loginRequest, len(app))
+	refused := map[string]map[string]bool{}
+	var credentials []string
+	for i, c := range app {
+		r := loginRequest{c.Method, c.Path, c.Method + " " + normalizeCoverageCallPath(c, seenIDs), credentialOf(c, rotating), c.Status}
+		requests[i] = r
+		if r.credential == "" || r.status != http.StatusUnauthorized {
 			continue
 		}
-		reads := c.Method == http.MethodGet || c.Method == http.MethodHead || c.Method == http.MethodOptions
-		if reads && !endsLogin.MatchString(label) {
-			continue
+		if refused[r.credential] == nil {
+			refused[r.credential] = map[string]bool{}
+			credentials = append(credentials, r.credential)
 		}
-		for _, l := range order {
-			l.pending = append(l.pending, kind)
-		}
+		refused[r.credential][r.label] = true
 	}
-	for _, l := range order {
-		if l.suspect != "" {
-			return l.suspect
+	for _, credential := range credentials {
+		if label := loginEndedByItself(requests, credential, refused[credential]); label != "" {
+			return label
 		}
 	}
 	return ""
+}
+
+func loginEndedByItself(requests []loginRequest, credential string, guarded map[string]bool) string {
+	successes, suspect := 0, ""
+	worked, denied, survived, since := map[string]bool{}, map[string]bool{}, map[string]bool{}, map[string]bool{}
+	for _, r := range requests {
+		own := r.credential == credential
+		if own && r.status < http.StatusBadRequest {
+			successes++
+		}
+		if own && r.status < http.StatusBadRequest && guarded[r.label] {
+			if len(denied) == 0 {
+				maps.Copy(survived, since)
+			}
+			worked[r.label], suspect = true, ""
+			clear(since)
+			clear(denied)
+		}
+		if own && r.status == http.StatusUnauthorized {
+			denied[r.label] = true
+			untouched := true
+			for kind := range since {
+				untouched = untouched && survived[kind] && !endsLogin.MatchString(kind)
+			}
+			if suspect == "" && untouched && successes >= 2 && (worked[r.label] || len(denied) >= 2) {
+				suspect = r.label
+			}
+			continue
+		}
+		if successes > 0 && r.mayEndLogin() {
+			since[r.kind(credential)] = true
+		}
+	}
+	return suspect
 }
 
 func rotatingCookies(calls []record.Call) map[string]bool {
@@ -186,7 +205,7 @@ func rotatingCookies(calls []record.Call) map[string]bool {
 	}
 	out := map[string]bool{}
 	for name, n := range uses {
-		out[name] = n > 2 && 2*len(values[name]) > n
+		out[name] = n > 2 && len(values[name]) == n
 	}
 	return out
 }
@@ -202,7 +221,10 @@ func credentialOf(c record.Call, rotating map[string]bool) string {
 	if c.Traffic == nil {
 		return ""
 	}
-	parts := slices.Clone(c.Traffic.Headers.Values("Authorization"))
+	if token := c.Traffic.Headers.Get("Authorization"); token != "" {
+		return token
+	}
+	var parts []string
 	for _, cookie := range cookiesOf(c) {
 		if !rotating[cookie.Name] {
 			parts = append(parts, cookie.Name+"="+cookie.Value)

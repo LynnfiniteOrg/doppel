@@ -188,7 +188,7 @@ func renderChecksMarkdown(w io.Writer, r *engine.CheckResult) {
 	for _, s := range r.Scenarios {
 		fmt.Fprintf(w, "| %s | %s | %s |\n", mdText(s.Name), markdownScenarioResult(s), markdownExits(scenarioView(r, s), false))
 	}
-	markdownCheckWarnings(w, r.Warnings)
+	markdownCheckWarnings(w, slices.DeleteFunc(slices.Clone(r.Warnings), func(warning string) bool { return saysScenarioError(r, warning) }))
 	if r.Expectations == nil {
 		if sum := checkEffectiveSummary(r); sum != nil && len(sum.Top) > 0 {
 			markdownSummary(w, sum, "##")
@@ -260,6 +260,8 @@ func markdownExits(v checkView, bold bool) string {
 		case run.run == nil && run.name == "control":
 		case run.run == nil:
 			exits = append(exits, run.name+" none")
+		case run.run.Error != "":
+			exits = append(exits, run.name+" did not finish")
 		case bold:
 			exits = append(exits, fmt.Sprintf("%s **%d**", run.name, run.run.ExitCode))
 		default:

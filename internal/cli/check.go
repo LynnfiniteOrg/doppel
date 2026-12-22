@@ -136,6 +136,7 @@ func renderCheck(w io.Writer, r *engine.CheckResult) {
 		fmt.Fprintf(w, "  forks kept: %s\n", strings.Join(r.Forks, ", "))
 	}
 	if v.failed {
+		fmt.Fprintf(w, "  error (%s): %s\n", r.Scenarios[0].Error.Code, strings.ReplaceAll(terminalText(r.Scenarios[0].Error.Message), "\n", "\n    "))
 		renderFailedOutputs(w, v)
 	}
 	if v.showDiff() {
@@ -314,6 +315,12 @@ func renderFailedOutputs(w io.Writer, v checkView) {
 	}
 }
 
+func saysScenarioError(r *engine.CheckResult, warning string) bool {
+	return slices.ContainsFunc(r.Scenarios, func(s engine.ScenarioCheckResult) bool {
+		return s.Error != nil && warning == engine.ScenarioWarning(s.Name, s.Error)
+	})
+}
+
 func renderCheckNotes(w io.Writer, r *engine.CheckResult) {
 	if r.SnapshotRebuiltReason != "" {
 		fmt.Fprintf(w, "  snapshot rebuilt: %s\n", r.SnapshotRebuiltReason)
@@ -322,12 +329,9 @@ func renderCheckNotes(w io.Writer, r *engine.CheckResult) {
 		fmt.Fprintf(w, "  cost: %d %s (%d pooled, %s), peak disk %s\n", r.Cost.ForksCreated, pluralForm(r.Cost.ForksCreated, "fork", "forks"), r.Cost.PooledForks, r.Cost.CloneMethod, formatBytes(r.Cost.PeakDiskBytes))
 	}
 	for _, warning := range r.Warnings {
-		if slices.ContainsFunc(r.Scenarios, func(s engine.ScenarioCheckResult) bool {
-			return s.Error != nil && warning == engine.ScenarioWarning(s.Name, s.Error)
-		}) {
-			continue
+		if !saysScenarioError(r, warning) {
+			fmt.Fprintf(w, "  warning: %s\n", warning)
 		}
-		fmt.Fprintf(w, "  warning: %s\n", warning)
 	}
 }
 
@@ -343,11 +347,15 @@ func renderCheckRuns(w io.Writer, v checkView) {
 		if !side.run.OK {
 			status = "FAILED"
 		}
+		ended := fmt.Sprintf("%s (exit %d)", status, side.run.ExitCode)
+		if side.run.Error != "" {
+			ended = "did not finish"
+		}
 		wait := ""
 		if side.run.Cost != nil && side.run.Cost.Timings.WaitMS > 0 {
 			wait = fmt.Sprintf(", wait %s", ms(side.run.Cost.Timings.WaitMS))
 		}
-		fmt.Fprintf(w, "  %-7s scenario %s (exit %d) in %s%s, code %s\n", side.name, status, side.run.ExitCode, ms(side.run.DurationMS), wait, side.run.CodeDir)
+		fmt.Fprintf(w, "  %-7s scenario %s in %s%s, code %s\n", side.name, ended, ms(side.run.DurationMS), wait, side.run.CodeDir)
 	}
 	if s := viewControlSummary(v); s != "" {
 		fmt.Fprintf(w, "  %s\n", s)
