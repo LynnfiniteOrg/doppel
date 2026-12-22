@@ -37,6 +37,9 @@ const scenarios = {
       return;
     }
   },
+  async stuck() {
+    if (await send("/latest") === "third draft") setInterval(() => {}, 60_000);
+  },
 };
 
 await scenarios[process.argv[2]]();

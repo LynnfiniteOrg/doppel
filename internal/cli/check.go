@@ -25,6 +25,10 @@ func (v checkView) controlUnused() bool {
 	return v.base != nil && v.control != nil && (v.base.OK != v.control.OK || v.base.ExitCode != v.control.ExitCode)
 }
 
+func (v checkView) endedDifferently() bool {
+	return v.base != nil && v.branch != nil && (v.base.OK != v.branch.OK || v.base.ExitCode != v.branch.ExitCode)
+}
+
 func withoutShown(d *diff.Report, shown []string) *diff.Report {
 	out := *d
 	out.Warnings = slices.DeleteFunc(slices.Clone(d.Warnings), func(w string) bool { return slices.Contains(shown, w) })
@@ -370,6 +374,9 @@ func viewControlSummary(v checkView) string {
 	}
 	if v.control == nil {
 		if v.controlMode == engine.ControlAuto && v.diff != nil {
+			if v.endedDifferently() {
+				return "control (auto): not run, because only the way the scenario ended differed"
+			}
 			return "control (auto): not needed, nothing differed without one"
 		}
 		return ""

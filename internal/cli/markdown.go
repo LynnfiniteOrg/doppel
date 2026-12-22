@@ -304,6 +304,9 @@ func controlMarkdown(v checkView) string {
 	}
 	if v.control == nil {
 		if v.controlMode == engine.ControlAuto {
+			if v.endedDifferently() {
+				return "Control (auto): not run, because only the way the scenario ended differed."
+			}
 			return "Control (auto): not needed, nothing differed without one."
 		}
 		return ""

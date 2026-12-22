@@ -484,7 +484,7 @@ func (p *Project) Check(ctx context.Context, o CheckOptions) (*CheckResult, erro
 			}
 		}
 		if len(reports) > 0 {
-			overall, each := o.Expect.MatchScenarios(reports)
+			overall, each := o.Expect.MatchCompared(reports, len(res.Scenarios))
 			res.Expectations = overall
 			for j, i := range owners {
 				res.Scenarios[i].Diff.Expectations = each[j]
@@ -529,11 +529,11 @@ func (p *Project) Check(ctx context.Context, o CheckOptions) (*CheckResult, erro
 		}
 		if errs[i] == nil && outcomes[i].verdict != nil {
 			errs[i] = outcomes[i].verdict
-			res.Warnings = append(res.Warnings, ScenarioWarning(s.Name, errs[i]))
-		} else if errs[i] == nil {
-			res.Warnings = append(res.Warnings, outcomes[i].warnings...)
 		}
-		if errs[i] != nil {
+		if errs[i] == nil {
+			res.Warnings = append(res.Warnings, outcomes[i].warnings...)
+		} else {
+			res.Warnings = append(res.Warnings, ScenarioWarning(s.Name, errs[i]))
 			s.Error = checkError(errs[i])
 			failed++
 			if firstFailed < 0 {
@@ -1108,10 +1108,6 @@ func (p *Project) checkScenario(ctx context.Context, cr *checkRun, i int, s *Sce
 	if err := firstError(baseErr, branchErr); err != nil {
 		return err
 	}
-	if controlErr != nil {
-		return controlStopped(controlErr)
-	}
-
 	preparedForks := map[string]preparedFork{
 		f.base:    baseDump,
 		f.branch:  branchDump,
@@ -1121,7 +1117,7 @@ func (p *Project) checkScenario(ctx context.Context, cr *checkRun, i int, s *Sce
 	var r *diff.Report
 	var plainEqual bool
 	var cachedBB *cachedBaseBranch
-	if always && !s.controlUnusable() {
+	if always && controlErr == nil && !s.controlUnusable() {
 		r, plainEqual, _, err = p.compareCheck(ctx, f.base, f.branch, f.control, prepared, preparedForks, cr.cache, true, false)
 	} else {
 		r, _, cachedBB, err = p.compareCheck(ctx, f.base, f.branch, "", prepared, preparedForks, cr.cache, false, o.Control == ControlAuto)
@@ -1133,6 +1129,10 @@ func (p *Project) checkScenario(ctx context.Context, cr *checkRun, i int, s *Sce
 	diffMS += out.took.Milliseconds()
 	out.scenario = diff.ScenarioDifference(s.Base.OK, s.Base.ExitCode, s.Branch.OK, s.Branch.ExitCode)
 	exitsDiffer := out.scenario != nil
+	if controlErr != nil {
+		s.Diff, s.Changed = r, !r.Equal || exitsDiffer
+		return controlStopped(controlErr)
+	}
 	baseBranchPeak := scenarioDisks.peakBytes()
 	if o.Control == ControlAuto && !r.Equal && (s.Base.OK || s.Branch.OK) {
 		plain := r

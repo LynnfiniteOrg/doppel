@@ -90,6 +90,16 @@ func TestCheckFailedRuns(t *testing.T) {
 			t.Fatalf("nothing was compared, so nothing can be as expected: %+v", got.Expectations)
 		}
 	})
+	t.Run("a healthy scenario isn't blamed for the failed one", func(t *testing.T) {
+		expect := filepath.Join(t.TempDir(), "expect.json")
+		if err := os.WriteFile(expect, []byte(`{"expect": [{"scenario": "crash", "section": "responses", "match": {"change": "changed", "a": {"method": "GET", "path": "/latest"}, "b": {"method": "GET", "path": "/latest"}, "fields": [{"path": "response", "a": "x", "b": "y"}]}}]}`), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		got := failed(t, "scenario_failed", e, "--code", same, "--scenario", "crash", "--scenario", "good", "--expect", expect)
+		if good := got.Scenarios[1].Expectations; got.Expectations == nil || got.Expectations.AsExpected || good == nil || !good.AsExpected {
+			t.Fatalf("overall %+v, good %+v", got.Expectations, good)
+		}
+	})
 	t.Run("a scenario meant to fail", func(t *testing.T) {
 		warned(t, "", "--code", same, "--scenario", "refuses")
 	})
@@ -130,6 +140,10 @@ func TestCheckFailedRuns(t *testing.T) {
 		for _, format := range []string{"text", "markdown"} {
 			e, branch := fresh()
 			text(t, e, []string{"control"}, []string{"check: CHANGED", "**Behavior changed.**", "learned no", "No ignorable noise"}, "--code", branch, "--scenario", "flaky", "--control=auto", "--format", format)
+		}
+		for _, control := range []string{"--control", "--control=auto"} {
+			e, branch := fresh()
+			text(t, e, []string{"the control run of the base code failed", "control did not finish", "second draft"}, []string{"**Behavior changed.**", "No ignorable noise"}, "--code", branch, "--scenario", "stuck", control, "--format", "markdown")
 		}
 	})
 	t.Run("saved forks", func(t *testing.T) {

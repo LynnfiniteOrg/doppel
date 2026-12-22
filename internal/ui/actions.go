@@ -690,7 +690,7 @@ func (a *app) handleExpectEvaluate(w http.ResponseWriter, r *http.Request) error
 	}
 	chk, rep := a.resolveComparisonTarget(req.comparisonReq)
 	if sreps := scenarioReportsFromCheck(chk); len(sreps) > 0 {
-		overall, each := exp.MatchScenarios(sreps)
+		overall, each := exp.MatchCompared(sreps, max(1, len(chk.Scenarios)))
 		byScenario := map[string]*diff.ExpectationResult{}
 		for i, sr := range sreps {
 			if sr.Name != "" && i < len(each) {

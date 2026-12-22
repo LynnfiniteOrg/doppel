@@ -15,6 +15,7 @@
     "expired": { "command": ["node", "failures/scenario.mjs", "expired"] },
     "logout": { "command": ["node", "failures/scenario.mjs", "logout"] },
     "fixed": { "command": ["node", "failures/scenario.mjs", "fixed"] },
-    "flaky": { "command": ["node", "failures/scenario.mjs", "flaky"] }
+    "flaky": { "command": ["node", "failures/scenario.mjs", "flaky"] },
+    "stuck": { "command": ["node", "failures/scenario.mjs", "stuck"], "timeout": "10s" }
   }
 }
