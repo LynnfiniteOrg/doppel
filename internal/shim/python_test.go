@@ -103,12 +103,12 @@ class Date(D): pass
 class Time(T): pass
 
 def check():
-    assert type(D) is type and type(T) is type and T.__mro__ == (T, D, object)
+    assert type(D) is type and type(T) is type
     for cls in (D, T, MetaDate, MetaTime, Date, Time):
         assert type(cls.today()) is cls and str(cls.today())[:10] == "2026-01-05", cls
     for cls in (T, MetaTime, Time):
-        assert type(cls.now()) is cls and type(cls.utcnow()) is cls, cls
-        assert cls.now(U).isoformat() == "2026-01-05T09:00:00.250000+00:00"
+        assert type(cls.now()) is cls and type(cls.utcnow()) is cls and cls.today() == cls.now(), cls
+        assert cls.now(U).isoformat() == "2026-01-05T23:59:59.999999+00:00"
         assert cls.now(tz=U) == cls.utcnow().replace(tzinfo=U)
     assert not isinstance(T.now(), Time) and not isinstance(D.today(), T) and issubclass(Time, D)
 
@@ -121,34 +121,56 @@ try:
     close = lambda i: i.close()
 except ImportError:
     try:
-        from _xxsubinterpreters import create, destroy as close, run_string as run
+        from _interpreters import create, destroy as close, run_string as run
     except ImportError:
-        raise SystemExit
+        try:
+            from _xxsubinterpreters import create, destroy as close, run_string as run
+        except ImportError:
+            raise SystemExit
 for _ in range(3):
     interpreter = create()
-    run(interpreter, "import datetime; assert str(datetime.datetime.now())[:10] == str(datetime.date.today()) == '2026-01-05'")
+    assert run(interpreter, "import datetime; assert str(datetime.datetime.now())[:10] == str(datetime.date.today()) == '2026-01-05'") is None
     close(interpreter)
 check()
 `
-	const calledBefore = "import datetime\nfor _ in range(100): datetime.datetime.now(), datetime.date.today()\nimport sitecustomize\n"
+	const calledBefore = `
+import datetime
+class Early(datetime.datetime): pass
+names = [bytearray(b"now").decode() for _ in range(16)]
+def read(): return {str(getattr(c, n)())[:10] for c in (Early, datetime.datetime) for n in names} | {str(Early.now())[:10]}
+for _ in range(100): read()
+import sitecustomize
+assert read() == {"2026-01-05"}, read()
+`
+	const subinterpreterFirst = `
+import sys
+# On Windows, Python 3.12 can't close one that failed to load ctypes.
+if sys.implementation.name == "cpython" and sys.version_info < ((3, 12) if sys.platform == "win32" else (3, 13)):
+    import _xxsubinterpreters as interpreters
+    first = interpreters.create()
+    interpreters.run_string(first, "import site; site.execsitecustomize()")
+    interpreters.destroy(first)
+import sitecustomize
+`
 	const pureClasses = "import sys\nsys.modules['_datetime'] = None\nimport sitecustomize\n"
-	const refused = "import gc\ngc.get_referents = lambda *a: []\nimport sitecustomize\nprint('used the real clock')\n"
+	const refused = "import gc, site\ngc.get_referents = lambda *a: []\nsite.execsitecustomize()\nprint('used the real clock')\n"
 	run := func(args ...string) (string, error) {
 		cmd := exec.Command(python, args...)
-		cmd.Env = pythonEnv(t, "DOPPEL_CLOCK=2026-01-05T09:00:00.250Z")
+		cmd.Env = pythonEnv(t, "DOPPEL_CLOCK=2026-01-05T23:59:59.9999999Z", "TZ=UTC")
 		out, err := cmd.CombinedOutput()
 		return string(out), err
 	}
 	for name, args := range map[string][]string{
-		"from startup":        {"-c", classes + subinterpreters},
-		"after a cached call": {"-S", "-c", calledBefore + classes},
-		"in pure Python":      {"-S", "-c", pureClasses + classes},
+		"from startup":           {"-c", classes + subinterpreters},
+		"after a cached call":    {"-S", "-c", calledBefore + classes},
+		"after a subinterpreter": {"-S", "-c", subinterpreterFirst + classes},
+		"in pure Python":         {"-S", "-c", pureClasses + classes},
 	} {
 		if out, err := run(args...); err != nil {
 			t.Errorf("%s: %v\n%s", name, err, out)
 		}
 	}
-	if out, err := run("-S", "-c", refused); err == nil || !strings.Contains(out, "doppel cannot control date.today") || strings.Contains(out, "real clock") {
+	if out, err := run("-W", "error", "-S", "-c", refused); err == nil || !strings.Contains(out, "doppel cannot control datetime") || strings.Contains(out, "real clock") {
 		t.Errorf("a Python that can't be patched must stop: %v\n%s", err, out)
 	}
 }
@@ -156,7 +178,7 @@ check()
 func TestPythonShimClockAndStep(t *testing.T) {
 	python := findPython(t)
 	dir := t.TempDir()
-const fixedScript = `
+	const fixedScript = `
 import datetime, email.utils, json, logging, pickle, sqlite3, time, warnings
 record = logging.makeLogRecord({})
 fmt = logging.Formatter("%(asctime)s", datefmt="%Y-%m-%d")

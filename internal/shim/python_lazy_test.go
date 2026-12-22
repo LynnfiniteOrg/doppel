@@ -54,7 +54,7 @@ print(json.dumps({"value": sorted(sys.modules)}))
 	}
 	for _, name := range added {
 		switch name {
-		case "_collections", "_datetime", "_thread", "_weakref", "errno", "gc", "stat", "time":
+		case "_collections", "_datetime", "_thread", "_weakref", "_xxsubinterpreters", "errno", "gc", "stat", "time":
 		default:
 			t.Errorf("the shim loaded %s at startup; modules it added: %v", name, added)
 		}

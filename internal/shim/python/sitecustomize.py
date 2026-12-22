@@ -151,35 +151,41 @@ def _sha256_digest(data):
     return _sha256(data).digest()
 
 
-def _set_class_method(cls, name, method):
-    value = classmethod(method)
+def _shares_c_classes():
+    """Report whether this subinterpreter uses the main one's C classes."""
+    if sys.version_info >= (3, 13):
+        return False
     try:
-        setattr(cls, name, value)
-        return
-    except TypeError:
-        pass
-    # Classes written in C refuse setattr, but their namespace is a dict. In
-    # Python 3.12 and older every interpreter in the process shares it, so the
-    # first one patches it for all of them.
-    if isinstance(cls.__dict__[name], classmethod):
-        return
-    import gc
+        import _xxsubinterpreters as interpreters
+    except ImportError:
+        return False
+    return interpreters.get_current() != interpreters.get_main()
 
-    for namespace in gc.get_referents(cls.__dict__):
-        if type(namespace) is dict and name in namespace:
-            # Python caches methods without owning them, so a method that was
-            # called before has to stay alive.
-            method._doppel_original = namespace[name]
-            namespace[name] = value
-    for clear in ("_clear_internal_caches", "_clear_type_cache"):
-        if getattr(getattr(cls, name), "__func__", None) is method:
+
+def _set_class_method(cls, name, method):
+    try:
+        setattr(cls, name, classmethod(method))
+    except TypeError:
+        # Classes written in C refuse setattr, but their namespace is a dict.
+        # Python 3.12 and older share it between interpreters, so there only
+        # the main one, which outlives the others, may put its methods in it.
+        if _shares_c_classes():
             return
-        getattr(sys, clear, lambda: None)()
+        import gc
+
+        for namespace in gc.get_referents(cls.__dict__):
+            if type(namespace) is dict and name in namespace:
+                original = namespace[name]
+                namespace[name] = classmethod(method)
+                # Setting this attribute makes Python drop the methods it has
+                # cached for the class and its subclasses. The caches do not
+                # own them, so the original has to live until then.
+                abstract = type.__dict__["__abstractmethods__"]
+                abstract.__set__(cls, ())
+                abstract.__delete__(cls)
+                del original
     if getattr(getattr(cls, name), "__func__", None) is not method:
-        # Python ignores other errors here, and the program would then run on
-        # the real clock.
-        print("doppel cannot control %s.%s in this Python: %s" % (cls.__name__, name, sys.version), file=sys.stderr)
-        raise SystemExit(1)
+        raise RuntimeError("%s.%s did not change" % (cls.__name__, name))
 
 
 class _Stream:
@@ -465,7 +471,7 @@ def _install():
         _time_mod.asctime = _asctime
         _time_mod.strftime = _strftime
 
-        def _patch_datetime(_datetime_mod):
+        def _replace_clock_methods(_datetime_mod):
             # The classes stay Python's own, so metaclasses, isinstance and C
             # extensions treat them as usual. Only the methods that read the
             # clock are replaced.
@@ -487,21 +493,37 @@ def _install():
                 return dt if cls is _datetime else _combine.__get__(None, cls)(dt.date(), dt.time())
 
             def today(cls):
-                return cls.fromtimestamp(_time())
+                if cls is _datetime:
+                    return _at(cls, None)
+                # Whole units, because a float can round up to the next day.
+                micros = _now_ns() // 1000
+                return cls.fromtimestamp(micros / 1_000_000 if issubclass(cls, _datetime) else micros // 1_000_000)
 
             for cls, methods in ((_date, (today,)), (_datetime, (now, utcnow))):
                 for method in methods:
                     method.__qualname__ = cls.__name__ + "." + method.__name__
                     _set_class_method(cls, method.__name__, method)
 
-        # The C classes are patched straight away. If a subinterpreter that is
-        # closed later did it first, Python 3.12 and older would crash.
+        def _patch_datetime(_datetime_mod):
+            try:
+                _replace_clock_methods(_datetime_mod)
+            except Exception as e:
+                # Python ignores ordinary errors here, and the program would
+                # then run on the real clock.
+                print("doppel cannot control datetime in Python %s: %r" % (sys.version, e), file=sys.stderr)
+                raise SystemExit(1)
+
+        # The C classes are patched straight away, before the program can
+        # start a subinterpreter that shares them. A subinterpreter must not
+        # load them first, because closing it then breaks Python 3.12.
         try:
-            import _datetime
+            _c_datetime = None if _shares_c_classes() else __import__("_datetime")
         except ImportError:
+            _c_datetime = None
+        if _c_datetime is None:
             _on_import("datetime", _patch_datetime)
         else:
-            _patch_datetime(_datetime)
+            _patch_datetime(_c_datetime)
 
     # ------------------------------------------------------------- randomness
     _initial_process_key = os.environ.get("DOPPEL_SEED")
