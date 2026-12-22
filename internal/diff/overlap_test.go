@@ -3,6 +3,7 @@ package diff
 import (
 	"fmt"
 	"math/rand"
+	"net/http"
 	"slices"
 	"strings"
 	"testing"
@@ -113,6 +114,96 @@ func TestAnyTwoTimingsOfTheSameRequestsMatch(t *testing.T) {
 	}
 }
 
+func TestRepeatedRequestsMatchWhenAnyPairingFits(t *testing.T) {
+	rng := rand.New(rand.NewSource(2))
+	side := func(names []string) *Side {
+		marks := rng.Perm(2 * len(names))
+		var calls []record.Call
+		for i, name := range names {
+			start, finish := min(marks[2*i], marks[2*i+1]), max(marks[2*i], marks[2*i+1])
+			calls = append(calls, timedCall("GET", name, name, start, finish))
+		}
+		return finishOrder(calls...)
+	}
+	var fits func(a, b []record.Call, partner []int) bool
+	fits = func(a, b []record.Call, partner []int) bool {
+		i := len(partner)
+		if i == len(a) {
+			return true
+		}
+		for j := range b {
+			ok := a[i].Path == b[j].Path && !slices.Contains(partner, j)
+			for k, l := range partner {
+				x, y, u, v := a[k].Span, a[i].Span, b[l].Span, b[j].Span
+				ok = ok && !(x.Finish < y.Start && v.Finish < u.Start) && !(y.Finish < x.Start && u.Finish < v.Start)
+			}
+			if ok && fits(a, b, append(partner, j)) {
+				return true
+			}
+		}
+		return false
+	}
+	equal := 0
+	for trial := range 3000 {
+		names := []string{"/poll", "/poll", "/poll", "/a", "/b", "/a"}[:3+rng.Intn(4)]
+		a, b := side(names), side(names)
+		want := fits(a.Calls, b.Calls, nil)
+		if want {
+			equal++
+		}
+		if r := Compare(a, b, nil); r.Equal != want || SidesEqual(a, b) != want {
+			t.Fatalf("trial %d: equal %v, SidesEqual %v, want %v\n%+v\n%+v", trial, r.Equal, SidesEqual(a, b), want, spanText(a), spanText(b))
+		}
+	}
+	if equal < 300 || equal > 2900 {
+		t.Fatalf("%d of 3000 trials were equal; the test needs both kinds", equal)
+	}
+}
+
+func spanText(s *Side) string {
+	var b strings.Builder
+	for _, c := range s.Calls {
+		fmt.Fprintf(&b, "%s %d-%d  ", c.Path, c.Span.Start, c.Span.Finish)
+	}
+	return b.String()
+}
+
+func TestOverlappingRequestsKeepTheirSender(t *testing.T) {
+	get := func(header, value, body string, start, finish int) record.Call {
+		c := timedCall("GET", "/me", body, start, finish)
+		c.Traffic = &record.Traffic{Path: "/me", Headers: http.Header{header: {value}}}
+		return c
+	}
+	for _, tc := range []struct {
+		name, header, alice, bob string
+	}{
+		{"cookie", "Cookie", "sid=alice", "sid=bob"},
+		{"cookie that differs between runs", "Cookie", "sid=91", "sid=92"},
+		{"custom header", "X-User", "alice", "bob"},
+	} {
+		a := finishOrder(get(tc.header, "sid=alice", "alice", 1, 3), get(tc.header, "sid=bob", "bob", 2, 4))
+		if tc.header == "X-User" {
+			a = finishOrder(get(tc.header, "alice", "alice", 1, 3), get(tc.header, "bob", "bob", 2, 4))
+		}
+		late := finishOrder(get(tc.header, tc.alice, "alice", 1, 4), get(tc.header, tc.bob, "bob", 2, 3))
+		crossed := finishOrder(get(tc.header, tc.alice, "bob", 1, 3), get(tc.header, tc.bob, "alice", 2, 4))
+		if r := Compare(a, late, nil); !r.Equal {
+			t.Errorf("%s: another finish order differs: %+v", tc.name, r.Responses)
+		}
+		if Compare(a, crossed, nil).Equal || SidesEqual(a, crossed) {
+			t.Errorf("%s: each user got the other's response, and it matched", tc.name)
+		}
+	}
+	id := func(n string, path string, start, finish int) record.Call {
+		c := timedCall("GET", path, "x", start, finish)
+		c.Traffic = &record.Traffic{Path: path, Headers: http.Header{"X-Request-Id": {n}}}
+		return c
+	}
+	if r := Compare(finishOrder(id("1", "/a", 1, 3), id("2", "/a", 2, 5), id("3", "/b", 4, 6)), finishOrder(id("1", "/a", 1, 5), id("4", "/a", 2, 3), id("2", "/b", 4, 6)), nil); !r.Equal {
+		t.Errorf("request ids that vary between runs: %+v", r.Responses)
+	}
+}
+
 func TestTimesFromOverlapsAreExplained(t *testing.T) {
 	at := func(sec int) time.Time { return time.Date(2026, 1, 5, 9, 0, sec, 0, time.UTC) }
 	side := func(saved, to int) *Side {
@@ -126,7 +217,7 @@ func TestTimesFromOverlapsAreExplained(t *testing.T) {
 		want bool
 	}{
 		"both could save either time":  {side(1, 3), side(3, 3), true},
-		"only one side stayed open":    {side(1, 1), side(3, 3), false},
+		"only one side stayed open":    {side(1, 1), side(3, 3), true},
 		"later than any request ended": {side(1, 3), side(9, 3), false},
 	} {
 		r := Compare(tc.a, tc.b, nil)

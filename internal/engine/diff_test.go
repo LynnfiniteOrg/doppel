@@ -76,3 +76,19 @@ func TestComparisonHoldsItsLocks(t *testing.T) {
 	}
 	l.unlock()
 }
+
+func TestCallsFromSeparateRunsNeverOverlap(t *testing.T) {
+	var dirs []string
+	for range 2 {
+		dir := t.TempDir()
+		line := `{"service":"app","kind":"response","method":"GET","path":"/","status":200,"span":{"start":1,"finish":4}}` + "\n"
+		if err := os.WriteFile(filepath.Join(dir, "calls.jsonl"), []byte(line), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		dirs = append(dirs, dir)
+	}
+	calls, err := readCalls(dirs)
+	if err != nil || len(calls) != 2 || calls[0].Span.Start != 1 || calls[1].Span.Start <= calls[0].Span.Finish {
+		t.Fatalf("the second run must start after the first finished: %+v, %v", calls, err)
+	}
+}

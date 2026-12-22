@@ -4,25 +4,29 @@ import (
 	"encoding/json"
 	"fmt"
 	"slices"
+	"strings"
 	"time"
 
 	"github.com/LynnfiniteOrg/doppel/internal/record"
 )
 
-const overlapNoise = "responses: overlapping requests (order)"
+type arrival struct {
+	span   *record.Span
+	sender string
+}
 
-func spansOf(calls []record.Call) []*record.Span {
-	out := make([]*record.Span, len(calls))
+func arrivalsOf(calls []record.Call, senders []string) []arrival {
+	out := make([]arrival, len(calls))
 	for i, c := range calls {
-		out[i] = c.Span
+		out[i] = arrival{c.Span, senders[i]}
 	}
 	return out
 }
 
-func metaSpans(metas []responseMeta, calls []record.Call) []*record.Span {
-	out := make([]*record.Span, len(metas))
+func metaArrivals(metas []responseMeta, arrivals []arrival) []arrival {
+	out := make([]arrival, len(metas))
 	for i, m := range metas {
-		out[i] = calls[m.call].Span
+		out[i] = arrivals[m.call]
 	}
 	return out
 }
@@ -31,18 +35,123 @@ func allTimed(calls []record.Call) bool {
 	return !slices.ContainsFunc(calls, func(c record.Call) bool { return c.Span == nil })
 }
 
-func setSpans(entries []*entry, spans []*record.Span) {
-	if len(entries) != len(spans) {
+func setArrivals(entries []*entry, arrivals []arrival) {
+	if len(entries) != len(arrivals) {
 		return
 	}
 	for i, e := range entries {
-		e.span = spans[i]
+		e.arrival = arrivals[i]
 	}
+}
+
+func sendersOf(a, b []record.Call) ([]string, []string) {
+	out := [2][]string{make([]string, len(a)), make([]string, len(b))}
+	groups := map[string]*[2][]int{}
+	for side, calls := range [2][]record.Call{a, b} {
+		for i, c := range calls {
+			if c.Traffic == nil {
+				continue
+			}
+			id := c.Method + " " + c.Traffic.Path + "?" + c.Traffic.Query
+			if groups[id] == nil {
+				groups[id] = &[2][]int{}
+			}
+			groups[id][side] = append(groups[id][side], i)
+		}
+	}
+	ranks := [2]map[string]int{credentialRanks(a), credentialRanks(b)}
+	for _, g := range groups {
+		if len(g[0]) < 2 && len(g[1]) < 2 {
+			continue
+		}
+		names := map[string]bool{}
+		for side, calls := range [2][]record.Call{a, b} {
+			for _, i := range g[side] {
+				for name := range calls[i].Traffic.Headers {
+					names[name] = true
+				}
+			}
+		}
+		for _, name := range sortedKeys(names) {
+			values := [2][]string{}
+			for side, calls := range [2][]record.Call{a, b} {
+				for _, i := range g[side] {
+					values[side] = append(values[side], strings.Join(calls[i].Traffic.Headers.Values(name), "\n"))
+				}
+			}
+			if !sameValues(values[0], values[1]) {
+				if !isCredential(name) {
+					continue
+				}
+				for side := range values {
+					for k, v := range values[side] {
+						values[side][k] = fmt.Sprint(ranks[side][name+"\n"+v])
+					}
+				}
+			}
+			for side := range values {
+				for k, i := range g[side] {
+					out[side][i] += name + ": " + values[side][k] + "\n"
+				}
+			}
+		}
+	}
+	return out[0], out[1]
+}
+
+func isCredential(name string) bool { return name == "Authorization" || name == "Cookie" }
+
+func sameValues(a, b []string) bool {
+	seen := map[string]bool{}
+	for _, v := range a {
+		seen[v] = true
+	}
+	for _, v := range b {
+		if !seen[v] {
+			return false
+		}
+	}
+	other := map[string]bool{}
+	for _, v := range b {
+		other[v] = true
+	}
+	return len(seen) == len(other)
+}
+
+func credentialRanks(calls []record.Call) map[string]int {
+	if !allTimed(calls) {
+		return nil
+	}
+	ranks, next := map[string]int{}, map[string]int{}
+	for _, c := range slices.SortedStableFunc(slices.Values(calls), func(x, y record.Call) int { return x.Span.Start - y.Span.Start }) {
+		if c.Traffic == nil {
+			continue
+		}
+		for _, name := range []string{"Authorization", "Cookie"} {
+			v := strings.Join(c.Traffic.Headers.Values(name), "\n")
+			if v == "" || ranks[name+"\n"+v] != 0 {
+				continue
+			}
+			next[name]++
+			ranks[name+"\n"+v] = next[name]
+		}
+	}
+	return ranks
+}
+
+func byStart(entries []*entry) []int {
+	order := make([]int, len(entries))
+	for i := range order {
+		order[i] = i
+	}
+	slices.SortStableFunc(order, func(i, j int) int { return entries[i].span.Start - entries[j].span.Start })
+	return order
 }
 
 func anyOverlap(entries []*entry) bool {
 	finish := -1
-	for _, e := range slices.SortedFunc(slices.Values(entries), func(x, y *entry) int { return x.span.Start - y.span.Start }) {
+	for _, i := range byStart(entries) {
+		e := entries[i]
 		if e.span.Start < finish {
 			return true
 		}
@@ -52,8 +161,26 @@ func anyOverlap(entries []*entry) bool {
 }
 
 type overlapNode struct {
-	x, y int
-	rank int
+	x, y  int
+	rank  int
+	alike *alikePairs
+}
+
+type alikePairs struct{ xs, ys []int }
+
+func (n overlapNode) pick(left, right *pending, settled bool) (x, y int, ok bool) {
+	if n.alike == nil {
+		return n.x, n.y, left.ready(n.x) && right.ready(n.y)
+	}
+	x, y = left.firstReady(n.alike.xs), right.firstReady(n.alike.ys)
+	return x, y, x >= 0 && y >= 0 && (!settled || left.finishesFirst(x, n.alike.xs) && right.finishesFirst(y, n.alike.ys))
+}
+
+func (n overlapNode) take(x, y int) {
+	if n.alike != nil {
+		n.alike.xs = slices.DeleteFunc(n.alike.xs, func(i int) bool { return i == x })
+		n.alike.ys = slices.DeleteFunc(n.alike.ys, func(j int) bool { return j == y })
+	}
 }
 
 type pending struct {
@@ -87,6 +214,20 @@ func (p *pending) ready(i int) bool {
 	return p.entries[p.byFinish[0]].span.Finish >= p.entries[i].span.Start
 }
 
+func (p *pending) firstReady(candidates []int) int {
+	best := -1
+	for _, i := range candidates {
+		if (best < 0 || p.entries[i].span.Finish < p.entries[best].span.Finish) && p.ready(i) {
+			best = i
+		}
+	}
+	return best
+}
+
+func (p *pending) finishesFirst(i int, among []int) bool {
+	return !slices.ContainsFunc(among, func(j int) bool { return p.entries[j].span.Finish < p.entries[i].span.Finish })
+}
+
 func (p *pending) send(i int) {
 	p.sent[i] = true
 	for len(p.byFinish) > 0 && p.sent[p.byFinish[0]] {
@@ -94,7 +235,69 @@ func (p *pending) send(i int) {
 	}
 }
 
-func (r *Report) arrangeOverlaps(a, b []*entry, identity func(map[string]any) string) ([]*entry, []*entry) {
+func pairOverlaps(a, b []*entry, index *sameIndex, identity func(map[string]any) string) ([]int, []*alikePairs) {
+	partner, alike := make([]int, len(a)), make([]*alikePairs, len(a))
+	classes := map[string]*alikePairs{}
+	taken := make([]bool, len(b))
+	for i := range partner {
+		partner[i] = -1
+	}
+	inB := byStart(b)
+	startRank := make([]int, len(b))
+	for rank, j := range inB {
+		startRank[j] = rank
+	}
+	identities := map[string]map[string][]int{}
+	sameIdentity := func(x *entry) []int {
+		sig := noiseSignature(x.noise)
+		ids, ok := identities[sig]
+		if !ok {
+			ids = map[string][]int{}
+			for _, j := range inB {
+				id := identity(maskedValue(b[j], x))
+				ids[id] = append(ids[id], j)
+			}
+			identities[sig] = ids
+		}
+		return ids[identity(maskedValue(x, x))]
+	}
+	inA := byStart(a)
+	for _, pass := range []struct {
+		candidates func(*entry) []int
+		sender     bool
+		alike      bool
+	}{{index.of, true, true}, {sameIdentity, true, false}, {index.of, false, true}, {sameIdentity, false, false}} {
+		for _, i := range inA {
+			if partner[i] >= 0 {
+				continue
+			}
+			best := -1
+			candidates := pass.candidates(a[i])
+			for _, j := range candidates {
+				if !taken[j] && (!pass.sender || a[i].sender == b[j].sender) && (best < 0 || startRank[j] < startRank[best]) {
+					best = j
+				}
+			}
+			if best >= 0 {
+				partner[i], taken[best] = best, true
+			}
+			if best >= 0 && pass.alike {
+				class := fmt.Sprint(pass.sender, candidates[0], " ", noiseSignature(a[i].noise))
+				if pass.sender {
+					class += a[i].sender
+				}
+				if classes[class] == nil {
+					classes[class] = &alikePairs{}
+				}
+				alike[i] = classes[class]
+				alike[i].xs, alike[i].ys = append(alike[i].xs, i), append(alike[i].ys, best)
+			}
+		}
+	}
+	return partner, alike
+}
+
+func arrangeOverlaps(a, b []*entry, identity func(map[string]any) string) ([]*entry, []*entry) {
 	timed := func(e *entry) bool { return e.span != nil }
 	if len(a) == 0 || len(b) == 0 || !allOf(a, timed) || !allOf(b, timed) || !anyOverlap(a) && !anyOverlap(b) {
 		return a, b
@@ -113,34 +316,7 @@ func (r *Report) arrangeOverlaps(a, b []*entry, identity func(map[string]any) st
 		}
 	}
 
-	partner := make([]int, len(a))
-	taken := make([]bool, len(b))
-	for i, x := range a {
-		partner[i] = -1
-		for _, j := range index.of(x) {
-			if !taken[j] {
-				partner[i], taken[j] = j, true
-				break
-			}
-		}
-	}
-	byIdentity := map[string][]int{}
-	for j, y := range b {
-		if !taken[j] {
-			id := identity(y.value)
-			byIdentity[id] = append(byIdentity[id], j)
-		}
-	}
-	for i, x := range a {
-		if partner[i] >= 0 {
-			continue
-		}
-		id := identity(x.value)
-		if js := byIdentity[id]; len(js) > 0 {
-			partner[i], taken[js[0]] = js[0], true
-			byIdentity[id] = js[1:]
-		}
-	}
+	partner, alike := pairOverlaps(a, b, index, identity)
 
 	rankOfB := make([]int, len(b))
 	for j := range rankOfB {
@@ -153,7 +329,7 @@ func (r *Report) arrangeOverlaps(a, b []*entry, identity func(map[string]any) st
 	}
 	nodes := make([]overlapNode, 0, len(a)+len(b))
 	for i, j := range partner {
-		nodes = append(nodes, overlapNode{x: i, y: j, rank: i})
+		nodes = append(nodes, overlapNode{x: i, y: j, rank: i, alike: alike[i]})
 	}
 	for j, rank := range rankOfB {
 		if rank < 0 {
@@ -168,25 +344,40 @@ func (r *Report) arrangeOverlaps(a, b []*entry, identity func(map[string]any) st
 	left, right := newPending(a), newPending(b)
 	var outA, outB []*entry
 	for len(nodes) > 0 {
-		at := slices.IndexFunc(nodes, func(n overlapNode) bool { return left.ready(n.x) && right.ready(n.y) })
-		if at < 0 {
-			at = slices.IndexFunc(nodes, func(n overlapNode) bool { return n.x >= 0 && left.ready(n.x) })
-			nodes = slices.Insert(nodes, at+1, overlapNode{x: -1, y: nodes[at].y, rank: nodes[at].rank})
-			nodes[at].y = -1
+		x, y := -1, -1
+		at := -1
+		for _, settled := range []bool{true, false} {
+			if at < 0 {
+				at = slices.IndexFunc(nodes, func(n overlapNode) (ok bool) {
+					x, y, ok = n.pick(left, right, settled)
+					return ok
+				})
+			}
 		}
-		n := nodes[at]
-		nodes = slices.Delete(nodes, at, at+1)
-		if n.x >= 0 {
-			left.send(n.x)
-			outA = append(outA, a[n.x])
+		if at >= 0 {
+			nodes[at].take(x, y)
+			nodes = slices.Delete(nodes, at, at+1)
+		} else {
+			at = slices.IndexFunc(nodes, func(n overlapNode) bool {
+				if n.alike == nil {
+					x, y = n.x, n.y
+				} else {
+					x, y = left.firstReady(n.alike.xs), n.alike.ys[0]
+				}
+				return x >= 0 && left.ready(x)
+			})
+			nodes[at].take(x, y)
+			nodes[at] = overlapNode{x: -1, y: y, rank: nodes[at].rank}
+			y = -1
 		}
-		if n.y >= 0 {
-			right.send(n.y)
-			outB = append(outB, b[n.y])
+		if x >= 0 {
+			left.send(x)
+			outA = append(outA, a[x])
 		}
-	}
-	if !slices.Equal(a, outA) || !slices.Equal(b, outB) {
-		r.addNoise(overlapNoise)
+		if y >= 0 {
+			right.send(y)
+			outB = append(outB, b[y])
+		}
 	}
 	return outA, outB
 }
@@ -198,11 +389,7 @@ func allOf(entries []*entry, ok func(*entry) bool) bool {
 func timeValue(v any) (time.Time, bool) {
 	switch v := v.(type) {
 	case string:
-		for _, layout := range []string{time.RFC3339, "2006-01-02 15:04:05.999999999Z07:00", "2006-01-02 15:04:05.999999999Z07", "2006-01-02 15:04:05", "2006-01-02T15:04:05"} {
-			if t, err := time.Parse(layout, v); err == nil {
-				return t, true
-			}
-		}
+		return parseTime(v)
 	case json.Number:
 		if f, err := v.Float64(); err == nil {
 			return unixTime(f)
@@ -231,9 +418,12 @@ func (s *Side) openDuring(from, to time.Time) bool {
 	if to.Before(from) {
 		from, to = to, from
 	}
-	from, to = from.Truncate(time.Second), to.Truncate(time.Second)
+	unit := time.Millisecond
+	if from.Equal(from.Truncate(time.Second)) && to.Equal(to.Truncate(time.Second)) {
+		unit = time.Second
+	}
 	return slices.ContainsFunc(s.Calls, func(c record.Call) bool {
-		return c.Span != nil && !c.Span.From.IsZero() && !c.Span.From.Truncate(time.Second).After(from) && !c.Span.To.Before(to)
+		return c.Span != nil && !c.Span.From.IsZero() && !c.Span.From.Truncate(unit).After(from) && !c.Span.To.Before(to)
 	})
 }
 
@@ -247,7 +437,7 @@ func (r *Report) findOverlapTimes(a, b *Side) {
 		for _, f := range d.Fields {
 			x, okA := timeValue(f.A)
 			y, okB := timeValue(f.B)
-			if !okA || !okB || !a.openDuring(x, y) || !b.openDuring(x, y) {
+			if !okA || !okB || !a.openDuring(x, y) && !b.openDuring(x, y) {
 				timing = false
 				break
 			}

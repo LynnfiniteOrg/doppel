@@ -89,8 +89,10 @@ type parsedSSECall struct {
 func (r *Report) compareResponses(a, b, c []map[string]any, aCalls, bCalls, cCalls []record.Call, haveControl bool) []ItemDiff {
 	aApp := appResponseCalls(aCalls)
 	bApp := appResponseCalls(bCalls)
+	aSenders, bSenders := sendersOf(aApp, bApp)
+	aArrivals, bArrivals := arrivalsOf(aApp, aSenders), arrivalsOf(bApp, bSenders)
 	plain := func() []ItemDiff {
-		return r.compareEntries("responses", itemEntries, a, b, c, haveControl, callIdentity, spansOf(aApp), spansOf(bApp))
+		return r.compareEntries("responses", itemEntries, a, b, c, haveControl, callIdentity, aArrivals, bArrivals)
 	}
 	if !haveControl || slices.EqualFunc(a, c, identicalObject) {
 		return plain()
@@ -115,8 +117,8 @@ func (r *Report) compareResponses(a, b, c []map[string]any, aCalls, bCalls, cCal
 	ea := realtimeItemEntries(aItems)
 	eb := realtimeItemEntries(bItems)
 	ec := realtimeItemEntries(cItems)
-	setSpans(ea, metaSpans(aMeta, aApp))
-	setSpans(eb, metaSpans(bMeta, bApp))
+	setArrivals(ea, metaArrivals(aMeta, aArrivals))
+	setArrivals(eb, metaArrivals(bMeta, bArrivals))
 
 	partner, ambiguous := r.learnWithPartners("responses", ea, ec, pathsCompatible)
 	r.noiseNames(func(e *entry, leaf string) string {

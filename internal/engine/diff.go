@@ -465,6 +465,7 @@ func readFiles(dir string, build bool) (*files.Tree, error) {
 
 func readCalls(dirs []string) ([]record.Call, error) {
 	var all []record.Call
+	finish := 0
 	for _, dir := range dirs {
 		calls, err := record.Load(filepath.Join(dir, "calls.jsonl"))
 		if errors.Is(err, os.ErrNotExist) {
@@ -472,6 +473,13 @@ func readCalls(dirs []string) ([]record.Call, error) {
 		}
 		if err != nil {
 			return nil, fmt.Errorf("%s: %w", dir, err)
+		}
+		earlier := finish
+		for _, c := range calls {
+			if c.Span != nil {
+				c.Span.Start, c.Span.Finish = c.Span.Start+earlier, c.Span.Finish+earlier
+				finish = max(finish, c.Span.Finish)
+			}
 		}
 		all = append(all, calls...)
 	}

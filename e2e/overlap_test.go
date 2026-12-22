@@ -14,14 +14,17 @@ func TestOverlappingResponsesCanFinishInAnyOrder(t *testing.T) {
 		}
 		return dir
 	}
-	check := func(t *testing.T, want int, base, branch string) checkOut {
+	check := func(t *testing.T, want int, base, branch string, args ...string) checkOut {
 		e := &env{t: t, b: backend{"sqlite", "doppel.parallel.json"}, app: base, store: filepath.Join(t.TempDir(), "store")}
-		return e.check(want, "--code", branch)
+		return e.check(want, append(args, "--code", branch)...)
 	}
 	otherFirst := []string{"server.mjs", `LAST = "/styles.css"`, `LAST = "/save"`}
 
 	t.Run("the other response finishes first", func(t *testing.T) {
 		check(t, 0, app(), app(otherFirst...))
+		if got := check(t, 0, app(), app(otherFirst...), "--control=always"); got.ControlChangedOutcome {
+			t.Fatal("the control was credited with a result that didn't need it")
+		}
 	})
 	t.Run("a changed body is one difference", func(t *testing.T) {
 		got := check(t, 1, app(), app(append(otherFirst, "server.mjs", `"body {}"`, `"body { color: red }"`)...))
