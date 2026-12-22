@@ -34,7 +34,7 @@ func TestPollsKeepTheNumbersOfOtherRequests(t *testing.T) {
 }
 
 func TestFixedClockNumbersPollsLikeOtherRequests(t *testing.T) {
-	poll := httptest.NewRequest("GET", "/socket.io/?EIO=4&transport=polling", nil)
+	poll := httptest.NewRequest("GET", "/socket.io/?EIO=4&transport=polling&sid=a", nil)
 	fixed, stepping := NewRequests(), NewRequests()
 	stepping.KeepPollsApart()
 	if a, b := fixed.Number(poll, nil), stepping.Number(poll, nil); a != "1" || b != "0.p1" {
@@ -75,7 +75,8 @@ func TestIsEnginePoll(t *testing.T) {
 		want                            bool
 	}{
 		{"long poll", "GET", poll, "*/*", "", true},
-		{"Engine.IO 3 long poll", "GET", "/socket.io/?EIO=3&transport=polling", "", "", true},
+		{"Engine.IO 3 long poll", "GET", "/socket.io/?EIO=3&transport=polling&sid=a", "", "", true},
+		{"new session", "GET", "/socket.io/?EIO=4&transport=polling&t=x", "", "", false},
 		{"pong", "POST", poll, "", "3", true},
 		{"Engine.IO 3 ping", "POST", "/socket.io/?EIO=3&transport=polling", "", "1:2", true},
 		{"message", "POST", poll, "", `42["save",{"id":1}]`, false},
@@ -139,3 +140,35 @@ func TestCurrentRequest(t *testing.T) {
 		t.Fatalf("got %q, want %q", strings.Join(got, "|"), want)
 	}
 }
+
+func TestScenarioDeliveriesCountAsRequests(t *testing.T) {
+	for _, stepping := range []bool{false, true} {
+		r := NewRequests()
+		if stepping {
+			r.KeepPollsApart()
+		}
+		var got []string
+		rt := r.Deliveries(roundTrip(func(req *http.Request) (*http.Response, error) {
+			got = append(got, req.Header.Get(RequestHeader))
+			return &http.Response{Body: http.NoBody}, nil
+		}))
+		req := httptest.NewRequest("POST", "http://app/inbound", nil)
+		inbound := req.WithContext(FromScenario(req.Context()))
+		for _, q := range []*http.Request{inbound, inbound, req} {
+			if _, err := rt.RoundTrip(q); err != nil {
+				t.Fatal(err)
+			}
+		}
+		want := "0.w1 0.w2 0.w3"
+		if stepping {
+			want = "1 2 2.w1"
+		}
+		if strings.Join(got, " ") != want {
+			t.Errorf("stepping %v: %q, want %q", stepping, got, want)
+		}
+	}
+}
+
+type roundTrip func(*http.Request) (*http.Response, error)
+
+func (f roundTrip) RoundTrip(r *http.Request) (*http.Response, error) { return f(r) }

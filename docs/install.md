@@ -103,8 +103,9 @@ reads the newest row. In a project without `clock_step`, setting only
 To keep the old behaviour, including existing snapshots, recordings and
 approvals, set `"clock_step": "0s"`. Projects that already set `clock_step`
 keep their step. For them, only [realtime polls](config.md#a-clock-that-steps)
-change: they no longer move the clock or shift the random IDs of later
-requests.
+and emails injected with `/_doppel/inbound` change: polls no longer move the
+clock or shift later random IDs, and injected emails now do. If your seed
+uses either, rebuild with `doppel snapshot base --replace`.
 
 ## Prebuilt CLI
 

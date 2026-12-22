@@ -1,6 +1,7 @@
 package record
 
 import (
+	"context"
 	"net/http"
 	"strconv"
 	"strings"
@@ -77,7 +78,7 @@ func isEnginePoll(r *http.Request, body []byte) bool {
 	if v := q.Get("EIO"); v != "3" && v != "4" || q.Get("transport") != "polling" {
 		return false
 	}
-	return r.Method == http.MethodGet || r.Method == http.MethodPost && onlyKeepalives(string(body))
+	return r.Method == http.MethodGet && q.Get("sid") != "" || r.Method == http.MethodPost && onlyKeepalives(string(body))
 }
 
 func onlyKeepalives(body string) bool {
@@ -98,6 +99,12 @@ func (r *Requests) Deliveries(rt http.RoundTripper) http.RoundTripper {
 	return deliveries{r, rt}
 }
 
+type fromScenario struct{}
+
+func FromScenario(ctx context.Context) context.Context {
+	return context.WithValue(ctx, fromScenario{}, true)
+}
+
 type deliveries struct {
 	r  *Requests
 	rt http.RoundTripper
@@ -105,7 +112,11 @@ type deliveries struct {
 
 func (d deliveries) RoundTrip(req *http.Request) (*http.Response, error) {
 	req = req.Clone(req.Context())
-	req.Header.Set(RequestHeader, d.r.Delivery())
+	if d.r.pollsApart && req.Context().Value(fromScenario{}) != nil {
+		req.Header.Set(RequestHeader, strconv.Itoa(d.r.Next()))
+	} else {
+		req.Header.Set(RequestHeader, d.r.Delivery())
+	}
 	return d.rt.RoundTrip(req)
 }
 

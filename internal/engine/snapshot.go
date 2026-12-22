@@ -316,7 +316,7 @@ func (p *Project) setupAndSeed(ctx context.Context, fk *fakes.Set, in *inbox.Inb
 	if clk.Steps() {
 		requests.KeepPollsApart()
 	}
-	fk.SetApp(url, requests.Deliveries(toApp))
+	fk.SetApp(url, requests.Deliveries(clk.Transport(toApp)))
 	a, err := p.startApp(ctx, c, "snapshot/app", withClock(appVars, clk), filepath.Join(logs, "app.log"), port, url, socket, requests)
 	if err != nil {
 		return err

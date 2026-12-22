@@ -38,7 +38,7 @@ environment. Keys within the same map cannot reference each other. Unknown `DOPP
 in these fields are checked before startup. This check covers names only. Availability depends
 on the backend, phase and enabled fakes. Run `doppel help config` for an example.
 
-Key defaults: `state.databases: ["app.db"]`, `state.database: "app"`, `app.ready: {"path":"/","timeout":"60s"}` (or `tcp: true` or `log: "MARKER"` — set one), `app.idle: {"wait":true,"timeout":"2s"}`, `scenarios.<name>.timeout: "5m"`, `streams: "file"`.
+Key defaults: `state.databases: ["app.db"]`, `state.database: "app"`, `app.ready: {"path":"/","timeout":"60s"}` (or `tcp: true` or `log: "MARKER"` — set one), `app.idle: {"wait":true,"timeout":"2s"}`, `scenarios.<name>.timeout: "5m"`, `clock_step: "1s"`, `streams: "file"`.
 
 ## Snapshot inputs and staleness
 
@@ -210,21 +210,23 @@ The app's clock starts at `clock` (default `2026-01-05T09:00:00Z`). It moves by 
 
 **Long scenarios can outlive a login.** With the default step, a 15-minute session expires after about 900 requests and a one-minute code after about 60, however short the real run is. Both sides then get the same `401`, and `check` can report the same behavior for code it never reached. Look for an unexpected `401` or `403` next to `200` in `coverage.endpoints`, and make the scenario fail on responses it doesn't expect. To fix it, give the app a longer lifetime in `app.env`, split the scenario (each one starts from the snapshot's time), or set a smaller step such as `"100ms"`, which leaves times stored in whole seconds tied.
 
+**Windows no longer than the step are skipped.** With the default, a one-second cache or duplicate check has always lapsed by the next request, so the scenario never reaches a hit. Use a smaller step to test one.
+
 **What still shares a time**
 - Rows saved by one request, one command or one background job. If the scenario depends on which of them is newest, give them explicit times in the seed script.
 - Repeated event stream connections to the same URL. Only the first moves the clock.
-- A request and the webhooks a fake sends because of it.
+- A request and the webhooks a fake sends because of it, such as Stripe events or SMS statuses. If they moved the clock, one missing webhook would shift every later time. Emails the scenario injects with `/_doppel/inbound` do move it.
 - Requests that overlap. The app has one clock, so both can read the later time.
 - Times made by code the [shims](#determinism) don't reach, such as SQLite's `unixepoch()` on Windows. These follow the real clock.
 - Rows a scenario command writes straight to the database, until its next request to the app.
 - Times stored in a unit coarser than the step. An app that stores whole minutes needs `"clock_step": "1m"`.
 
 **When request counts differ**
-- If one side sends an extra request, its later times are one step ahead. The extra response is a difference in its own right, and `check` adds a warning saying which side handled more requests.
-- Socket.IO long polls, their keepalives and event stream reconnections vary in number from run to run, so they don't move the clock. A reconnection repeats a URL or sends `Last-Event-ID`.
+- If one side sends an extra request, its later times are one step ahead. The extra response is a difference in its own right, and `check` adds a warning saying which side's clock moved further.
+- Socket.IO long polls in an open session, their keepalives and event stream reconnections vary in number from run to run, so they don't move the clock. A reconnection repeats a URL or sends `Last-Event-ID`.
 - Requests sent at the same moment get their times in the order they arrive, which can vary. [`--control`](cli.md#control) can learn that noise.
 
-`"clock_step": "0s"` keeps the clock at `clock`. Rows from different requests then share one time, and a change to code that reads the newest row can go unnoticed. Set it in both checkouts. Use it to keep [approvals and recordings from an older version](install.md#when-upgrading-changes-results) valid, or to see a comparison without time differences.
+`"clock_step": "0s"` keeps the clock at `clock`. Rows from different requests then share one time, and a change to code that reads the newest row can go unnoticed. Set it in both checkouts. Changing it rebuilds the snapshot, and one made with `--record` must be recorded again. Use it to keep [approvals and recordings from an older version](install.md#when-upgrading-changes-results) valid, or to see a comparison without time differences.
 
 ## Outbound calls
 

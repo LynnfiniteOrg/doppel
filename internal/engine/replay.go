@@ -42,5 +42,5 @@ func replayGap(s *ScenarioCheckResult) string {
 	if n := len(requests) - 1; n > 0 {
 		first = fmt.Sprintf("%s and %d more", first, n)
 	}
-	return fmt.Sprintf("scenario %q: no recorded reply matched %s, so the app got a 502 in %s. Send this request in the seed and rebuild with snapshot --replace --record. If the request contains the current time, set \"clock_step\": \"0s\" first.", s.Name, first, strings.Join(sides, " and "))
+	return fmt.Sprintf("scenario %q: no recorded reply matched %s, so the app got a 502 in %s. Send this request in the seed and rebuild with snapshot --replace --record. If its URL or body contains the current time, set \"clock_step\": \"0s\" first.", s.Name, first, strings.Join(sides, " and "))
 }

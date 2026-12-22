@@ -51,12 +51,12 @@ func TestCheckSeesTheLatestRowByDefault(t *testing.T) {
 		const none, one = "const extraReads = 0;", "const extraReads = 1;"
 		e := newLatest(t, app(t, "", "", ""))
 		more := e.check(1, "--code", app(t, "latest/scenario.mjs", none, one))
-		if len(more.Diff.Responses) != 1 || len(more.Warnings) != 1 || !strings.Contains(more.Warnings[0], "branch handled 1 more request than base") {
+		if len(more.Diff.Responses) != 1 || len(more.Warnings) != 1 || !strings.Contains(more.Warnings[0], "1 more time in branch than in base") {
 			t.Fatalf("the extra response and the note that explains later times: %+v", more)
 		}
 		report, _ := exec.Command(bin, "--config", filepath.Join(e.app, e.b.config), "--store", e.store, "check",
 			"--code", app(t, "latest/scenario.mjs", none, one), "--format", "markdown").Output()
-		if !strings.Contains(string(report), "branch handled 1 more request than base") {
+		if !strings.Contains(string(report), "1 more time in branch than in base") {
 			t.Fatalf("the Markdown report lacks the note:\n%s", report)
 		}
 		e = newLatest(t, fixed(t, app(t, "", "", "")))
