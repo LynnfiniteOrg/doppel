@@ -7,6 +7,7 @@ import (
 	"regexp"
 	"slices"
 	"strings"
+	"sync"
 
 	"github.com/LynnfiniteOrg/doppel/internal/record"
 )
@@ -67,12 +68,12 @@ func sendersOf(a, b []record.Call, keepOrder bool) ([]string, []string) {
 			g.calls[side], g.at[side] = append(g.calls[side], c), append(g.at[side], i)
 		}
 	}
-	raced := [2][]record.Call{racing(a), racing(b)}
+	raced := sync.OnceValue(func() [2]racedLogins { return [2]racedLogins{racedLoginsOf(a), racedLoginsOf(b)} })
 	for _, g := range groups {
 		if !g.orderMatters() {
 			continue
 		}
-		certain, unsure := g.label(raced)
+		certain, unsure := g.label(raced())
 		for side := range sides {
 			seen := map[string]int{}
 			for k, i := range g.at[side] {
@@ -96,7 +97,7 @@ func (g *sameRequests) orderMatters() bool {
 	return slices.ContainsFunc(g.calls[0], differs) || slices.ContainsFunc(g.calls[1], differs)
 }
 
-func (g *sameRequests) label(raced [2][]record.Call) (certain [2][]string, unsure bool) {
+func (g *sameRequests) label(raced [2]racedLogins) (certain [2][]string, unsure bool) {
 	var parts [2][]map[string]string
 	names := map[string]bool{}
 	headers := map[string]bool{}
@@ -117,7 +118,7 @@ func (g *sameRequests) label(raced [2][]record.Call) (certain [2][]string, unsur
 		if len(values[0]) < 2 && len(values[1]) < 2 {
 			continue
 		}
-		if !maps.Equal(values[0], values[1]) || issued(raced[0], values[0]) || issued(raced[1], values[1]) {
+		if !maps.Equal(values[0], values[1]) || raced[0].issuedAny(values[0]) || raced[1].issuedAny(values[1]) {
 			unsure = true
 			continue
 		}
@@ -163,38 +164,50 @@ func valueOf(parts map[string]string, name string) string {
 	return notSent
 }
 
-func racing(calls []record.Call) []record.Call {
+type racedLogins struct {
+	calls    []record.Call
+	firstUse map[string]int
+}
+
+func racedLoginsOf(calls []record.Call) racedLogins {
+	out := racedLogins{firstUse: map[string]int{}}
 	byEndpoint := map[string][]record.Call{}
 	for _, c := range calls {
-		if c.Traffic != nil {
-			byEndpoint[c.Method+" "+c.Path] = append(byEndpoint[c.Method+" "+c.Path], c)
+		if c.Traffic == nil {
+			continue
+		}
+		byEndpoint[c.Method+" "+c.Path] = append(byEndpoint[c.Method+" "+c.Path], c)
+		for _, value := range senderParts(c) {
+			if first, used := out.firstUse[value]; !used || c.Span.Start < first {
+				out.firstUse[value] = c.Span.Start
+			}
 		}
 	}
-	var out []record.Call
 	for _, endpoint := range sortedKeys(byEndpoint) {
 		if same := byEndpoint[endpoint]; len(same) > 1 && callsOverlap(same) {
-			out = append(out, same...)
+			out.calls = append(out.calls, same...)
 		}
 	}
 	return out
 }
 
-func issued(calls []record.Call, values map[string]bool) bool {
-	return slices.ContainsFunc(calls, func(c record.Call) bool { return returnsAny(c, values) })
-}
-
-func returnsAny(c record.Call, values map[string]bool) bool {
-	body, cookies := canonical(c.Response), (&http.Response{Header: c.Traffic.ResponseHeaders}).Cookies()
-	for value := range values {
-		secret := value[strings.LastIndexByte(value, ' ')+1:]
-		if value == notSent || secret == "" {
-			continue
+func (l racedLogins) issuedAny(values map[string]bool) bool {
+	return slices.ContainsFunc(l.calls, func(c record.Call) bool {
+		body, cookies := "", []*http.Cookie(nil)
+		for value := range values {
+			secret := value[strings.LastIndexByte(value, ' ')+1:]
+			if value == notSent || secret == "" || c.Span.Finish > l.firstUse[value] {
+				continue
+			}
+			if body == "" {
+				body, cookies = canonical(c.Response), (&http.Response{Header: c.Traffic.ResponseHeaders}).Cookies()
+			}
+			if len(secret) > 3 && strings.Contains(body, secret) || slices.ContainsFunc(cookies, func(k *http.Cookie) bool { return k.Value == secret }) {
+				return true
+			}
 		}
-		if len(secret) > 3 && strings.Contains(body, secret) || slices.ContainsFunc(cookies, func(k *http.Cookie) bool { return k.Value == secret }) {
-			return true
-		}
-	}
-	return false
+		return false
+	})
 }
 
 func callsOverlap(calls []record.Call) bool {
