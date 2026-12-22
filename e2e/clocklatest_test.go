@@ -2,6 +2,7 @@ package e2e
 
 import (
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -53,7 +54,8 @@ func TestCheckSeesTheLatestRowByDefault(t *testing.T) {
 		if len(more.Diff.Responses) != 1 || len(more.Warnings) != 1 || !strings.Contains(more.Warnings[0], "branch handled 1 more request than base") {
 			t.Fatalf("the extra response and the note that explains later times: %+v", more)
 		}
-		report, _ := e.doppel("check", "--code", app(t, "latest/scenario.mjs", none, one), "--format", "markdown")
+		report, _ := exec.Command(bin, "--config", filepath.Join(e.app, e.b.config), "--store", e.store, "check",
+			"--code", app(t, "latest/scenario.mjs", none, one), "--format", "markdown").Output()
 		if !strings.Contains(string(report), "branch handled 1 more request than base") {
 			t.Fatalf("the Markdown report lacks the note:\n%s", report)
 		}
