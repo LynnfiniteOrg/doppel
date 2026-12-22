@@ -1296,6 +1296,10 @@ func indexFinding(section string, m map[string]any) (findingKey, bool) {
 }
 
 func (e *Expectations) MatchScenarios(scenarios []ScenarioReport) (*ExpectationResult, []*ExpectationResult) {
+	return e.MatchCompared(scenarios, len(scenarios))
+}
+
+func (e *Expectations) MatchCompared(scenarios []ScenarioReport, selected int) (*ExpectationResult, []*ExpectationResult) {
 	var findings []Finding
 	compared := map[string]bool{}
 	for _, s := range scenarios {
@@ -1405,7 +1409,7 @@ func (e *Expectations) MatchScenarios(scenarios []ScenarioReport) (*ExpectationR
 		}
 	}
 	res.AsExpected = len(res.Unexpected) == 0 && len(res.Unmet) == 0
-	if len(scenarios) == 1 {
+	if len(scenarios) == 1 && selected == 1 {
 		untag(res)
 		return res, []*ExpectationResult{res}
 	}

@@ -117,6 +117,18 @@ By default a scenario starts after the app is ready. For a command whose first i
 
 Use this only when the command can safely start before readiness. Its timeout and its own request timeouts include startup. Scripts that inspect files, query state or contact fakes before their first app request should keep the default. The timing breakdown counts the overlapping interval once, in `app_start_ms`. The remaining time goes in `scenario_ms`.
 
+### A scenario that should fail
+
+A scenario passes when its command exits 0. If yours is meant to exit with another code, say which one:
+
+```json
+"scenarios": {
+  "rejects-bad-import": { "command": ["node", "scenarios/bad-import.mjs"], "exit_code": 3 }
+}
+```
+
+The run then passes only on that code, and exiting 0 counts as a failure. Without it, a scenario that exits non-zero on both sides makes `check` [exit 2](cli.md#check). A scenario that tests a `404` or `403` and exits 0 doesn't need this. Only a `command` can set it, because a `replay` already lists the status it expects from each step.
+
 ### The Node compile cache
 
 On Node.js 22.10 or newer, the Node processes doppel starts share a compile cache in `<store>/shims/node-cache`. These include setup, seed, the app, scenarios, and the programs and worker threads they start. Node stores the compiled code for each CommonJS, ES and TypeScript module there. Later processes and fresh forks reuse it instead of parsing and compiling the same code again.
@@ -208,7 +220,7 @@ Node apps observe a stable deterministic `process.pid` (read via `process[Symbol
 
 The app's clock starts at `clock` (default `2026-01-05T09:00:00Z`). It moves by `clock_step` (default `"1s"`, `1ms`–`24h`) just before each seed or scenario request reaches the app and stands still between requests, however long they take. Rows saved by requests sent one after another therefore get different times, in order. Code that picks the latest of those rows then has a clear answer. Rate limits, token expiry and debounces move on too.
 
-**Long scenarios can outlive a login.** With the default step, a 15-minute session expires after about 900 requests and a one-minute code after about 60, however short the real run is. Both sides then get the same `401`, and `check` can report the same behavior for code it never reached. Look for an unexpected `401` or `403` next to `200` in `coverage.endpoints`, and make the scenario fail on responses it doesn't expect. To fix it, give the app a longer lifetime in `app.env`, split the scenario (each one starts from the snapshot's time), or set a smaller step such as `"100ms"`, which leaves times stored in whole seconds tied.
+**Long scenarios can outlive a login.** With the default step, a 15-minute session expires after about 900 requests and a one-minute code after about 60, however short the real run is. Both sides then get the same `401`, and `check` can report the same behavior for code it never reached. `check` warns when a login (the `Authorization` header, or else the cookies) worked at least twice and was then refused with `401` on both sides, either at an endpoint that had worked or at two different ones. It stays quiet if the scenario may have ended the login on purpose, which means that just before the refusal it called a path containing `logout`, `signout` or `revoke`, or made a write this login hadn't already survived. An endpoint counts as proof that a login survived only if it later returned `401`. So the warning can miss an expiry after a write that is sent once, after writes with only new endpoints refused, when another cookie changes now and then, or when a login ends in a redirect or a `403`. Look for those in `coverage.endpoints`, and make the scenario fail on responses it doesn't expect. To fix it, give the app a longer lifetime in `app.env`, split the scenario (each one starts from the snapshot's time), or set a smaller step such as `"100ms"`, which leaves times stored in whole seconds tied.
 
 **Windows no longer than the step are skipped.** With the default, a one-second cache or duplicate check has always lapsed by the next request, so the scenario never reaches a hit. Use a smaller step to test one.
 

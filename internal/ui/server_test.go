@@ -5,6 +5,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"fmt"
 	"io"
 	"net/http"
 	"net/http/cookiejar"
@@ -233,6 +234,20 @@ func TestScenarioStartEarlyRoundTrip(t *testing.T) {
 		got := h.expect(t, http.StatusOK, http.MethodGet, "/api/scenario?name=default", nil).data
 		if (got["start_early"] == true) != enabled {
 			t.Fatalf("start_early = %v, want %v", got["start_early"], enabled)
+		}
+	}
+}
+
+func TestScenarioExitCodeRoundTrip(t *testing.T) {
+	h := setupTestUI(t)
+	defer h.close(t)
+	for _, want := range []int{3, 0} {
+		sc := h.expect(t, http.StatusOK, http.MethodGet, "/api/scenario?name=default", nil).data
+		sc["exit_code"] = want
+		h.expect(t, http.StatusOK, http.MethodPut, "/api/scenario", sc)
+		got, kept := h.expect(t, http.StatusOK, http.MethodGet, "/api/scenario?name=default", nil).data["exit_code"]
+		if kept != (want != 0) || kept && fmt.Sprint(got) != fmt.Sprint(want) {
+			t.Fatalf("exit_code = %v, want %v", got, want)
 		}
 	}
 }

@@ -136,6 +136,7 @@ type Scenario struct {
 	Command    Command           `json:"command"`
 	Env        map[string]string `json:"env"`
 	Timeout    Duration          `json:"timeout"`
+	ExitCode   int               `json:"exit_code,omitempty"`
 }
 
 type Fakes = fakes.Configs
@@ -265,6 +266,12 @@ func (c *Config) defaults() error {
 		}
 		if s.StartEarly && len(s.Command) == 0 {
 			return fmt.Errorf("scenarios.%s.start_early requires a command", name)
+		}
+		if s.ExitCode != 0 && len(s.Command) == 0 {
+			return fmt.Errorf("scenarios.%s.exit_code requires a command; a replay lists the status it expects for each step", name)
+		}
+		if s.ExitCode < 0 {
+			return fmt.Errorf("scenarios.%s.exit_code must not be negative", name)
 		}
 		if s.Timeout.Duration == 0 {
 			s.Timeout.Duration = 5 * time.Minute

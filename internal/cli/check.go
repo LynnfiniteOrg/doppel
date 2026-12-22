@@ -3,6 +3,7 @@ package cli
 import (
 	"fmt"
 	"io"
+	"slices"
 	"strings"
 
 	"github.com/LynnfiniteOrg/doppel/internal/diff"
@@ -20,8 +21,28 @@ type checkView struct {
 	failed bool
 }
 
+func (v checkView) controlUnused() bool {
+	return v.base != nil && v.control != nil && (v.base.OK != v.control.OK || v.base.ExitCode != v.control.ExitCode)
+}
+
+func (v checkView) endedDifferently() bool {
+	return v.base != nil && v.branch != nil && (v.base.OK != v.branch.OK || v.base.ExitCode != v.branch.ExitCode)
+}
+
+func withoutShown(d *diff.Report, shown []string) *diff.Report {
+	out := *d
+	out.Warnings = slices.DeleteFunc(slices.Clone(d.Warnings), func(w string) bool { return slices.Contains(shown, w) })
+	return &out
+}
+
+func (v checkView) showDiff() bool { return v.diff != nil && !(v.failed && v.diff.Equal) }
+
 func singleView(r *engine.CheckResult) checkView {
-	return checkView{r.Base, r.Branch, r.Control, r.ControlMode, r.ControlChangedOutcome, r.Diff, checkEffectiveSummary(r), r.Coverage, false}
+	return checkView{r.Base, r.Branch, r.Control, r.ControlMode, r.ControlChangedOutcome, r.Diff, checkEffectiveSummary(r), r.Coverage, checkIncomplete(r)}
+}
+
+func checkIncomplete(r *engine.CheckResult) bool {
+	return slices.ContainsFunc(r.Scenarios, func(s engine.ScenarioCheckResult) bool { return s.Error != nil })
 }
 
 func scenarioView(r *engine.CheckResult, s engine.ScenarioCheckResult) checkView {
@@ -107,6 +128,9 @@ func renderCheck(w io.Writer, r *engine.CheckResult) {
 			verdict = "UNEXPECTED behavior"
 		}
 	}
+	if checkIncomplete(r) {
+		verdict = "FAILED, not a reliable comparison"
+	}
 	fmt.Fprintf(w, "check: %s (%s)\n", verdict, ms(r.DurationMS))
 	renderCheckNotes(w, r)
 	v := singleView(r)
@@ -115,9 +139,13 @@ func renderCheck(w io.Writer, r *engine.CheckResult) {
 	if r.Kept {
 		fmt.Fprintf(w, "  forks kept: %s\n", strings.Join(r.Forks, ", "))
 	}
-	if r.Diff != nil {
+	if v.failed {
+		fmt.Fprintf(w, "  error (%s): %s\n", r.Scenarios[0].Error.Code, strings.ReplaceAll(terminalText(r.Scenarios[0].Error.Message), "\n", "\n    "))
+		renderFailedOutputs(w, v)
+	}
+	if v.showDiff() {
 		fmt.Fprintln(w)
-		renderDiffWithSummary(w, r.Diff, v.summary)
+		renderDiffWithSummary(w, withoutShown(r.Diff, r.Warnings), v.summary)
 	} else if r.Expectations == nil {
 		renderSummaryText(w, v.summary)
 	}
@@ -171,9 +199,12 @@ func renderChecks(w io.Writer, r *engine.CheckResult) {
 		if s.Kept && len(s.Forks) > 0 {
 			fmt.Fprintf(w, "  forks kept: %s\n", strings.Join(s.Forks, ", "))
 		}
-		if s.Diff != nil {
+		if v.failed {
+			renderFailedOutputs(w, v)
+		}
+		if v.showDiff() {
 			fmt.Fprintln(w)
-			renderDiffWithSummary(w, s.Diff, v.summary)
+			renderDiffWithSummary(w, withoutShown(s.Diff, r.Warnings), v.summary)
 		}
 	}
 }
@@ -277,6 +308,23 @@ func scenarioVerdict(s engine.ScenarioCheckResult) string {
 	return "same behavior"
 }
 
+func renderFailedOutputs(w io.Writer, v checkView) {
+	for _, side := range []struct {
+		name string
+		run  *engine.RunResult
+	}{{"base", v.base}, {"branch", v.branch}, {"control", v.control}} {
+		if side.run != nil && !side.run.OK && strings.TrimSpace(side.run.Output) != "" {
+			fmt.Fprintf(w, "  %s output:\n%s\n", side.name, indent(terminalText(strings.ReplaceAll(side.run.Output, "\r\n", "\n"))))
+		}
+	}
+}
+
+func saysScenarioError(r *engine.CheckResult, warning string) bool {
+	return slices.ContainsFunc(r.Scenarios, func(s engine.ScenarioCheckResult) bool {
+		return s.Error != nil && warning == engine.ScenarioWarning(s.Name, s.Error)
+	})
+}
+
 func renderCheckNotes(w io.Writer, r *engine.CheckResult) {
 	if r.SnapshotRebuiltReason != "" {
 		fmt.Fprintf(w, "  snapshot rebuilt: %s\n", r.SnapshotRebuiltReason)
@@ -285,7 +333,9 @@ func renderCheckNotes(w io.Writer, r *engine.CheckResult) {
 		fmt.Fprintf(w, "  cost: %d %s (%d pooled, %s), peak disk %s\n", r.Cost.ForksCreated, pluralForm(r.Cost.ForksCreated, "fork", "forks"), r.Cost.PooledForks, r.Cost.CloneMethod, formatBytes(r.Cost.PeakDiskBytes))
 	}
 	for _, warning := range r.Warnings {
-		fmt.Fprintf(w, "  warning: %s\n", warning)
+		if !saysScenarioError(r, warning) {
+			fmt.Fprintf(w, "  warning: %s\n", warning)
+		}
 	}
 }
 
@@ -301,11 +351,15 @@ func renderCheckRuns(w io.Writer, v checkView) {
 		if !side.run.OK {
 			status = "FAILED"
 		}
+		ended := fmt.Sprintf("%s (exit %d)", status, side.run.ExitCode)
+		if side.run.Error != "" {
+			ended = "did not finish"
+		}
 		wait := ""
 		if side.run.Cost != nil && side.run.Cost.Timings.WaitMS > 0 {
 			wait = fmt.Sprintf(", wait %s", ms(side.run.Cost.Timings.WaitMS))
 		}
-		fmt.Fprintf(w, "  %-7s scenario %s (exit %d) in %s%s, code %s\n", side.name, status, side.run.ExitCode, ms(side.run.DurationMS), wait, side.run.CodeDir)
+		fmt.Fprintf(w, "  %-7s scenario %s in %s%s, code %s\n", side.name, ended, ms(side.run.DurationMS), wait, side.run.CodeDir)
 	}
 	if s := viewControlSummary(v); s != "" {
 		fmt.Fprintf(w, "  %s\n", s)
@@ -320,12 +374,18 @@ func viewControlSummary(v checkView) string {
 	}
 	if v.control == nil {
 		if v.controlMode == engine.ControlAuto && v.diff != nil {
+			if v.endedDifferently() {
+				return "control (auto): not run, because only the way the scenario ended differed"
+			}
 			return "control (auto): not needed, nothing differed without one"
 		}
 		return ""
 	}
 	if v.diff == nil {
 		return ""
+	}
+	if v.controlUnused() {
+		return "control: not used, because it ended differently from base"
 	}
 	noise := len(v.diff.Noise)
 	switch {
