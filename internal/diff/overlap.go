@@ -18,15 +18,15 @@ type arrivals struct{ a, b, learnA, learnC []arrival }
 
 func arrivalsOf(a, b, c []record.Call) *arrivals {
 	out := &arrivals{}
-	out.a, out.b = pairArrivals(a, b)
+	out.a, out.b = pairArrivals(a, b, true)
 	if c != nil {
-		out.learnA, out.learnC = pairArrivals(a, c)
+		out.learnA, out.learnC = pairArrivals(a, c, false)
 	}
 	return out
 }
 
-func pairArrivals(x, y []record.Call) ([]arrival, []arrival) {
-	fromX, fromY := sendersOf(x, y)
+func pairArrivals(x, y []record.Call, keepOrder bool) ([]arrival, []arrival) {
+	fromX, fromY := sendersOf(x, y, keepOrder)
 	out := [2][]arrival{make([]arrival, len(x)), make([]arrival, len(y))}
 	for i, c := range x {
 		out[0][i] = arrival{c.Span, fromX[i]}

@@ -178,7 +178,7 @@ func sent(c record.Call, headers ...string) record.Call {
 
 func logIn(user, sid string, start, finish int) record.Call {
 	c := sent(timedCall("POST", "/login", "ok", start, finish))
-	c.Request = map[string]any{"user": user}
+	c.Request = map[string]any{"user": user, "csrf": sid}
 	c.Traffic.ResponseHeaders.Set("Set-Cookie", "sid="+sid+"; Path=/")
 	return c
 }
@@ -188,42 +188,74 @@ func TestOverlappingRequestsKeepTheirSender(t *testing.T) {
 		return sent(timedCall("GET", "/me", body, start, finish), headers...)
 	}
 	pair := func(name, first, second, x, y string, startX, finishX, startY, finishY int) *Side {
-		return finishOrder(get(x, startX, finishX, name, first), get(y, startY, finishY, name, second))
+		one, two := get(x, startX, finishX, name, first), get(y, startY, finishY)
+		if second != "" {
+			two = get(y, startY, finishY, name, second)
+		}
+		return finishOrder(one, two)
 	}
-	signedIn := func(alice, bob, x, y string, finishX, finishY int) *Side {
-		return finishOrder(logIn("alice", alice, 1, 2), logIn("bob", bob, 3, 4), get(x, 5, finishX, "Cookie", "seen="+alice+"; sid="+alice), get(y, 6, finishY, "Cookie", "seen="+bob+"; sid="+bob))
+	signedIn := func(alice, bob, x, y string, finishX, finishY int, logins ...record.Call) *Side {
+		return finishOrder(append(logins, get(x, 5, finishX, "Cookie", "sid="+alice), get(y, 6, finishY, "Cookie", "sid="+bob))...)
+	}
+	fresh := func(alice, bob string) []record.Call {
+		return []record.Call{logIn("alice", alice, 1, 2), logIn("bob", bob, 3, 4)}
+	}
+	raced := func(alice, bob string) []record.Call {
+		return []record.Call{logIn("alice", alice, 1, 3), logIn("bob", bob, 2, 4)}
 	}
 	twice := func(first, second, third string, finishes ...int) *Side {
 		return finishOrder(get(first, 1, finishes[0], "Cookie", "sid=a"), get(second, 2, finishes[1], "Cookie", "sid=b"), get(third, 3, finishes[2], "Cookie", "sid=b"))
 	}
+	tracked := func(x, y string, finishX, finishY int, seen ...string) *Side {
+		return finishOrder(get(x, 1, finishX, "Authorization", "Bearer a", "Cookie", "seen="+seen[0]), get(y, 2, finishY, "Authorization", "Bearer b", "Cookie", "seen="+seen[1]))
+	}
 	for name, tc := range map[string]struct {
-		a, b *Side
-		want int
+		a, b    *Side
+		changed bool
 	}{
-		"another order":                         {pair("Cookie", "sid=a", "sid=b", "a", "b", 1, 3, 2, 4), pair("Cookie", "sid=a", "sid=b", "a", "b", 1, 4, 2, 3), 0},
-		"swapped":                               {pair("Cookie", "sid=a", "sid=b", "a", "b", 1, 3, 2, 4), pair("Cookie", "sid=a", "sid=b", "b", "a", 1, 3, 2, 4), 2},
-		"swapped in the same order":             {pair("Cookie", "sid=a", "sid=b", "a", "b", 1, 3, 2, 4), pair("Cookie", "sid=a", "sid=b", "b", "a", 1, 4, 2, 3), 2},
-		"swapped by token header":               {pair("X-Session-Token", "a", "b", "a", "b", 1, 3, 2, 4), pair("X-Session-Token", "a", "b", "b", "a", 1, 4, 2, 3), 2},
-		"swapped languages":                     {pair("Accept-Language", "en", "fr", "a", "b", 1, 3, 2, 4), pair("Accept-Language", "en", "fr", "b", "a", 1, 4, 2, 3), 2},
-		"a request id is not a sender":          {pair("X-Request-Id", "1", "2", "a", "b", 1, 3, 2, 4), pair("X-Request-Id", "2", "1", "a", "b", 1, 3, 2, 4), 0},
-		"one leak among repeats":                {twice("a", "b", "b", 4, 5, 6), twice("a", "a", "b", 6, 4, 5), 1},
-		"new sessions, another order":           {signedIn("s-1", "s-2", "a", "b", 7, 8), signedIn("s-3", "s-4", "a", "b", 8, 7), 0},
-		"new sessions, swapped":                 {signedIn("s-1", "s-2", "a", "b", 7, 8), signedIn("s-3", "s-4", "b", "a", 7, 8), 2},
-		"new sessions, swapped, the same order": {signedIn("s-1", "s-2", "a", "b", 7, 8), signedIn("s-3", "s-4", "b", "a", 8, 7), 2},
+		"another order":                 {pair("Cookie", "sid=a", "sid=b", "a", "b", 1, 3, 2, 4), pair("Cookie", "sid=a", "sid=b", "a", "b", 1, 4, 2, 3), false},
+		"swapped":                       {pair("Cookie", "sid=a", "sid=b", "a", "b", 1, 3, 2, 4), pair("Cookie", "sid=a", "sid=b", "b", "a", 1, 3, 2, 4), true},
+		"swapped in the same order":     {pair("Cookie", "sid=a", "sid=b", "a", "b", 1, 3, 2, 4), pair("Cookie", "sid=a", "sid=b", "b", "a", 1, 4, 2, 3), true},
+		"swapped by client key":         {pair("X-Client-Key", "a", "b", "a", "b", 1, 3, 2, 4), pair("X-Client-Key", "a", "b", "b", "a", 1, 4, 2, 3), true},
+		"swapped languages":             {pair("Accept-Language", "en", "fr", "a", "b", 1, 3, 2, 4), pair("Accept-Language", "en", "fr", "b", "a", 1, 4, 2, 3), true},
+		"signed in and anonymous":       {pair("Cookie", "sid=a", "", "a", "b", 1, 3, 2, 4), pair("Cookie", "sid=a", "", "a", "b", 1, 4, 2, 3), false},
+		"swapped with anonymous":        {pair("Cookie", "sid=a", "", "a", "b", 1, 3, 2, 4), pair("Cookie", "sid=a", "", "b", "a", 1, 4, 2, 3), true},
+		"unknown header, same order":    {pair("X-Trace", "1", "2", "a", "b", 1, 3, 2, 4), pair("X-Trace", "2", "1", "a", "b", 1, 3, 2, 4), false},
+		"unknown header, swapped":       {pair("X-Trace", "1", "2", "a", "b", 1, 3, 2, 4), pair("X-Trace", "1", "2", "b", "a", 1, 3, 2, 4), true},
+		"one leak among repeats":        {twice("a", "b", "b", 4, 5, 6), twice("a", "a", "b", 6, 4, 5), true},
+		"a tracking cookie":             {tracked("a", "b", 3, 4, "1", "2"), tracked("a", "b", 4, 3, "4", "3"), false},
+		"a tracking cookie, swapped":    {tracked("a", "b", 3, 4, "1", "2"), tracked("b", "a", 4, 3, "3", "4"), true},
+		"new sessions, the same order":  {signedIn("s-1", "s-2", "a", "b", 7, 8, fresh("s-1", "s-2")...), signedIn("s-3", "s-4", "a", "b", 7, 8, fresh("s-1", "s-2")...), false},
+		"new sessions, swapped":         {signedIn("s-1", "s-2", "a", "b", 7, 8, fresh("s-1", "s-2")...), signedIn("s-3", "s-4", "b", "a", 7, 8, fresh("s-1", "s-2")...), true},
+		"numbered by racing logins":     {signedIn("s-1", "s-2", "a", "b", 7, 8, raced("s-1", "s-2")...), signedIn("s-2", "s-1", "a", "b", 7, 8, raced("s-1", "s-2")...), false},
+		"numbered by races and swapped": {signedIn("s-1", "s-2", "a", "b", 7, 8, raced("s-1", "s-2")...), signedIn("s-2", "s-1", "b", "a", 7, 8, raced("s-1", "s-2")...), true},
 	} {
-		for control, c := range map[string]*Side{"no control": nil, "control": tc.a, "control in another order": finishOrder(slices.Clone(tc.a.Calls)...)} {
+		for control, c := range map[string]*Side{"no control": nil, "control": tc.a} {
 			r := Compare(tc.a, tc.b, c)
-			if len(r.Responses) != tc.want || slices.ContainsFunc(r.Responses, func(d ItemDiff) bool { return d.Change != "changed" }) {
-				t.Errorf("%s, %s: want %d changed responses, got %+v", name, control, tc.want, r.Responses)
+			if r.Equal == tc.changed || slices.ContainsFunc(r.Responses, func(d ItemDiff) bool { return d.Change != "changed" }) {
+				t.Errorf("%s, %s: want changed %v, got %+v", name, control, tc.changed, r.Responses)
 			}
 		}
-		if SidesEqual(tc.a, tc.b) != (tc.want == 0) {
+		if SidesEqual(tc.a, tc.b) == tc.changed {
 			t.Errorf("%s: SidesEqual disagrees with Compare", name)
 		}
 	}
-	slowBob := pair("Cookie", "sid=a", "sid=b", "a", "b", 1, 4, 2, 3)
-	if r := Compare(pair("Cookie", "sid=a", "sid=b", "a", "b", 1, 3, 2, 4), pair("Cookie", "sid=a", "sid=b", "b", "a", 1, 4, 2, 3), slowBob); r.Equal || len(r.Noise) != 0 {
-		t.Errorf("a control that finished in another order taught that each user's response varies: %q", r.Noise)
+}
+
+func TestControlLearnsFromTheSameSender(t *testing.T) {
+	me := func(sid, user string, n, start, finish int) record.Call {
+		c := sent(timedCall("GET", "/me", "", start, finish), "Cookie", "sid="+sid)
+		c.Response = map[string]any{"user": user, "seq": n, "trace": 10 * n}
+		return c
+	}
+	base := finishOrder(me("a", "alice", 1, 1, 3), me("b", "bob", 2, 2, 4))
+	control := finishOrder(me("b", "bob", 1, 1, 3), me("a", "alice", 2, 2, 4))
+	swapped := finishOrder(me("a", "bob", 1, 1, 3), me("b", "alice", 2, 2, 4))
+	if r := Compare(base, swapped, control); r.Equal || slices.Contains(r.Noise, "responses: GET /me response.user") {
+		t.Errorf("swapped users passed: noise %q", r.Noise)
+	}
+	if r := Compare(base, control, control); !r.Equal {
+		t.Errorf("the control's own behavior differs: %+v", r.Responses)
 	}
 }
 

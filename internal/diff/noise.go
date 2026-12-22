@@ -313,7 +313,7 @@ func pairUp(xs, ys []*entry, compatible func(x, y *entry) bool) (partner []int, 
 			}
 		}
 	}
-	phase(func(e *entry) string { return e.key }, func(x, y *entry) bool { return true })
+	phase(func(e *entry) string { return e.key }, func(x, y *entry) bool { return x.sender == y.sender })
 	phase(func(e *entry) string { return e.group }, compatible)
 	return partner, ambiguous
 }
