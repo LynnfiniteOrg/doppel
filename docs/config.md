@@ -206,10 +206,13 @@ Node apps observe a stable deterministic `process.pid` (read via `process[Symbol
 
 ### A clock that steps
 
-The app's clock starts at `clock` (default `2026-01-05T09:00:00Z`). It moves by `clock_step` (default `"1s"`, `1ms`–`24h`) just before each seed or scenario request reaches the app and stands still between requests, however long they take. Rows saved by different requests therefore get different times, in order. Code that picks "the latest" row picks the one it would in production, and rate limits, token expiry and debounces move on.
+The app's clock starts at `clock` (default `2026-01-05T09:00:00Z`). It moves by `clock_step` (default `"1s"`, `1ms`–`24h`) just before each seed or scenario request reaches the app and stands still between requests, however long they take. Rows saved by requests sent one after another therefore get different times, in order. Code that picks "the latest" row picks the one it would in production, and rate limits, token expiry and debounces move on.
 
 **What still shares a time**
 - Rows saved by one request, one command or one background job. If the scenario depends on which of them is newest, give them explicit times in the seed script.
+- A request and the webhooks a fake sends because of it.
+- Requests that overlap. The app has one clock, so both can read the later time.
+- Times made by code the [shims](#determinism) don't reach, such as SQLite's `unixepoch()` on Windows. These follow the real clock.
 - Rows a scenario command writes straight to the database, until its next request to the app.
 - Times stored in a unit coarser than the step. An app that stores whole minutes needs `"clock_step": "1m"`.
 
@@ -218,7 +221,7 @@ The app's clock starts at `clock` (default `2026-01-05T09:00:00Z`). It moves by 
 - Socket.IO long polls, their keepalives and event stream connections vary in number from run to run, so they don't move the clock.
 - Requests sent at the same moment get their times in the order they arrive, which can vary. [`--control`](cli.md#control) can learn that noise.
 
-`"clock_step": "0s"` keeps the clock at `clock`. Rows from different requests then share one time, and a change to code that reads the newest row can go unnoticed. Use it to keep [approvals and recordings from an older version](install.md#when-upgrading-changes-results) valid, or to see a comparison without time differences.
+`"clock_step": "0s"` keeps the clock at `clock`. Rows from different requests then share one time, and a change to code that reads the newest row can go unnoticed. Set it in both checkouts. Use it to keep [approvals and recordings from an older version](install.md#when-upgrading-changes-results) valid, or to see a comparison without time differences.
 
 ## Outbound calls
 

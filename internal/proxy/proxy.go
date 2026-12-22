@@ -493,11 +493,7 @@ func (p *Proxy) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	if p.requests != nil {
-		if record.IsRealtimePoll(r, reqBody) {
-			out.Header.Set(record.RequestHeader, p.requests.Poll())
-		} else {
-			out.Header.Set(record.RequestHeader, strconv.Itoa(p.requests.Next()))
-		}
+		out.Header.Set(record.RequestHeader, p.requests.Number(r, reqBody))
 	}
 	out.Host = r.Host
 	self := "http://" + r.Host

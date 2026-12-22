@@ -33,6 +33,15 @@ func TestPollsKeepTheNumbersOfOtherRequests(t *testing.T) {
 	}
 }
 
+func TestFixedClockNumbersPollsLikeOtherRequests(t *testing.T) {
+	poll := httptest.NewRequest("GET", "/socket.io/?EIO=4&transport=polling", nil)
+	fixed, stepping := NewRequests(), NewRequests()
+	stepping.KeepPollsApart()
+	if a, b := fixed.Number(poll, nil), stepping.Number(poll, nil); a != "1" || b != "0.p1" {
+		t.Fatalf("fixed %q, stepping %q", a, b)
+	}
+}
+
 func TestIsRealtimePoll(t *testing.T) {
 	const poll = "/socket.io/?EIO=4&transport=polling&sid=a"
 	for _, tc := range []struct {
@@ -44,6 +53,7 @@ func TestIsRealtimePoll(t *testing.T) {
 		{"pong", "POST", poll, "", "3", true},
 		{"Engine.IO 3 ping", "POST", "/socket.io/?EIO=3&transport=polling", "", "1:2", true},
 		{"event stream", "GET", "/events", "text/event-stream", "", true},
+		{"JSON read that refuses event streams", "GET", "/pings", "application/json, text/event-stream;q=0", "", false},
 		{"message", "POST", poll, "", `42["save",{"id":1}]`, false},
 		{"pong and message", "POST", poll, "", "3\x1e" + `42["save",{"id":1}]`, false},
 		{"namespace connect", "POST", poll, "", "40", false},

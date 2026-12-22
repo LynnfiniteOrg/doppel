@@ -15,9 +15,20 @@ type Requests struct {
 	k    int
 	p    int
 	last string
+
+	pollsApart bool
 }
 
 func NewRequests() *Requests { return &Requests{} }
+
+func (r *Requests) KeepPollsApart() { r.pollsApart = true }
+
+func (r *Requests) Number(req *http.Request, body []byte) string {
+	if r.pollsApart && IsRealtimePoll(req, body) {
+		return r.Poll()
+	}
+	return strconv.Itoa(r.Next())
+}
 
 func (r *Requests) Next() int {
 	r.mu.Lock()
@@ -45,7 +56,7 @@ func (r *Requests) Poll() string {
 }
 
 func IsRealtimePoll(r *http.Request, body []byte) bool {
-	if r.Method == http.MethodGet && strings.Contains(r.Header.Get("Accept"), "text/event-stream") {
+	if r.Method == http.MethodGet && strings.EqualFold(strings.TrimSpace(r.Header.Get("Accept")), "text/event-stream") {
 		return true
 	}
 	q := r.URL.Query()

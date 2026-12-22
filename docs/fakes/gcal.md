@@ -22,7 +22,7 @@ Both modes share Google sign-in state (`internal/fakes/googleauth`) with other G
   2. `POST {DOPPEL_FAKE_GCAL_URL}/_doppel/google/next-sign-in` (`{"user": "<email>"}` or `{"error": "<code>"}`: `access_denied`, `admin_policy_enforced`, `consent_required`, `interaction_required`, `login_required`, `account_selection_required`, `server_error`, `temporarily_unavailable`; saved in state for the next sign-in only).
   3. First user in `users`, else `doppel-user@example.com`.
 
-Token exchange (`authorization_code`, `refresh_token`), `/revoke`, `/tokeninfo`, `/oauth2/v3/userinfo` (and `/v1/userinfo`, `/oauth2/v2/userinfo`, `/userinfo/v2/me`), and `/oauth2/v1/certs` (`/v3/certs`) behave as Google's OAuth endpoints; reusing a code revokes its tokens. Access tokens expire `3599` seconds after issue against doppel's clock: fixed unless [`clock_step`](../config.md#a-clock-that-steps) advances past expiry (`401 authError` until refreshed). For generic OIDC sign-in without Google API host conflicts, use the [OIDC fake](oidc.md).
+Token exchange (`authorization_code`, `refresh_token`), `/revoke`, `/tokeninfo`, `/oauth2/v3/userinfo` (and `/v1/userinfo`, `/oauth2/v2/userinfo`, `/userinfo/v2/me`), and `/oauth2/v1/certs` (`/v3/certs`) behave as Google's OAuth endpoints; reusing a code revokes its tokens. Access tokens expire `3599` seconds after issue against [doppel's clock](../config.md#a-clock-that-steps) (then `401 authError` until refreshed). For generic OIDC sign-in without Google API host conflicts, use the [OIDC fake](oidc.md).
 
 ## Calendar API and webhooks
 

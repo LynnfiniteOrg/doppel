@@ -4,11 +4,14 @@ import (
 	"fmt"
 	"os/exec"
 	"path/filepath"
+	"regexp"
 	"strings"
 	"testing"
 
 	"github.com/LynnfiniteOrg/doppel/internal/record"
 )
+
+var smsDate = regexp.MustCompile(`^Mon, 05 Jan 2026 09:00:\d\d \+0000$`)
 
 const skipCancelSMS = "await sendSms(booking.user_id, id, `Booking ${id} is cancelled.`);"
 
@@ -46,7 +49,7 @@ func TestSMSFake(t *testing.T) {
 					continue
 				}
 				m := c.Response.(map[string]any)
-				if !strings.HasPrefix(fmt.Sprint(m["date_created"]), "Mon, 05 Jan 2026 09:00:") || m["status"] != "queued" || c.Status != 201 {
+				if !smsDate.MatchString(fmt.Sprint(m["date_created"])) || m["status"] != "queued" || c.Status != 201 {
 					t.Fatalf("%s: %+v", r.Fork, c)
 				}
 				sids = append(sids, m["sid"].(string))

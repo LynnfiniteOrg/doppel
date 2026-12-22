@@ -101,7 +101,8 @@ reads the newest row. In a project without `clock_step`, setting only
 To keep the old behaviour, including existing snapshots, recordings and
 approvals, set `"clock_step": "0s"`. Projects that already set `clock_step`
 keep their step. For them, only [realtime polls](config.md#a-clock-that-steps)
-change: they no longer move the clock.
+change: they no longer move the clock or shift the random IDs of later
+requests.
 
 ## Prebuilt CLI
 

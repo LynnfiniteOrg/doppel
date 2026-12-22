@@ -53,6 +53,10 @@ func TestCheckSeesTheLatestRowByDefault(t *testing.T) {
 		if len(more.Diff.Responses) != 1 || len(more.Warnings) != 1 || !strings.Contains(more.Warnings[0], "branch handled 1 more request than base") {
 			t.Fatalf("the extra response and the note that explains later times: %+v", more)
 		}
+		report, _ := e.doppel("check", "--code", app(t, "latest/scenario.mjs", none, one), "--format", "markdown")
+		if !strings.Contains(string(report), "branch handled 1 more request than base") {
+			t.Fatalf("the Markdown report lacks the note:\n%s", report)
+		}
 		e = newLatest(t, fixed(t, app(t, "", "", "")))
 		more = e.check(1, "--code", fixed(t, app(t, "latest/scenario.mjs", none, one)))
 		if len(more.Diff.Responses) != 1 || len(more.Diff.Database) != 0 || len(more.Warnings) != 0 {

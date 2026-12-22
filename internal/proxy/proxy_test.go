@@ -83,6 +83,7 @@ func TestRequestsAreNumbered(t *testing.T) {
 		t.Fatal(err)
 	}
 	requests := record.NewRequests()
+	requests.KeepPollsApart()
 	proxy := New("/private", app.URL, nil, rec, record.NewActivity(), record.NewGate())
 	proxy.NumberRequests(requests)
 	for i, path := range []string{"/private/a", "/elsewhere", "/private/b", "/private/socket.io/?EIO=4&transport=polling", "/private/c"} {

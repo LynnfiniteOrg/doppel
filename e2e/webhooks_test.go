@@ -47,7 +47,7 @@ func TestWebhooksSink(t *testing.T) {
 			trace = append(trace, c.Method+" "+req["url"].(string)+" "+strconv.Itoa(c.Status))
 			h := req["headers"].(map[string]any)
 			sig, _ := h["x-shop-signature"].(string)
-			if !strings.HasPrefix(sig, "t=17676036") || h["x-shop-event"] != "order.created" || req["event"] != "order.created" || h["user-agent"] != nil {
+			if !strings.HasPrefix(sig, "t=17676036") || !strings.Contains(sig, ",v1=") || h["x-shop-event"] != "order.created" || req["event"] != "order.created" || h["user-agent"] != nil {
 				t.Fatalf("fork %s: headers %v", r.Fork, req)
 			}
 		}

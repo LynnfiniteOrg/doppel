@@ -169,7 +169,8 @@ type RunResult struct {
 
 	Warnings []string `json:"warnings,omitempty"`
 
-	clockEnd  time.Time
+	ticks     int64
+	step      time.Duration
 	unmatched []string
 }
 
@@ -393,7 +394,7 @@ func (p *Project) run(ctx context.Context, c *config.Config, snap SnapshotMeta, 
 		return err
 	}
 	defer func() {
-		res.clockEnd = clk.Now()
+		res.ticks, res.step = clk.Requests(), clk.Step()
 		if cerr := saveForkClock(fork, clk); err == nil && cerr != nil {
 			err = cerr
 		}
@@ -681,6 +682,9 @@ func (p *Project) runSession(ctx context.Context, c *config.Config, fork *ForkMe
 	}
 	defer mon.Close()
 	requests := record.NewRequests()
+	if clk.Steps() {
+		requests.KeepPollsApart()
+	}
 	fk.SetApp(url, requests.Deliveries(toApp))
 	normalizeAddresses(rec, strings.TrimPrefix(url, "http://"), fk.Addresses())
 	l, err := net.Listen("tcp", "127.0.0.1:0")

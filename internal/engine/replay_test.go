@@ -17,8 +17,11 @@ func TestReplayGap(t *testing.T) {
 	}
 	run := &RunResult{unmatched: unmatchedReplays(calls)}
 	got := replayGap(&ScenarioCheckResult{Name: "default", Base: run, Branch: run})
-	if !strings.Contains(got, "matched POST /quote to http.quotes, so") {
+	if !strings.Contains(got, "matched POST /quote to http.quotes, so the app got a 502 in base and branch.") {
 		t.Errorf("want the one unmatched request, named once: %q", got)
+	}
+	if got := replayGap(&ScenarioCheckResult{Base: &RunResult{}, Branch: run}); !strings.Contains(got, "502 in branch.") {
+		t.Errorf("want only the branch named: %q", got)
 	}
 	if got := replayGap(&ScenarioCheckResult{Base: &RunResult{}, Branch: nil}); got != "" {
 		t.Errorf("nothing unmatched: %q", got)

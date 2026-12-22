@@ -143,7 +143,17 @@ func renderCheckMarkdown(w io.Writer, r *engine.CheckResult) {
 	} else {
 		fmt.Fprintln(w, "**Same behavior.**")
 	}
+	markdownCheckWarnings(w, r.Warnings)
 	markdownCheckBody(w, singleView(r), 2)
+}
+
+func markdownCheckWarnings(w io.Writer, warnings []string) {
+	for i, warning := range warnings {
+		if i == 0 {
+			fmt.Fprintln(w)
+		}
+		fmt.Fprintf(w, "- Warning: %s\n", mdText(warning))
+	}
 }
 
 func renderChecksMarkdown(w io.Writer, r *engine.CheckResult) {
@@ -171,12 +181,7 @@ func renderChecksMarkdown(w io.Writer, r *engine.CheckResult) {
 	for _, s := range r.Scenarios {
 		fmt.Fprintf(w, "| %s | %s | %s |\n", mdText(s.Name), markdownScenarioResult(s), markdownExits(scenarioView(r, s), false))
 	}
-	for i, warning := range r.Warnings {
-		if i == 0 {
-			fmt.Fprintln(w)
-		}
-		fmt.Fprintf(w, "- Warning: %s\n", mdText(warning))
-	}
+	markdownCheckWarnings(w, r.Warnings)
 	if r.Expectations == nil {
 		if sum := checkEffectiveSummary(r); sum != nil && len(sum.Top) > 0 {
 			markdownSummary(w, sum, "##")
