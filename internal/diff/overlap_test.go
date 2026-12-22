@@ -168,35 +168,62 @@ func spanText(s *Side) string {
 	return b.String()
 }
 
-func TestOverlappingRequestsKeepTheirSender(t *testing.T) {
-	get := func(header, value, body string, start, finish int) record.Call {
-		c := timedCall("GET", "/me", body, start, finish)
-		c.Traffic = &record.Traffic{Path: "/me", Headers: http.Header{header: {value}}}
-		return c
+func sent(c record.Call, headers ...string) record.Call {
+	c.Traffic = &record.Traffic{Path: c.Path, Headers: http.Header{}, ResponseHeaders: http.Header{"Vary": {"Accept-Language"}}}
+	for i := 0; i < len(headers); i += 2 {
+		c.Traffic.Headers.Set(headers[i], headers[i+1])
 	}
-	for _, tc := range []struct{ name, header, alice, bob string }{
-		{"cookie", "Cookie", "sid=alice", "sid=bob"},
-		{"api key", "X-Api-Key", "sid=alice", "sid=bob"},
-		{"cookie that differs between runs", "Cookie", "sid=91", "sid=92"},
+	return c
+}
+
+func logIn(user, sid string, start, finish int) record.Call {
+	c := sent(timedCall("POST", "/login", "ok", start, finish))
+	c.Request = map[string]any{"user": user}
+	c.Traffic.ResponseHeaders.Set("Set-Cookie", "sid="+sid+"; Path=/")
+	return c
+}
+
+func TestOverlappingRequestsKeepTheirSender(t *testing.T) {
+	get := func(body string, start, finish int, headers ...string) record.Call {
+		return sent(timedCall("GET", "/me", body, start, finish), headers...)
+	}
+	pair := func(name, first, second, x, y string, startX, finishX, startY, finishY int) *Side {
+		return finishOrder(get(x, startX, finishX, name, first), get(y, startY, finishY, name, second))
+	}
+	signedIn := func(alice, bob, x, y string, finishX, finishY int) *Side {
+		return finishOrder(logIn("alice", alice, 1, 2), logIn("bob", bob, 3, 4), get(x, 5, finishX, "Cookie", "seen="+alice+"; sid="+alice), get(y, 6, finishY, "Cookie", "seen="+bob+"; sid="+bob))
+	}
+	twice := func(first, second, third string, finishes ...int) *Side {
+		return finishOrder(get(first, 1, finishes[0], "Cookie", "sid=a"), get(second, 2, finishes[1], "Cookie", "sid=b"), get(third, 3, finishes[2], "Cookie", "sid=b"))
+	}
+	for name, tc := range map[string]struct {
+		a, b *Side
+		want int
+	}{
+		"another order":                         {pair("Cookie", "sid=a", "sid=b", "a", "b", 1, 3, 2, 4), pair("Cookie", "sid=a", "sid=b", "a", "b", 1, 4, 2, 3), 0},
+		"swapped":                               {pair("Cookie", "sid=a", "sid=b", "a", "b", 1, 3, 2, 4), pair("Cookie", "sid=a", "sid=b", "b", "a", 1, 3, 2, 4), 2},
+		"swapped in the same order":             {pair("Cookie", "sid=a", "sid=b", "a", "b", 1, 3, 2, 4), pair("Cookie", "sid=a", "sid=b", "b", "a", 1, 4, 2, 3), 2},
+		"swapped by token header":               {pair("X-Session-Token", "a", "b", "a", "b", 1, 3, 2, 4), pair("X-Session-Token", "a", "b", "b", "a", 1, 4, 2, 3), 2},
+		"swapped languages":                     {pair("Accept-Language", "en", "fr", "a", "b", 1, 3, 2, 4), pair("Accept-Language", "en", "fr", "b", "a", 1, 4, 2, 3), 2},
+		"a request id is not a sender":          {pair("X-Request-Id", "1", "2", "a", "b", 1, 3, 2, 4), pair("X-Request-Id", "2", "1", "a", "b", 1, 3, 2, 4), 0},
+		"one leak among repeats":                {twice("a", "b", "b", 4, 5, 6), twice("a", "a", "b", 6, 4, 5), 1},
+		"new sessions, another order":           {signedIn("s-1", "s-2", "a", "b", 7, 8), signedIn("s-3", "s-4", "a", "b", 8, 7), 0},
+		"new sessions, swapped":                 {signedIn("s-1", "s-2", "a", "b", 7, 8), signedIn("s-3", "s-4", "b", "a", 7, 8), 2},
+		"new sessions, swapped, the same order": {signedIn("s-1", "s-2", "a", "b", 7, 8), signedIn("s-3", "s-4", "b", "a", 8, 7), 2},
 	} {
-		alice := func(body string, start, finish int) record.Call { return get(tc.header, tc.alice, body, start, finish) }
-		bob := func(body string, start, finish int) record.Call { return get(tc.header, tc.bob, body, start, finish) }
-		a := finishOrder(get(tc.header, "sid=alice", "alice", 1, 3), get(tc.header, "sid=bob", "bob", 2, 4))
-		if r := Compare(a, finishOrder(alice("alice", 1, 4), bob("bob", 2, 3)), nil); !r.Equal {
-			t.Errorf("%s: another finish order differs: %+v", tc.name, r.Responses)
-		}
-		crossed := map[string]*Side{"another order": finishOrder(alice("bob", 1, 3), bob("alice", 2, 4))}
-		if tc.alice == "sid=alice" {
-			crossed["the same order"] = finishOrder(alice("bob", 1, 4), bob("alice", 2, 3))
-		}
-		for order, b := range crossed {
-			if Compare(a, b, nil).Equal || Compare(a, b, a).Equal || SidesEqual(a, b) {
-				t.Errorf("%s: each user got the other's response in %s, and it matched", tc.name, order)
+		for control, c := range map[string]*Side{"no control": nil, "control": tc.a, "control in another order": finishOrder(slices.Clone(tc.a.Calls)...)} {
+			r := Compare(tc.a, tc.b, c)
+			if len(r.Responses) != tc.want || slices.ContainsFunc(r.Responses, func(d ItemDiff) bool { return d.Change != "changed" }) {
+				t.Errorf("%s, %s: want %d changed responses, got %+v", name, control, tc.want, r.Responses)
 			}
 		}
+		if SidesEqual(tc.a, tc.b) != (tc.want == 0) {
+			t.Errorf("%s: SidesEqual disagrees with Compare", name)
+		}
 	}
-	if a, b := finishOrder(get("X-Request-Id", "1", "1", 1, 3), get("X-Request-Id", "2", "2", 2, 4)), finishOrder(get("X-Request-Id", "2", "1", 1, 3), get("X-Request-Id", "1", "2", 2, 4)); !Compare(a, b, nil).Equal {
-		t.Error("a request id is not a user")
+	slowBob := pair("Cookie", "sid=a", "sid=b", "a", "b", 1, 4, 2, 3)
+	if r := Compare(pair("Cookie", "sid=a", "sid=b", "a", "b", 1, 3, 2, 4), pair("Cookie", "sid=a", "sid=b", "b", "a", 1, 4, 2, 3), slowBob); r.Equal || len(r.Noise) != 0 {
+		t.Errorf("a control that finished in another order taught that each user's response varies: %q", r.Noise)
 	}
 }
 
@@ -208,13 +235,17 @@ func TestTimesFromOverlapsAreExplained(t *testing.T) {
 		row := map[string]any{"id": 1, "at": at(saved).Format(time.RFC3339)}
 		return &Side{Calls: []record.Call{c}, Changes: Changes{"seen": &TableChanges{Key: []string{"id"}, Changes: map[string]Change{"1": {Kind: "insert", After: row}}}}}
 	}
+	inMillis := side(1, 1)
+	inMillis.Changes["seen"].Changes["1"].After["at"] = at(1).UnixMilli()
 	for name, tc := range map[string]struct {
 		a, b *Side
 		want bool
 	}{
-		"both could save either time":  {side(1, 3), side(3, 3), true},
-		"only one side stayed open":    {side(1, 1), side(3, 3), true},
-		"later than any request ended": {side(1, 3), side(9, 3), false},
+		"the same time in another format": {side(1, 3), inMillis, false},
+		"no request moved the clock":      {side(1, 1), side(3, 1), false},
+		"both could save either time":     {side(1, 3), side(3, 3), true},
+		"only one side stayed open":       {side(1, 1), side(3, 3), true},
+		"later than any request ended":    {side(1, 3), side(9, 3), false},
 	} {
 		r := Compare(tc.a, tc.b, nil)
 		if r.Equal || strings.Contains(strings.Join(r.Warnings, "\n"), "possible timing difference: 1 row in seen") != tc.want {

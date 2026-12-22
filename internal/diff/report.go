@@ -845,7 +845,7 @@ func ruleKey(item map[string]any) string {
 }
 
 func (r *Report) compareItems(section string, a, b, c []map[string]any, haveControl bool, identity func(map[string]any) string) []ItemDiff {
-	return r.compareEntries(section, itemEntries, a, b, c, haveControl, identity, nil, nil)
+	return r.compareEntries(section, itemEntries, a, b, c, haveControl, identity, nil)
 }
 
 func identicalValue(a, b any) bool {
@@ -866,13 +866,13 @@ func identicalObject(a, b map[string]any) bool {
 	return (a == nil) == (b == nil) && maps.EqualFunc(a, b, identicalValue)
 }
 
-func (r *Report) compareEntries(section string, entries func([]map[string]any) []*entry, a, b, c []map[string]any, haveControl bool, identity func(map[string]any) string, aArrivals, bArrivals []arrival) []ItemDiff {
+func (r *Report) compareEntries(section string, entries func([]map[string]any) []*entry, a, b, c []map[string]any, haveControl bool, identity func(map[string]any) string, timing *arrivals) []ItemDiff {
 	learnNoise := haveControl && !slices.EqualFunc(a, c, identicalObject)
 	if !learnNoise {
-		if sameSenders(aArrivals, bArrivals) && slices.EqualFunc(a, b, identicalObject) {
+		if timing.sameSenders() && slices.EqualFunc(a, b, identicalObject) {
 			return []ItemDiff{}
 		}
-		for aArrivals == nil && len(a) > 0 && len(b) > 0 && identicalObject(a[0], b[0]) {
+		for timing == nil && len(a) > 0 && len(b) > 0 && identicalObject(a[0], b[0]) {
 			a, b = a[1:], b[1:]
 		}
 		if len(a) == 0 && len(b) == 0 {
@@ -880,16 +880,23 @@ func (r *Report) compareEntries(section string, entries func([]map[string]any) [
 		}
 	}
 	ea, eb := entries(a), entries(b)
-	setArrivals(ea, aArrivals)
-	setArrivals(eb, bArrivals)
 	if learnNoise {
-		r.learn(section, ea, entries(c), pathsCompatible)
+		ec := entries(c)
+		if timing != nil {
+			setArrivals(ea, timing.learnA)
+			setArrivals(ec, timing.learnC)
+		}
+		r.learn(section, ea, ec, pathsAndSendersCompatible)
 		r.noiseNames(func(e *entry, leaf string) string {
 			if strings.HasPrefix(leaf, "path/") {
 				leaf = "(path id)"
 			}
 			return section + ": " + itemWhere(e) + " " + leaf
 		}, ea)
+	}
+	if timing != nil {
+		setArrivals(ea, timing.a)
+		setArrivals(eb, timing.b)
 	}
 	return r.compareEntrySlices(section, ea, eb, identity)
 }
@@ -980,12 +987,12 @@ func (r *Report) compareEntrySlices(section string, ea, eb []*entry, identity fu
 			if !ok {
 				ids = map[string][]int{}
 				for j, y := range onlyB {
-					id := identity(shown(y, x))
+					id := y.sender + identity(shown(y, x))
 					ids[id] = append(ids[id], j)
 				}
 				byIdentity[sig] = ids
 			}
-			id := identity(shown(x, x))
+			id := x.sender + identity(shown(x, x))
 			queue := ids[id]
 			for len(queue) > 0 && used[queue[0]] {
 				queue = queue[1:]

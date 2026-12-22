@@ -43,7 +43,7 @@ func (r *Report) compareSection(s fake.Section, a, b, c []map[string]any, haveCo
 		markIds(out)
 		return out
 	}
-	return r.compareEntries(s.Name, entries, a, b, c, haveControl, func(item map[string]any) string { return sectionKey(s, item) }, nil, nil)
+	return r.compareEntries(s.Name, entries, a, b, c, haveControl, func(item map[string]any) string { return sectionKey(s, item) }, nil)
 }
 
 func (r *Report) extraCount() int {

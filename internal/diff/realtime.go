@@ -89,14 +89,14 @@ type parsedSSECall struct {
 func (r *Report) compareResponses(a, b, c []map[string]any, aCalls, bCalls, cCalls []record.Call, haveControl bool) []ItemDiff {
 	aApp := appResponseCalls(aCalls)
 	bApp := appResponseCalls(bCalls)
-	aArrivals, bArrivals := arrivalsOf(aApp, bApp)
+	cApp := appResponseCalls(cCalls)
+	timing := arrivalsOf(aApp, bApp, cApp)
 	plain := func() []ItemDiff {
-		return r.compareEntries("responses", itemEntries, a, b, c, haveControl, callIdentity, aArrivals, bArrivals)
+		return r.compareEntries("responses", itemEntries, a, b, c, haveControl, callIdentity, timing)
 	}
 	if !haveControl || slices.EqualFunc(a, c, identicalObject) {
 		return plain()
 	}
-	cApp := appResponseCalls(cCalls)
 
 	eioPlans := r.detectEIOPlans(a, c)
 	ssePlans := r.detectSSEPlans(a, c, aApp, cApp, eioPlans)
@@ -116,10 +116,12 @@ func (r *Report) compareResponses(a, b, c []map[string]any, aCalls, bCalls, cCal
 	ea := realtimeItemEntries(aItems)
 	eb := realtimeItemEntries(bItems)
 	ec := realtimeItemEntries(cItems)
-	setArrivals(ea, metaArrivals(aMeta, aArrivals))
-	setArrivals(eb, metaArrivals(bMeta, bArrivals))
+	setArrivals(ea, metaArrivals(aMeta, timing.learnA))
+	setArrivals(ec, metaArrivals(cMeta, timing.learnC))
+	setArrivals(eb, metaArrivals(bMeta, timing.b))
 
-	partner, ambiguous := r.learnWithPartners("responses", ea, ec, pathsCompatible)
+	partner, ambiguous := r.learnWithPartners("responses", ea, ec, pathsAndSendersCompatible)
+	setArrivals(ea, metaArrivals(aMeta, timing.a))
 	r.noiseNames(func(e *entry, leaf string) string {
 		if strings.HasPrefix(leaf, "path/") {
 			leaf = "(path id)"

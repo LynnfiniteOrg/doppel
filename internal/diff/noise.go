@@ -1520,6 +1520,20 @@ func (s *sameIndex) exactOf(x *entry) []int {
 }
 
 func (s *sameIndex) of(x *entry) []int {
+	alike := s.alike(x)
+	if !slices.ContainsFunc(alike, func(j int) bool { return s.ys[j].sender != x.sender }) {
+		return alike
+	}
+	var out []int
+	for _, j := range alike {
+		if s.ys[j].sender == x.sender {
+			out = append(out, j)
+		}
+	}
+	return out
+}
+
+func (s *sameIndex) alike(x *entry) []int {
 	if len(x.noise) == 0 {
 		return s.exactOf(x)
 	}

@@ -3,103 +3,50 @@ package diff
 import (
 	"encoding/json"
 	"fmt"
-	"maps"
 	"slices"
-	"strings"
 	"time"
 
 	"github.com/LynnfiniteOrg/doppel/internal/record"
 )
 
-var credentialHeaders = []string{"Authorization", "Cookie", "X-Api-Key"}
-
 type arrival struct {
 	span   *record.Span
 	sender string
-	named  bool
 }
 
-func arrivalsOf(a, b []record.Call) ([]arrival, []arrival) {
-	out := [2][]arrival{make([]arrival, len(a)), make([]arrival, len(b))}
-	groups := map[string]*[2][]int{}
-	for side, calls := range [2][]record.Call{a, b} {
-		for i, c := range calls {
-			out[side][i].span = c.Span
-			if c.Traffic == nil {
-				continue
-			}
-			id := c.Method + " " + c.Traffic.Path + "?" + c.Traffic.Query
-			if groups[id] == nil {
-				groups[id] = &[2][]int{}
-			}
-			groups[id][side] = append(groups[id][side], i)
-		}
+type arrivals struct{ a, b, learnA, learnC []arrival }
+
+func arrivalsOf(a, b, c []record.Call) *arrivals {
+	out := &arrivals{}
+	out.a, out.b = pairArrivals(a, b)
+	if c != nil {
+		out.learnA, out.learnC = pairArrivals(a, c)
 	}
-	ranks := [2]map[string]int{credentialRanks(a), credentialRanks(b)}
-	for _, g := range groups {
-		if len(g[0]) < 2 || len(g[1]) < 2 {
-			continue
-		}
-		seen := [2]map[string]bool{{}, {}}
-		for side, calls := range [2][]record.Call{a, b} {
-			for _, i := range g[side] {
-				seen[side][credentials(calls[i])] = true
-			}
-		}
-		named := maps.Equal(seen[0], seen[1])
-		for side, calls := range [2][]record.Call{a, b} {
-			for _, i := range g[side] {
-				sender := credentials(calls[i])
-				if !named {
-					sender = fmt.Sprint(ranks[side][sender])
-				}
-				out[side][i].sender, out[side][i].named = sender, named
-			}
-		}
+	return out
+}
+
+func pairArrivals(x, y []record.Call) ([]arrival, []arrival) {
+	fromX, fromY := sendersOf(x, y)
+	out := [2][]arrival{make([]arrival, len(x)), make([]arrival, len(y))}
+	for i, c := range x {
+		out[0][i] = arrival{c.Span, fromX[i]}
+	}
+	for i, c := range y {
+		out[1][i] = arrival{c.Span, fromY[i]}
 	}
 	return out[0], out[1]
 }
 
-func credentials(c record.Call) string {
-	if c.Traffic == nil {
-		return ""
-	}
-	var parts []string
-	for _, name := range credentialHeaders {
-		for _, v := range c.Traffic.Headers.Values(name) {
-			parts = append(parts, name+": "+v)
-		}
-	}
-	return strings.Join(parts, "\n")
+func (t *arrivals) sameSenders() bool {
+	return t == nil || slices.EqualFunc(t.a, t.b, func(x, y arrival) bool { return x.sender == y.sender })
 }
-
-func credentialRanks(calls []record.Call) map[string]int {
-	if !allTimed(calls) {
-		return nil
-	}
-	ranks := map[string]int{"": 0}
-	for _, c := range slices.SortedStableFunc(slices.Values(calls), func(x, y record.Call) int { return x.Span.Start - y.Span.Start }) {
-		if id := credentials(c); !hasRank(ranks, id) {
-			ranks[id] = len(ranks)
-		}
-	}
-	return ranks
-}
-
-func hasRank(ranks map[string]int, id string) bool {
-	_, ok := ranks[id]
-	return ok
-}
-
-func sameSenders(a, b []arrival) bool {
-	return !slices.ContainsFunc(a[:min(len(a), len(b))], func(x arrival) bool { return x.named }) ||
-		slices.EqualFunc(a, b, sameSender)
-}
-
-func sameSender(x, y arrival) bool { return !x.named || !y.named || x.sender == y.sender }
 
 func sameResponseSenders(a, b []record.Call) bool {
-	return sameSenders(arrivalsOf(appResponseCalls(a), appResponseCalls(b)))
+	return arrivalsOf(appResponseCalls(a), appResponseCalls(b), nil).sameSenders()
+}
+
+func pathsAndSendersCompatible(x, y *entry) bool {
+	return x.sender == y.sender && pathsCompatible(x, y)
 }
 
 func metaArrivals(metas []responseMeta, arrivals []arrival) []arrival {
@@ -133,15 +80,11 @@ func byStart(entries []*entry) []int {
 }
 
 func anyOverlap(entries []*entry) bool {
-	finish := -1
-	for _, i := range byStart(entries) {
-		e := entries[i]
-		if e.span.Start < finish {
-			return true
-		}
-		finish = max(finish, e.span.Finish)
+	spans := make([]*record.Span, len(entries))
+	for k, i := range byStart(entries) {
+		spans[k] = entries[i].span
 	}
-	return false
+	return spansOverlap(spans)
 }
 
 type overlapNode struct {
@@ -221,7 +164,7 @@ func (p *pending) send(i int) {
 
 func pairOverlaps(a, b []*entry, index *sameIndex, identity func(map[string]any) string) ([]int, []*alikePairs) {
 	partner, alike := make([]int, len(a)), make([]*alikePairs, len(a))
-	classes := map[string]*alikePairs{}
+	classes := map[int]*alikePairs{}
 	taken := make([]bool, len(b))
 	for i := range partner {
 		partner[i] = -1
@@ -250,7 +193,7 @@ func pairOverlaps(a, b []*entry, index *sameIndex, identity func(map[string]any)
 		candidates func(*entry) []int
 		sender     bool
 		alike      bool
-	}{{index.of, true, true}, {sameIdentity, true, false}, {index.of, false, true}, {sameIdentity, false, false}} {
+	}{{index.of, true, true}, {sameIdentity, true, false}, {sameIdentity, false, false}} {
 		for _, i := range inA {
 			if partner[i] >= 0 {
 				continue
@@ -265,11 +208,8 @@ func pairOverlaps(a, b []*entry, index *sameIndex, identity func(map[string]any)
 			if best >= 0 {
 				partner[i], taken[best] = best, true
 			}
-			if best >= 0 && pass.alike {
-				class := fmt.Sprint(pass.sender, candidates[0], " ", noiseSignature(a[i].noise))
-				if pass.sender {
-					class += a[i].sender
-				}
+			if best >= 0 && pass.alike && len(a[i].noise) == 0 {
+				class := candidates[0]
 				if classes[class] == nil {
 					classes[class] = &alikePairs{}
 				}
@@ -290,7 +230,7 @@ func arrangeOverlaps(a, b []*entry, identity func(map[string]any) string) ([]*en
 	if len(a) == len(b) {
 		aligned := true
 		for i, x := range a {
-			if !sameSender(x.arrival, b[i].arrival) || !slices.Contains(index.of(x), i) {
+			if !slices.Contains(index.of(x), i) {
 				aligned = false
 				break
 			}
@@ -407,7 +347,7 @@ func (s *Side) openDuring(from, to time.Time) bool {
 		unit = time.Second
 	}
 	return slices.ContainsFunc(s.Calls, func(c record.Call) bool {
-		return c.Span != nil && !c.Span.From.IsZero() && !c.Span.From.Truncate(unit).After(from) && !c.Span.To.Before(to)
+		return c.Span != nil && c.Span.To.After(c.Span.From) && !c.Span.From.Truncate(unit).After(from) && !c.Span.To.Before(to)
 	})
 }
 
@@ -421,7 +361,7 @@ func (r *Report) findOverlapTimes(a, b *Side) {
 		for _, f := range d.Fields {
 			x, okA := timeValue(f.A)
 			y, okB := timeValue(f.B)
-			if !okA || !okB || !a.openDuring(x, y) && !b.openDuring(x, y) {
+			if !okA || !okB || x.Equal(y) || !a.openDuring(x, y) && !b.openDuring(x, y) {
 				timing = false
 				break
 			}

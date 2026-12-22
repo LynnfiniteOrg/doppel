@@ -256,7 +256,7 @@ Pass `--scenario s1 --scenario s2` or `--scenario all` (with `--parallel N`) to 
 
 ### Requests that overlap
 
-A page often loads several files at once, and they can finish in any order. `check` and `diff` ignore the order of two responses unless one finished before the other started on one side and the reverse happened on the other. No control run is needed. Changed, missing and extra responses are still reported, and so are requests sent one after another in a new order. If the same URL is requested at once by several users, each response is compared with the one the same user got. Doppel tells users apart by their `Authorization`, `Cookie` and `X-Api-Key` headers.
+A page often loads several files at once, and they can finish in any order. `check` and `diff` ignore the order of two responses unless one finished before the other started on one side and the reverse happened on the other. No control run is needed. Changed, missing and extra responses are still reported, and so are requests sent one after another in a new order. When an overlap involves several requests that differ only in who sent them, each response is compared with the one the same sender got. Doppel tells senders apart by cookies, by `Authorization` and headers such as `X-Api-Key`, `X-Session-Token` or `X-User-Id`, and by headers the response lists in `Vary`. Login values that change on every run are matched by the login request that returned them. If no recorded response returned them, the senders can't be told apart.
 
 If requests ran one after another on one side and overlapped on the other, their order is ignored too. Outbound calls, emails and SMS are still compared in recorded order.
 
