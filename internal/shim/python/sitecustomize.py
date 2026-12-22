@@ -504,22 +504,35 @@ def _install():
                     method.__qualname__ = cls.__name__ + "." + method.__name__
                     _set_class_method(cls, method.__name__, method)
 
-        def _patch_datetime(_datetime_mod):
+        def _or_stop(step):
+            def guarded(*args):
+                try:
+                    return step(*args)
+                except Exception as e:
+                    # Python ignores ordinary errors here, and the program
+                    # would then run on the real clock.
+                    print("doppel cannot control datetime in Python %s: %r" % (sys.version, e), file=sys.stderr)
+                    raise SystemExit(1)
+
+            return guarded
+
+        _patch_datetime = _or_stop(_replace_clock_methods)
+
+        @_or_stop
+        def _load_c_datetime():
+            # A subinterpreter must not load the shared classes before the
+            # program does, because closing it then breaks Python 3.12.
+            if _shares_c_classes():
+                return None
             try:
-                _replace_clock_methods(_datetime_mod)
-            except Exception as e:
-                # Python ignores ordinary errors here, and the program would
-                # then run on the real clock.
-                print("doppel cannot control datetime in Python %s: %r" % (sys.version, e), file=sys.stderr)
-                raise SystemExit(1)
+                import _datetime
+            except ImportError:
+                return None
+            return _datetime
 
         # The C classes are patched straight away, before the program can
-        # start a subinterpreter that shares them. A subinterpreter must not
-        # load them first, because closing it then breaks Python 3.12.
-        try:
-            _c_datetime = None if _shares_c_classes() else __import__("_datetime")
-        except ImportError:
-            _c_datetime = None
+        # start a subinterpreter that shares them.
+        _c_datetime = _load_c_datetime()
         if _c_datetime is None:
             _on_import("datetime", _patch_datetime)
         else:

@@ -153,7 +153,15 @@ if sys.implementation.name == "cpython" and sys.version_info < ((3, 12) if sys.p
 import sitecustomize
 `
 	const pureClasses = "import sys\nsys.modules['_datetime'] = None\nimport sitecustomize\n"
-	const refused = "import gc, site\ngc.get_referents = lambda *a: []\nsite.execsitecustomize()\nprint('used the real clock')\n"
+	const start = "\nsite.execsitecustomize()\nprint('used the real clock')\n"
+	const noEffect = "import builtins, datetime, site\nbuiltins.classmethod = staticmethod" + start
+	const failedImport = `
+import site, sys
+class Fail:
+    def find_spec(self, name, path=None, target=None):
+        if name == "_datetime": raise PermissionError(name)
+sys.meta_path.insert(0, Fail())
+sys.modules.pop("_datetime", None)` + start
 	run := func(args ...string) (string, error) {
 		cmd := exec.Command(python, args...)
 		cmd.Env = pythonEnv(t, "DOPPEL_CLOCK=2026-01-05T23:59:59.9999999Z", "TZ=UTC")
@@ -170,8 +178,10 @@ import sitecustomize
 			t.Errorf("%s: %v\n%s", name, err, out)
 		}
 	}
-	if out, err := run("-W", "error", "-S", "-c", refused); err == nil || !strings.Contains(out, "doppel cannot control datetime") || strings.Contains(out, "real clock") {
-		t.Errorf("a Python that can't be patched must stop: %v\n%s", err, out)
+	for _, script := range []string{noEffect, failedImport} {
+		if out, err := run("-W", "error", "-S", "-c", script); err == nil || !strings.Contains(out, "doppel cannot control datetime") || strings.Contains(out, "real clock") {
+			t.Errorf("a Python that can't be patched must stop: %v\n%s", err, out)
+		}
 	}
 }
 
