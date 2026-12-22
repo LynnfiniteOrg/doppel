@@ -151,6 +151,37 @@ def _sha256_digest(data):
     return _sha256(data).digest()
 
 
+def _set_class_method(cls, name, method):
+    value = classmethod(method)
+    try:
+        setattr(cls, name, value)
+        return
+    except TypeError:
+        pass
+    # Classes written in C refuse setattr, but their namespace is a dict. In
+    # Python 3.12 and older every interpreter in the process shares it, so the
+    # first one patches it for all of them.
+    if isinstance(cls.__dict__[name], classmethod):
+        return
+    import gc
+
+    for namespace in gc.get_referents(cls.__dict__):
+        if type(namespace) is dict and name in namespace:
+            # Python caches methods without owning them, so a method that was
+            # called before has to stay alive.
+            method._doppel_original = namespace[name]
+            namespace[name] = value
+    for clear in ("_clear_internal_caches", "_clear_type_cache"):
+        if getattr(getattr(cls, name), "__func__", None) is method:
+            return
+        getattr(sys, clear, lambda: None)()
+    if getattr(getattr(cls, name), "__func__", None) is not method:
+        # Python ignores other errors here, and the program would then run on
+        # the real clock.
+        print("doppel cannot control %s.%s in this Python: %s" % (cls.__name__, name, sys.version), file=sys.stderr)
+        raise SystemExit(1)
+
+
 class _Stream:
     __slots__ = ("_prefix", "_counter", "_buf", "_pos", "_lock", "_mt")
 
@@ -434,182 +465,43 @@ def _install():
         _time_mod.asctime = _asctime
         _time_mod.strftime = _strftime
 
-        _sqlite3_sync = None
-
         def _patch_datetime(_datetime_mod):
-            nonlocal _sqlite3_sync
-            _RealDate = _datetime_mod.date
-            _RealDatetime = _datetime_mod.datetime
+            # The classes stay Python's own, so metaclasses, isinstance and C
+            # extensions treat them as usual. Only the methods that read the
+            # clock are replaced.
+            _date = _datetime_mod.date
+            _datetime = _datetime_mod.datetime
             _utc_tz = _datetime_mod.timezone.utc
+            _combine = _datetime.__dict__["combine"]
 
-            def _wrap_date(d):
-                if type(d) is _RealDate:
-                    return _DoppelDate(d.year, d.month, d.day)
-                return d
+            def _at(cls, tz):
+                sec, rem = divmod(_now_ns(), 1_000_000_000)
+                dt = _datetime.fromtimestamp(sec, tz).replace(microsecond=rem // 1000)
+                return dt if cls is _datetime else _combine.__get__(None, cls)(dt.date(), dt.timetz())
 
-            def _wrap_datetime(dt):
-                if type(dt) is _RealDatetime:
-                    return _DoppelDatetime(
-                        dt.year,
-                        dt.month,
-                        dt.day,
-                        dt.hour,
-                        dt.minute,
-                        dt.second,
-                        dt.microsecond,
-                        dt.tzinfo,
-                        fold=dt.fold,
-                    )
-                return dt
+            def now(cls, tz=None):
+                return _at(cls, tz)
 
-            def _dt_from_ns(ns, tz=None):
-                sec, rem = divmod(ns, 1_000_000_000)
-                return _RealDatetime.fromtimestamp(sec, tz=tz).replace(microsecond=rem // 1000)
+            def utcnow(cls):
+                dt = _at(_datetime, _utc_tz).replace(tzinfo=None)
+                return dt if cls is _datetime else _combine.__get__(None, cls)(dt.date(), dt.time())
 
-            class _DateMeta(type):
-                def __instancecheck__(cls, inst):
-                    return isinstance(inst, _RealDate) if cls is _DoppelDate else super().__instancecheck__(inst)
+            def today(cls):
+                return cls.fromtimestamp(_time())
 
-                def __subclasscheck__(cls, sub):
-                    return issubclass(sub, _RealDate) if cls is _DoppelDate else super().__subclasscheck__(sub)
+            for cls, methods in ((_date, (today,)), (_datetime, (now, utcnow))):
+                for method in methods:
+                    method.__qualname__ = cls.__name__ + "." + method.__name__
+                    _set_class_method(cls, method.__name__, method)
 
-            class _DatetimeMeta(type):
-                def __instancecheck__(cls, inst):
-                    return isinstance(inst, _RealDatetime) if cls is _DoppelDatetime else super().__instancecheck__(inst)
-
-                def __subclasscheck__(cls, sub):
-                    return issubclass(sub, _RealDatetime) if cls is _DoppelDatetime else super().__subclasscheck__(sub)
-
-            class _DoppelDate(_RealDate, metaclass=_DateMeta):
-                @classmethod
-                def today(cls):
-                    d = _dt_from_ns(_now_ns()).date()
-                    return cls(d.year, d.month, d.day)
-
-                def __add__(self, other):
-                    r = super().__add__(other)
-                    return _wrap_date(r) if type(self) is _DoppelDate else r
-
-                def __radd__(self, other):
-                    r = super().__radd__(other)
-                    return _wrap_date(r) if type(self) is _DoppelDate else r
-
-                def __sub__(self, other):
-                    r = super().__sub__(other)
-                    return _wrap_date(r) if type(self) is _DoppelDate else r
-
-                def replace(self, *args, **kwargs):
-                    r = super().replace(*args, **kwargs)
-                    return _wrap_date(r) if type(self) is _DoppelDate else r
-
-            _DoppelDate.__module__ = "datetime"
-            _DoppelDate.__name__ = "date"
-            _DoppelDate.__qualname__ = "date"
-
-            class _DoppelDatetime(_RealDatetime, metaclass=_DatetimeMeta):
-                @classmethod
-                def now(cls, tz=None):
-                    dt = _dt_from_ns(_now_ns(), tz=tz)
-                    return cls(dt.year, dt.month, dt.day, dt.hour, dt.minute, dt.second, dt.microsecond, dt.tzinfo, fold=dt.fold)
-
-                @classmethod
-                def utcnow(cls):
-                    dt = _dt_from_ns(_now_ns(), tz=_utc_tz).replace(tzinfo=None)
-                    return cls(dt.year, dt.month, dt.day, dt.hour, dt.minute, dt.second, dt.microsecond)
-
-                @classmethod
-                def today(cls):
-                    dt = _dt_from_ns(_now_ns(), tz=None)
-                    return cls(dt.year, dt.month, dt.day, dt.hour, dt.minute, dt.second, dt.microsecond, fold=dt.fold)
-
-                def __add__(self, other):
-                    r = super().__add__(other)
-                    return _wrap_datetime(r) if type(self) is _DoppelDatetime else r
-
-                def __radd__(self, other):
-                    r = super().__radd__(other)
-                    return _wrap_datetime(r) if type(self) is _DoppelDatetime else r
-
-                def __sub__(self, other):
-                    r = super().__sub__(other)
-                    return _wrap_datetime(r) if type(self) is _DoppelDatetime else r
-
-                def replace(self, *args, **kwargs):
-                    r = super().replace(*args, **kwargs)
-                    return _wrap_datetime(r) if type(self) is _DoppelDatetime else r
-
-                def astimezone(self, tz=None):
-                    r = super().astimezone(tz)
-                    return _wrap_datetime(r) if type(self) is _DoppelDatetime else r
-
-                def date(self):
-                    return _wrap_date(super().date())
-
-            _DoppelDatetime.__module__ = "datetime"
-            _DoppelDatetime.__name__ = "datetime"
-            _DoppelDatetime.__qualname__ = "datetime"
-
-            def _reduce_real_date(obj):
-                r = _RealDate.__reduce_ex__(obj, 4)
-                return (_DoppelDate,) + r[1:]
-
-            def _reduce_real_datetime(obj):
-                r = _RealDatetime.__reduce_ex__(obj, 4)
-                return (_DoppelDatetime,) + r[1:]
-
-            import copyreg
-
-            copyreg.pickle(_RealDate, _reduce_real_date)
-            copyreg.pickle(_RealDatetime, _reduce_real_datetime)
-
-            def _sync_sqlite3_adapters(mod):
-                if not (hasattr(mod, "adapters") and hasattr(mod, "register_adapter") and hasattr(mod, "PrepareProtocol")):
-                    return
-                proto = mod.PrepareProtocol
-                pairs = ((_RealDate, _DoppelDate), (_RealDatetime, _DoppelDatetime))
-                for a_cls, b_cls in pairs:
-                    adp_a = mod.adapters.get((a_cls, proto))
-                    adp_b = mod.adapters.get((b_cls, proto))
-                    if adp_a is not None and adp_b is None:
-                        mod.adapters[(b_cls, proto)] = adp_a
-                    elif adp_b is not None and adp_a is None:
-                        mod.adapters[(a_cls, proto)] = adp_b
-                if not hasattr(mod, "_doppel_real_register_adapter"):
-                    orig_reg = mod.register_adapter
-                    mod._doppel_real_register_adapter = orig_reg
-
-                    def _doppel_register_adapter(type_, converter):
-                        orig_reg(type_, converter)
-                        for a_cls, b_cls in pairs:
-                            if type_ is a_cls:
-                                orig_reg(b_cls, converter)
-                            elif type_ is b_cls:
-                                orig_reg(a_cls, converter)
-
-                    mod.register_adapter = _doppel_register_adapter
-                    pkg = sys.modules.get("sqlite3")
-                    if pkg is not None and pkg is not mod and getattr(pkg, "register_adapter", None) is orig_reg:
-                        pkg._doppel_real_register_adapter = orig_reg
-                        pkg.register_adapter = _doppel_register_adapter
-
-            _sqlite3_sync = _sync_sqlite3_adapters
-            _datetime_mod.date = _DoppelDate
-            _datetime_mod.datetime = _DoppelDatetime
-
-        def _patch_sqlite3(mod):
-            if _sqlite3_sync is None:
-                __import__("datetime")
-            if _sqlite3_sync is not None:
-                _sqlite3_sync(mod)
-
-        # sqlite3.dbapi2 imports datetime itself, so it is watched from the
-        # start rather than from the datetime patch.
-        _preload("datetime")
-        _on_import("datetime", _patch_datetime)
-        if _on_import("sqlite3.dbapi2", _patch_sqlite3):
-            _sqlite3_pkg = sys.modules.get("sqlite3")
-            if _sqlite3_pkg is not None:
-                _patch_sqlite3(_sqlite3_pkg)
+        # The C classes are patched straight away. If a subinterpreter that is
+        # closed later did it first, Python 3.12 and older would crash.
+        try:
+            import _datetime
+        except ImportError:
+            _on_import("datetime", _patch_datetime)
+        else:
+            _patch_datetime(_datetime)
 
     # ------------------------------------------------------------- randomness
     _initial_process_key = os.environ.get("DOPPEL_SEED")
