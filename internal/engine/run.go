@@ -169,7 +169,8 @@ type RunResult struct {
 
 	Warnings []string `json:"warnings,omitempty"`
 
-	clockEnd time.Time
+	clockEnd  time.Time
+	unmatched []string
 }
 
 type preparedFork struct {
@@ -508,6 +509,7 @@ func (p *Project) run(ctx context.Context, c *config.Config, snap SnapshotMeta, 
 	if cerr != nil {
 		res.Warnings = append(res.Warnings, "load calls for coverage: "+cerr.Error())
 	}
+	res.unmatched = unmatchedReplays(calls)
 	var changes diff.Changes
 	res.Coverage, changes = coverageAndChanges(calls, fakes.ConfiguredServices(c.Fakes), beforeTables, afterTables, callsOK, beforeOK && afterOK)
 	if n == 1 && afterOK && (capture == nil || capture.keep) {

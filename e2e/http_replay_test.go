@@ -115,6 +115,9 @@ else:
 	if err := os.WriteFile(path, data, 0o644); err != nil {
 		t.Fatal(err)
 	}
+	if c := e.check(1, "--code", branch); len(c.Warnings) != 1 || !strings.Contains(c.Warnings[0], "/new-endpoint to http.quotes") {
+		t.Fatalf("want a warning that names the unrecorded request: %q", c.Warnings)
+	}
 	e.run("changed", branch)
 	d := e.diff("one", "changed")
 	if d.Equal || len(d.Calls) != 2 {

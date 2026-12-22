@@ -95,6 +95,8 @@ reads the newest row. In a project without `clock_step`, setting only
 - Approvals saved for `--expect` that contain times no longer match. Review
   the new report and save it again.
 - Snapshots made with `--record` are reported as stale. Record them again.
+  A recorded reply is matched on the exact request, so an app that sends the
+  current time to a recorded service needs `"clock_step": "0s"`.
 
 To keep the old behaviour, including existing snapshots, recordings and
 approvals, set `"clock_step": "0s"`. Projects that already set `clock_step`
