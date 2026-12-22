@@ -211,3 +211,27 @@ func TestOverlapsNeverLowerTheBarForRows(t *testing.T) {
 	}
 	t.Logf("%d stricter, %d passed", stricter, passed)
 }
+
+func TestTimesSavedDuringOverlapsAreStillLearned(t *testing.T) {
+	at := func(sec int) time.Time { return time.Date(2026, 1, 5, 9, 0, sec, 0, time.UTC) }
+	side := func(firstName, secondName string, first, second int) *Side {
+		s := table(true, "name at", []any{firstName, at(first).Format(time.RFC3339)}, []any{secondName, at(second).Format(time.RFC3339)})
+		for i := range s.Calls {
+			s.Calls[i].Span.From, s.Calls[i].Span.To = at(1), at(2)
+		}
+		return s
+	}
+	for name, tc := range map[string]struct {
+		base, branch, control *Side
+		equal                 bool
+	}{
+		"both saved the later time":    {side("a", "b", 1, 2), side("a", "b", 2, 2), side("a", "b", 2, 1), true},
+		"names swapped as well":        {side("a", "b", 1, 2), side("a", "b", 2, 2), side("b", "a", 2, 1), true},
+		"a wrong name":                 {side("a", "b", 1, 2), side("a", "a", 2, 2), side("b", "a", 2, 1), false},
+		"times the app chose, swapped": {side("a", "b", 30, 40), side("a", "b", 40, 40), side("a", "b", 40, 30), false},
+	} {
+		if r := Compare(tc.base, tc.branch, tc.control); r.Equal != tc.equal {
+			t.Errorf("%s: equal %v, noise %q, %+v", name, r.Equal, r.Noise, r.Database)
+		}
+	}
+}

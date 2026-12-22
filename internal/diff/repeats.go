@@ -8,11 +8,38 @@ import (
 
 type repeats [2][]*entry
 
+const maxNoisyRepeats = 100
+
 func (g *repeats) mixed() bool {
-	first := g[0][0]
-	differs := func(e *entry) bool { return !sameUnderNoise(first, e) }
-	return slices.ContainsFunc(g[0], func(x *entry) bool { return !sameUnderNoise(x, first) }) ||
-		slices.ContainsFunc(g[0], differs) || slices.ContainsFunc(g[1], differs)
+	noisy := slices.ContainsFunc(g[0], func(x *entry) bool { return len(x.noise) > 0 })
+	if noisy && max(len(g[0]), len(g[1])) > maxNoisyRepeats {
+		return true
+	}
+	for i, x := range g[0] {
+		others := g[1]
+		if !noisy && i > 0 {
+			others = g[1][:1]
+		}
+		if slices.ContainsFunc(others, func(y *entry) bool { return !sameUnderNoise(x, y) }) {
+			return true
+		}
+	}
+	return false
+}
+
+type aliases map[string]string
+
+func (a aliases) find(key string) string {
+	for a[key] != "" {
+		key = a[key]
+	}
+	return key
+}
+
+func (a aliases) join(x, y string) {
+	if x, y = a.find(x), a.find(y); x != y {
+		a[y] = x
+	}
 }
 
 func isResponseField(field string, _ any) bool {
@@ -39,38 +66,37 @@ func requestNoise(e *entry) map[string]bool {
 }
 
 func numberRepeats(a, b []*entry) {
-	groups, exact := map[string]*repeats{}, map[string]string{}
+	groups, names, known := map[string]*repeats{}, aliases{}, map[string]bool{}
 	masks := map[string]map[string]bool{}
-	add := func(side int, key string, e *entry) {
-		if groups[key] == nil {
-			groups[key] = &repeats{}
-		}
-		groups[key][side] = append(groups[key][side], e)
-	}
-	for _, x := range a {
-		raw := requestKey(x, nil)
-		key := raw
+	raw := [2][]string{make([]string, len(a)), make([]string, len(b))}
+	for i, x := range a {
+		key := requestKey(x, nil)
+		raw[0][i], known[key] = key, true
 		if noise := requestNoise(x); noise != nil {
-			key = requestKey(x, noise)
+			masked := requestKey(x, noise)
+			known[masked] = true
+			names.join(key, masked)
 			masks[noiseSignature(noise)] = noise
 		}
-		if _, ok := exact[raw]; !ok {
-			exact[raw] = key
-		}
-		add(0, key, x)
 	}
 	sigs := sortedKeys(masks)
-	for _, y := range b {
-		raw := requestKey(y, nil)
-		key, ok := exact[raw]
-		for i := 0; !ok && i < len(sigs); i++ {
-			key = requestKey(y, masks[sigs[i]])
-			_, ok = groups[key]
+	for i, y := range b {
+		key := requestKey(y, nil)
+		raw[1][i] = key
+		for _, sig := range sigs {
+			if masked := requestKey(y, masks[sig]); known[masked] {
+				names.join(key, masked)
+			}
 		}
-		if !ok {
-			key = raw
+	}
+	for side, entries := range [2][]*entry{a, b} {
+		for i, e := range entries {
+			key := names.find(raw[side][i])
+			if groups[key] == nil {
+				groups[key] = &repeats{}
+			}
+			groups[key][side] = append(groups[key][side], e)
 		}
-		add(1, key, y)
 	}
 	for _, g := range groups {
 		numbered := len(g[0]) > 0 && len(g[1]) > 0 && slices.ContainsFunc(g[:], anyOverlap) && g.mixed()

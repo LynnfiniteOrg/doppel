@@ -63,8 +63,8 @@ type Report struct {
 
 	Extra map[string][]ItemDiff `json:"-"`
 
-	matches    []match
-	overlapped bool
+	matches  []match
+	overlaps []window
 }
 
 type match struct {
@@ -116,7 +116,9 @@ func Compare(a, b, control *Side) *Report {
 		r.Control = control.Name
 	}
 	r.compareSetup(a, b)
-	r.overlapped = control != nil && (len(overlapWindows(a)) > 0 || len(overlapWindows(control)) > 0)
+	if control != nil {
+		r.overlaps = append(overlapWindows(a), overlapWindows(control)...)
+	}
 	r.compareDatabase(a, b, control)
 	r.findOverlapTimes(a, b)
 	r.compareFiles(a, b, control)
@@ -202,8 +204,8 @@ func (r *Report) compareDatabase(a, b, control *Side) {
 			ea, eb := rowEntriesFor(a.Changes[name], control != nil), rowEntriesFor(b.Changes[name], false)
 			if control != nil {
 				r.learn("table "+name, ea, rowEntriesFor(control.Changes[name], true), func(x, y *entry) bool { return true })
-				if r.overlapped {
-					forgetReordered(ea, a.Changes[name], b.Changes[name], control.Changes[name])
+				if len(r.overlaps) > 0 {
+					forgetReordered(ea, a.Changes[name], b.Changes[name], control.Changes[name], r.overlaps)
 				}
 				r.noiseNames(func(_ *entry, leaf string) string {
 					_, col, _ := strings.Cut(leaf, ".")
@@ -239,8 +241,8 @@ func (r *Report) compareDatabase(a, b, control *Side) {
 				ea, eb := rowEntriesFor(a.Changes[name], control != nil), rowEntriesFor(b.Changes[name], false)
 				if control != nil {
 					tr.learn("table "+name, ea, rowEntriesFor(control.Changes[name], true), func(x, y *entry) bool { return true })
-					if r.overlapped {
-						forgetReordered(ea, a.Changes[name], b.Changes[name], control.Changes[name])
+					if len(r.overlaps) > 0 {
+						forgetReordered(ea, a.Changes[name], b.Changes[name], control.Changes[name], r.overlaps)
 					}
 					tr.noiseNames(func(_ *entry, leaf string) string {
 						_, col, _ := strings.Cut(leaf, ".")

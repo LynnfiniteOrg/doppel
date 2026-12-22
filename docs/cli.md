@@ -288,7 +288,7 @@ Runs recorded by older versions have no timing, so `diff` compares their respons
 - `off`: skips control runs.
 Note: control runs cannot detect noise in `only_in_b` items that lack a counterpart in `a`.
 
-When requests overlap, the control can save the same values in another order, for example with two rows' IDs swapped. That order is ignored only if the branch saved exactly the same values too. Otherwise the check reports the difference.
+When requests overlap, the control can save the same values in another order, for example with two rows' IDs swapped. That order is ignored only if the branch saved exactly the same values too. Otherwise the check reports the difference. This includes unchanged code whose columns change order separately, such as a start rank and a finish rank in the same row. Times saved while the requests overlapped are still ignored as noise when the control saved different ones.
 
 With a control run, doppel can compare Engine.IO polling packets and server-sent events individually. It reports volatile session IDs, keepalives, and ordering noise in `noise`. A reordered event stream must follow the base or control order. The comparison preserves SSE connection boundaries when base and control agree on the connection count. It also checks stable portions of variable event IDs and distinguishes repeated IDs from distinct IDs. Engine.IO packets with duplicate JSON keys fall back to the recorded HTTP exchange. For valid JSON objects, the order of keys does not affect equality. Use `--control=off` to compare the recorded HTTP exchanges directly.
 

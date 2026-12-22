@@ -249,6 +249,31 @@ func TestRepeatedRequestsKeepTheWordsAroundNoise(t *testing.T) {
 	}
 }
 
+func TestRepeatedRequestsThatLearnDifferentNoise(t *testing.T) {
+	status := func(unread, others, start, finish int) record.Call {
+		c := timedCall("GET", "/status", "", start, finish)
+		c.Response = map[string]any{"unread": unread, "alerts": others, "jobs": others}
+		return c
+	}
+	base := finishOrder(status(2, 0, 1, 3), status(2, 0, 2, 4))
+	control := finishOrder(status(3, 0, 1, 3), status(2, 1, 2, 4))
+	if r := Compare(base, finishOrder(status(2, 0, 2, 3), status(999, 0, 1, 4)), control); r.Equal {
+		t.Errorf("a changed counter passed: noise %q", r.Noise)
+	}
+
+	poll := func(at int, answer string, start, finish int) record.Call {
+		c := timedCall("GET", "/status", answer, start, finish)
+		c.Query = map[string]any{"t": at}
+		return c
+	}
+	polls := func(second int) *Side { return finishOrder(poll(1, "ready", 1, 3), poll(second, "busy", 2, 4)) }
+	for _, second := range []int{1, 2, 3} {
+		if r := Compare(polls(1), polls(second), polls(2)); !r.Equal {
+			t.Errorf("t=%d: unchanged polls differ: %+v", second, r.Responses)
+		}
+	}
+}
+
 func TestTimesFromOverlapsAreExplained(t *testing.T) {
 	at := func(sec int) time.Time { return time.Date(2026, 1, 5, 9, 0, sec, 0, time.UTC) }
 	side := func(saved, first, second, secondStart int) *Side {

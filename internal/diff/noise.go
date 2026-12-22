@@ -388,7 +388,7 @@ func (r *Report) learnWithPartners(where string, a, c []*entry, compatible func(
 				}
 			}
 		}
-		if r.overlapped && len(x.noise) > 0 {
+		if len(r.overlaps) > 0 && len(x.noise) > 0 {
 			x.reordered = listsInNewOrder(x.value, y.value, "")
 		}
 	}

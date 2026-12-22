@@ -21,7 +21,14 @@ func valuesMatch(keys []string, columns []string, x, y map[string]Change) bool {
 	return slices.Equal(values(x), values(y))
 }
 
-func reorderedColumns(a, b, c *TableChanges) (rows, columns map[string]bool) {
+func savedDuring(overlaps []window, keys []string, col string, rows map[string]Change) bool {
+	return !slices.ContainsFunc(keys, func(k string) bool {
+		t, ok := timeValue(rows[k].After[col])
+		return !ok || !covers(overlaps, t, t)
+	})
+}
+
+func reorderedColumns(a, b, c *TableChanges, overlaps []window) (rows, columns map[string]bool) {
 	if a == nil || b == nil || c == nil {
 		return nil, nil
 	}
@@ -39,7 +46,7 @@ func reorderedColumns(a, b, c *TableChanges) (rows, columns map[string]bool) {
 	}
 	keys := sortedKeys(rows)
 	for col := range columns {
-		if !valuesMatch(keys, []string{col}, a.Changes, c.Changes) {
+		if !valuesMatch(keys, []string{col}, a.Changes, c.Changes) || savedDuring(overlaps, keys, col, a.Changes) {
 			delete(columns, col)
 		}
 	}
@@ -56,8 +63,8 @@ func reorderedColumns(a, b, c *TableChanges) (rows, columns map[string]bool) {
 	return rows, columns
 }
 
-func forgetReordered(entries []*entry, a, b, c *TableChanges) {
-	rows, columns := reorderedColumns(a, b, c)
+func forgetReordered(entries []*entry, a, b, c *TableChanges, overlaps []window) {
+	rows, columns := reorderedColumns(a, b, c, overlaps)
 	if len(columns) == 0 {
 		return
 	}
