@@ -38,6 +38,7 @@ func (p *Project) diff(ctx context.Context, a, b, control string, expect *diff.E
 	if err != nil {
 		return nil, err
 	}
+	r.Warnings = append(r.Warnings, p.failedRunWarnings(a, b, control)...)
 	if expect != nil {
 		r.Expectations = expect.Match(r, scenario)
 	}

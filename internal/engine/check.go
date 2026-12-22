@@ -478,13 +478,13 @@ func (p *Project) Check(ctx context.Context, o CheckOptions) (*CheckResult, erro
 		var reports []diff.ScenarioReport
 		var owners []int
 		for i := range res.Scenarios {
-			if s := &res.Scenarios[i]; s.Diff != nil {
+			if s := &res.Scenarios[i]; s.Diff != nil && errs[i] == nil && outcomes[i].verdict == nil {
 				reports = append(reports, diff.ScenarioReport{Name: s.Name, Report: s.Diff, Outcome: outcomes[i].scenario})
 				owners = append(owners, i)
 			}
 		}
 		if len(reports) > 0 {
-			overall, each := o.Expect.MatchScenarios(reports)
+			overall, each := o.Expect.MatchCompared(reports, len(res.Scenarios))
 			res.Expectations = overall
 			for j, i := range owners {
 				res.Scenarios[i].Diff.Expectations = each[j]
@@ -527,7 +527,13 @@ func (p *Project) Check(ctx context.Context, o CheckOptions) (*CheckResult, erro
 			totalCost.Timings.RunMS += s.Cost.Timings.RunMS
 			totalCost.Timings.DiffMS += s.Cost.Timings.DiffMS
 		}
-		if errs[i] != nil {
+		if errs[i] == nil && outcomes[i].verdict != nil {
+			errs[i] = outcomes[i].verdict
+		}
+		if errs[i] == nil {
+			res.Warnings = append(res.Warnings, outcomes[i].warnings...)
+		} else {
+			res.Warnings = append(res.Warnings, ScenarioWarning(s.Name, errs[i]))
 			s.Error = checkError(errs[i])
 			failed++
 			if firstFailed < 0 {
@@ -541,9 +547,6 @@ func (p *Project) Check(ctx context.Context, o CheckOptions) (*CheckResult, erro
 		s.Summary = diff.SummarizeScenario(s.Name, s.Diff, outcomes[i].scenario, errCode)
 		if s.Branch != nil && s.Branch.Coverage != nil {
 			s.Coverage = s.Branch.Coverage
-		}
-		if s.Error == nil && s.Base != nil && s.Branch != nil && !s.Base.OK && !s.Branch.OK {
-			res.Warnings = append(res.Warnings, fmt.Sprintf("scenario %q failed in both checkouts. Inspect base.output and branch.output in --json before trusting this comparison.", s.Name))
 		}
 		if w := clockDrift(s); w != "" {
 			res.Warnings = append(res.Warnings, w)
@@ -960,6 +963,8 @@ func (k *forkKeeper) drain() []heldForks {
 
 type scenarioOutcome struct {
 	scenario *diff.Finding
+	verdict  error
+	warnings []string
 
 	took time.Duration
 
@@ -1039,7 +1044,11 @@ func (p *Project) checkScenario(ctx context.Context, cr *checkRun, i int, s *Sce
 		}
 	}
 	defer func() {
-		cr.saves.done(i, s.Diff, out.took)
+		saved := s.Diff
+		if out.verdict != nil || err != nil {
+			saved = nil
+		}
+		cr.saves.done(i, saved, out.took)
 		finalizeCost()
 		s.Kept = len(s.Forks) > 0 && (o.Keep || err != nil)
 		if s.Kept || cr.keeper.hold(i, s.Forks) {
@@ -1096,10 +1105,9 @@ func (p *Project) checkScenario(ctx context.Context, cr *checkRun, i int, s *Sce
 	recordRunCost(s.Base)
 	recordRunCost(s.Branch)
 	recordRunCost(s.Control)
-	if err := firstError(baseErr, branchErr, controlErr); err != nil {
+	if err := firstError(baseErr, branchErr); err != nil {
 		return err
 	}
-
 	preparedForks := map[string]preparedFork{
 		f.base:    baseDump,
 		f.branch:  branchDump,
@@ -1109,7 +1117,7 @@ func (p *Project) checkScenario(ctx context.Context, cr *checkRun, i int, s *Sce
 	var r *diff.Report
 	var plainEqual bool
 	var cachedBB *cachedBaseBranch
-	if always {
+	if always && controlErr == nil && !s.controlUnusable() {
 		r, plainEqual, _, err = p.compareCheck(ctx, f.base, f.branch, f.control, prepared, preparedForks, cr.cache, true, false)
 	} else {
 		r, _, cachedBB, err = p.compareCheck(ctx, f.base, f.branch, "", prepared, preparedForks, cr.cache, false, o.Control == ControlAuto)
@@ -1121,8 +1129,12 @@ func (p *Project) checkScenario(ctx context.Context, cr *checkRun, i int, s *Sce
 	diffMS += out.took.Milliseconds()
 	out.scenario = diff.ScenarioDifference(s.Base.OK, s.Base.ExitCode, s.Branch.OK, s.Branch.ExitCode)
 	exitsDiffer := out.scenario != nil
+	if controlErr != nil {
+		s.Diff, s.Changed = r, !r.Equal || exitsDiffer
+		return controlStopped(controlErr)
+	}
 	baseBranchPeak := scenarioDisks.peakBytes()
-	if o.Control == ControlAuto && !r.Equal {
+	if o.Control == ControlAuto && !r.Equal && (s.Base.OK || s.Branch.OK) {
 		plain := r
 		plainEqual = false
 		fail := func(err error) error {
@@ -1148,9 +1160,13 @@ func (p *Project) checkScenario(ctx context.Context, cr *checkRun, i int, s *Sce
 		runMS += time.Since(cStart).Milliseconds()
 		recordRunCost(s.Control)
 		if controlErr != nil {
-			return fail(controlErr)
+			return fail(controlStopped(controlErr))
 		}
 		preparedForks[f.control] = controlDump
+		if s.controlUnusable() {
+			out.verdict = unreliableControl(s.Base, s.Control)
+			return fail(nil)
+		}
 		diffStart = time.Now()
 		if r, err = p.compareCheckControl(ctx, cachedBB, f.base, f.branch, f.control, prepared, preparedForks, cr.cache); err != nil {
 			return fail(err)
@@ -1158,18 +1174,32 @@ func (p *Project) checkScenario(ctx context.Context, cr *checkRun, i int, s *Sce
 		out.took = time.Since(diffStart)
 		diffMS += out.took.Milliseconds()
 	}
-	if s.Control != nil && s.Control.ExitCode != s.Base.ExitCode {
-		r.Warnings = append(r.Warnings, fmt.Sprintf("the control run's scenario exited %d and the base run's %d: the scenario's result varies between runs of the same code", s.Control.ExitCode, s.Base.ExitCode))
+	switch {
+	case !s.Base.OK && !s.Branch.OK:
+		out.verdict = bothFailed(s.Name, s.Base, s.Branch)
+	case s.controlUnusable() && (!r.Equal || exitsDiffer):
+		out.verdict = unreliableControl(s.Base, s.Control)
+	default:
+		out.warnings = outcomeWarnings(s)
+		r.Warnings = append(r.Warnings, out.warnings...)
+		if r.Equal && exitsDiffer {
+			r.Warnings = append(r.Warnings, fmt.Sprintf("the app did the same on both sides, but the scenario ended differently (base: %s, branch: %s)", outcomeText(s.Base), outcomeText(s.Branch)))
+		}
 	}
 	s.Diff = r
 	if s.Diff != nil && s.Diff.Cost != nil {
 		s.Diff.Cost.PeakDiskBytes = max(scenarioDisks.peakBytes(), s.Diff.Cost.TotalDiskBytes)
 	}
 	s.Changed = !r.Equal || exitsDiffer
-	if s.Control != nil {
+	if s.Control != nil && !s.controlUnusable() {
 		s.ControlChangedOutcome = (!plainEqual || exitsDiffer) && !s.Changed
 	}
 	return nil
+}
+
+func controlStopped(err error) error {
+	e := checkError(err)
+	return &Error{Code: e.Code, Message: "the control run of the base code failed: " + e.Message}
 }
 
 func checkError(err error) *Error {

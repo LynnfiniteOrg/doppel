@@ -1,0 +1,21 @@
+{
+  "name": "failures",
+  "state": { "type": "sqlite", "databases": ["app.db"] },
+  "env": { "DATABASE_PATH": "${DOPPEL_SQLITE_PATH}" },
+  "app": {
+    "command": ["node", "--no-warnings", "failures/server.mjs"],
+    "env": { "PORT": "${DOPPEL_PORT}" },
+    "ready": { "path": "/", "timeout": "30s" }
+  },
+  "scenarios": {
+    "good": { "command": ["node", "failures/scenario.mjs", "good"] },
+    "crash": { "command": ["node", "failures/scenario.mjs", "crash"] },
+    "refuses": { "command": ["node", "failures/scenario.mjs", "crash"], "exit_code": 7 },
+    "missing": { "command": ["node", "failures/scenario.mjs", "missing"] },
+    "expired": { "command": ["node", "failures/scenario.mjs", "expired"] },
+    "logout": { "command": ["node", "failures/scenario.mjs", "logout"] },
+    "fixed": { "command": ["node", "failures/scenario.mjs", "fixed"] },
+    "flaky": { "command": ["node", "failures/scenario.mjs", "flaky"] },
+    "stuck": { "command": ["node", "failures/scenario.mjs", "stuck"], "timeout": "10s" }
+  }
+}

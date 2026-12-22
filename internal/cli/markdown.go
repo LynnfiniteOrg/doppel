@@ -136,7 +136,9 @@ func renderCheckMarkdown(w io.Writer, r *engine.CheckResult) {
 		renderChecksMarkdown(w, r)
 		return
 	}
-	if r.Expectations != nil {
+	if checkIncomplete(r) {
+		fmt.Fprintf(w, "**Check incomplete (`%s`).**\n", r.Scenarios[0].Error.Code)
+	} else if r.Expectations != nil {
 		markdownExpectationVerdict(w, r.Expectations)
 	} else if r.Changed {
 		fmt.Fprintln(w, "**Behavior changed.**")
@@ -144,7 +146,12 @@ func renderCheckMarkdown(w io.Writer, r *engine.CheckResult) {
 		fmt.Fprintln(w, "**Same behavior.**")
 	}
 	markdownCheckWarnings(w, r.Warnings)
-	markdownCheckBody(w, singleView(r), 2)
+	if v := singleView(r); v.showDiff() {
+		v.diff = withoutShown(v.diff, r.Warnings)
+		markdownCheckBody(w, v, 2)
+	} else {
+		fmt.Fprintf(w, "\nScenario exits: %s.\n", markdownExits(v, true))
+	}
 }
 
 func markdownCheckWarnings(w io.Writer, warnings []string) {
@@ -181,7 +188,7 @@ func renderChecksMarkdown(w io.Writer, r *engine.CheckResult) {
 	for _, s := range r.Scenarios {
 		fmt.Fprintf(w, "| %s | %s | %s |\n", mdText(s.Name), markdownScenarioResult(s), markdownExits(scenarioView(r, s), false))
 	}
-	markdownCheckWarnings(w, r.Warnings)
+	markdownCheckWarnings(w, slices.DeleteFunc(slices.Clone(r.Warnings), func(warning string) bool { return saysScenarioError(r, warning) }))
 	if r.Expectations == nil {
 		if sum := checkEffectiveSummary(r); sum != nil && len(sum.Top) > 0 {
 			markdownSummary(w, sum, "##")
@@ -208,6 +215,8 @@ func renderChecksMarkdown(w io.Writer, r *engine.CheckResult) {
 	for _, s := range r.Scenarios {
 		fmt.Fprintf(w, "\n## Scenario: %s\n\n", mdText(s.Name))
 		switch {
+		case s.Error != nil && (s.Error.Code == engine.ErrScenarioFailed || s.Error.Code == engine.ErrControlFailed):
+			fmt.Fprintf(w, "**Error: %s.** %s\n", mdText(string(s.Error.Code)), mdText(s.Error.Message))
 		case s.Error != nil:
 
 			fmt.Fprintf(w, "**Error: %s.** The JSON output and the kept forks' run logs have the details.\n", mdText(string(s.Error.Code)))
@@ -218,9 +227,10 @@ func renderChecksMarkdown(w io.Writer, r *engine.CheckResult) {
 		default:
 			fmt.Fprintln(w, "**Same behavior.**")
 		}
-		if s.Diff != nil {
-			markdownCheckBody(w, scenarioView(r, s), 3)
-		} else if exits := markdownExits(scenarioView(r, s), true); exits != "" {
+		if v := scenarioView(r, s); v.showDiff() {
+			v.diff = withoutShown(v.diff, r.Warnings)
+			markdownCheckBody(w, v, 3)
+		} else if exits := markdownExits(v, true); exits != "" {
 			fmt.Fprintf(w, "\nScenario exits: %s.\n", exits)
 		}
 	}
@@ -250,6 +260,8 @@ func markdownExits(v checkView, bold bool) string {
 		case run.run == nil && run.name == "control":
 		case run.run == nil:
 			exits = append(exits, run.name+" none")
+		case run.run.Error != "":
+			exits = append(exits, run.name+" did not finish")
 		case bold:
 			exits = append(exits, fmt.Sprintf("%s **%d**", run.name, run.run.ExitCode))
 		default:
@@ -292,9 +304,15 @@ func controlMarkdown(v checkView) string {
 	}
 	if v.control == nil {
 		if v.controlMode == engine.ControlAuto {
+			if v.endedDifferently() {
+				return "Control (auto): not run, because only the way the scenario ended differed."
+			}
 			return "Control (auto): not needed, nothing differed without one."
 		}
 		return ""
+	}
+	if v.controlUnused() {
+		return "Control: not used, because it ended differently from base."
 	}
 	s := "Control: the base code ran a second time, on a control fork. "
 	noise := len(v.diff.Noise)

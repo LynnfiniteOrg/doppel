@@ -43,9 +43,9 @@ don't contend on CPU, ports or Postgres shared memory:
 
 | Exit | Meaning and action |
 |---|---|
-| `0` | Behavior matched or satisfied `--expect`. Matching failures can also exit 0. Check `base.ok`, `branch.ok` and the expected statuses in `coverage.endpoints` for each scenario. |
+| `0` | Behavior matched or satisfied `--expect`. Read `warnings`, which name scenarios that got only error responses or may have outlived a login, and check the statuses in `coverage.endpoints` for each scenario. |
 | `1` | Start with `summary.top` (ranked changes across exit codes, blocked calls, fakes, responses, database tables, and files), then inspect the corresponding full entries in `scenarios[].diff` and compare `base.exit_code` with `branch.exit_code`. With `--expect`, inspect `expectations.unexpected` and `expectations.unmet` instead of `summary.top`. |
-| `2` | Read `error.code`, `check.summary.top` (when `check` is present), and each `check.scenarios[].error`. Fix the failure before claiming verification. |
+| `2` | Read `error.code`, `check.summary.top` (when `check` is present), and each `check.scenarios[].error`. Fix the failure before claiming verification. `scenario_failed` means the scenario failed on both sides, and `control_failed` means it ended differently in two runs of the base code. Neither one compared your change. |
 
 Review top-level and diff `warnings`. Even on exit `0`, confirm `coverage.tables_observed` is `true`
 and check `coverage.untouched_tables` and `coverage.unused_fakes` — if the code you edited maps to

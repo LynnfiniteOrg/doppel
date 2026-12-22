@@ -556,7 +556,8 @@
           }
           costSec.append(costGrid); target.append(costSec);
         }
-        if (arrays(entry.warnings).length) target.append(section('Data notices', entry.warnings));
+        const notices = [...arrays(entry.warnings), ...arrays(report?.warnings)];
+        if (notices.length) target.append(section('Data notices', notices));
         if (!report) target.append(empty('Detailed report unavailable', 'The recorded verdict and category counts are retained, but this report was not saved.'));
         else if (entry.equal) target.append(empty('No behavioral differences', 'The recorded database, files, calls, emails, SMS and responses matched.'));
         else for (const [key, name] of categories) {

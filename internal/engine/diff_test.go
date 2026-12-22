@@ -21,7 +21,7 @@ func ranFork(t *testing.T, p *Project, snapshot, name string) {
 	if err := os.MkdirAll(dir, 0o755); err != nil {
 		t.Fatal(err)
 	}
-	if err := writeJSON(filepath.Join(dir, "run.json"), RunResult{Fork: name, Run: 1, StartedAt: time.Now().UTC()}); err != nil {
+	if err := writeJSON(filepath.Join(dir, "run.json"), RunResult{Fork: name, Run: 1, OK: true, StartedAt: time.Now().UTC()}); err != nil {
 		t.Fatal(err)
 	}
 }

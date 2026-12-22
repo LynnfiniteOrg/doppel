@@ -345,7 +345,7 @@ func (c *cmd) check(ctx context.Context, args []string) int {
 		if r == nil {
 			return c.fail(err)
 		}
-		if !c.g.json && len(r.Scenarios) > 1 {
+		if !c.g.json && (len(r.Scenarios) > 1 || r.Diff != nil) {
 			report(c.stdout)
 		}
 		if kept := keptForks(r); !c.g.json && len(kept) > 0 {
