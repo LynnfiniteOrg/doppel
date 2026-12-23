@@ -22,14 +22,28 @@ func settleSnapshot(dir string, st config.State, when string) error {
 	if err := settleLinks(dir, found.Links, st, when); err != nil {
 		return err
 	}
-	files := found.Files
-	if st.Type == "postgres" {
-		files = slices.DeleteFunc(files, func(file string) bool { return strings.HasPrefix(filepath.ToSlash(file), "state/") })
-	}
-	if err := clone.SeparateHardLinks(dir, files); err != nil {
+	if err := separateHardLinks(dir, found.Files, st); err != nil {
 		return fmt.Errorf("give the snapshot its own copy of a hard-linked file: %w", err)
 	}
 	return nil
+}
+
+func prepareForkFiles(dir string, st config.State, what, remedy string) error {
+	found := clone.Look(dir)
+	if err := checkForkLinks(dir, found, st, what, remedy); err != nil {
+		return err
+	}
+	if err := separateHardLinks(dir, found.Files, st); err != nil {
+		return fmt.Errorf("give the fork its own copy of a hard-linked file: %w", err)
+	}
+	return nil
+}
+
+func separateHardLinks(dir string, files []string, st config.State) error {
+	if st.Type == "postgres" {
+		files = slices.DeleteFunc(files, func(file string) bool { return strings.HasPrefix(filepath.ToSlash(file), "state/") })
+	}
+	return clone.SeparateHardLinks(dir, files)
 }
 
 func settleLinks(dir string, links []string, st config.State, when string) error {

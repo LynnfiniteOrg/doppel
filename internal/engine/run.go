@@ -316,8 +316,14 @@ func (p *Project) runCoordinatedCached(ctx context.Context, forkName string, opt
 	if err != nil {
 		return nil, err
 	}
+	what, remedy := fmt.Sprintf("fork %q can't run", forkName), "Delete the fork and make a new one. If the link comes from snapshot.setup, change that to copy the data first."
+	if len(runs) > 0 {
+		if err := prepareForkFiles(fork.Path, snap.State, what, remedy); err != nil {
+			return nil, err
+		}
+	}
 	beforeBytes, links := dirBytesAndLinks(fork.Path)
-	if err := checkForkLinks(fork.Path, links, snap.State, fmt.Sprintf("fork %q can't run", forkName), "Delete the fork and make a new one. If the link comes from snapshot.setup, change that to copy the data first."); err != nil {
+	if err := checkForkLinks(fork.Path, links, snap.State, what, remedy); err != nil {
 		return nil, err
 	}
 	n := len(runs) + 1
@@ -672,7 +678,7 @@ func (p *Project) runSession(ctx context.Context, c *config.Config, fork *ForkMe
 		if err != nil {
 			return err
 		}
-		if err := checkForkLinks(fork.Path, clone.Look(fork.Path), c.State, "after run.setup, the fork can't run", "Change run.setup to copy the data instead of linking to it."); err != nil {
+		if err := prepareForkFiles(fork.Path, c.State, "after run.setup, the fork can't run", "Change run.setup to copy the data instead of linking to it."); err != nil {
 			return err
 		}
 	}

@@ -64,6 +64,10 @@ func TestLinkHelper(t *testing.T) {
 			if mode, err = strconv.ParseUint(part[1], 8, 32); err == nil {
 				err = os.Chmod(part[2], os.FileMode(mode))
 			}
+		case "hardlink-once":
+			if err = os.Link(part[1], part[2]); os.IsExist(err) {
+				err = nil
+			}
 		case "write-if":
 			if _, serr := os.Stat(part[1]); serr == nil {
 				err = os.WriteFile(part[2], []byte(part[3]), 0o644)
@@ -91,9 +95,9 @@ type linkProject struct {
 
 const makeDatabase = "sql|$DOPPEL_SQLITE_PATH|CREATE TABLE t(v)"
 
-func newLinkProject(t *testing.T, setup, app, scenario []string) *linkProject {
+func newLinkProject(t *testing.T, setup, app, scenario []string, runSetup ...string) *linkProject {
 	t.Helper()
-	for _, step := range slices.Concat(setup, app, scenario) {
+	for _, step := range slices.Concat(setup, app, scenario, runSetup) {
 		if strings.HasPrefix(step, "symlink|") {
 			symlink.Make(t, "target", filepath.Join(t.TempDir(), "link"))
 			break
@@ -120,22 +124,26 @@ func newLinkProject(t *testing.T, setup, app, scenario []string) *linkProject {
 	command := func(steps []string) []string {
 		return append([]string{os.Args[0], "-test.run=^TestLinkHelper$", "--"}, steps...)
 	}
-	raw, err := json.Marshal(map[string]any{
+	config := map[string]any{
 		"name":      "links",
 		"env":       map[string]string{"LINK_TEST_HELPER": "1", "PROJECT": dir},
 		"state":     map[string]any{"type": "sqlite", "databases": []string{"app.db"}},
 		"snapshot":  map[string]any{"setup": [][]string{command(setup)}},
 		"app":       map[string]any{"command": command(append(app, "serve")), "ready": map[string]any{"path": "/", "timeout": "20s"}},
 		"scenarios": map[string]any{"default": map[string]any{"command": command(scenario)}},
-	})
+	}
+	if len(runSetup) > 0 {
+		config["run"] = map[string]any{"setup": [][]string{command(runSetup)}}
+	}
+	raw, err := json.Marshal(config)
 	if err != nil {
 		t.Fatal(err)
 	}
-	config := filepath.Join(dir, "doppel.json")
-	if err := os.WriteFile(config, raw, 0o644); err != nil {
+	file := filepath.Join(dir, "doppel.json")
+	if err := os.WriteFile(file, raw, 0o644); err != nil {
 		t.Fatal(err)
 	}
-	if lp.Project, err = Open(config, filepath.Join(dir, "store")); err != nil {
+	if lp.Project, err = Open(file, filepath.Join(dir, "store")); err != nil {
 		t.Fatal(err)
 	}
 	return lp
@@ -402,6 +410,53 @@ func TestRunReportsALinkItMade(t *testing.T) {
 	}
 	if err := lp.RemoveFork("f"); err != nil {
 		t.Fatal(err)
+	}
+	lp.wantUntouched(t)
+}
+
+func TestForkOwnsWhatRunSetupHardLinked(t *testing.T) {
+	photo := "$DOPPEL_FILES_DIR/photo.txt"
+	for name, tc := range map[string]struct{ setup, scenario []string }{
+		"file": {
+			[]string{"hardlink-once|$PROJECT/uploads/photo.txt|" + photo},
+			[]string{"write|" + photo + "|changed"},
+		},
+		"database": {
+			[]string{"remove|$DOPPEL_SQLITE_PATH", "hardlink|$PROJECT/dev.db|$DOPPEL_SQLITE_PATH"},
+			[]string{"sql|$DOPPEL_SQLITE_PATH|INSERT INTO t VALUES(1)"},
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			lp := newLinkProject(t, []string{makeDatabase}, nil, tc.scenario, tc.setup...)
+			if _, err := lp.Snapshot(t.Context(), "base", SnapshotOptions{}); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := lp.Fork(t.Context(), "base", "f"); err != nil {
+				t.Fatal(err)
+			}
+			for range 2 {
+				if r, err := lp.Run(t.Context(), "f", "", ""); err != nil || !r.OK {
+					t.Fatalf("run: %+v, %v", r, err)
+				}
+				lp.wantUntouched(t)
+			}
+			res, err := lp.Check(t.Context(), CheckOptions{Code: lp.dir, Control: ControlOff})
+			if err != nil || res.Changed {
+				t.Errorf("check of the same code: %+v, %v", res, err)
+			}
+			lp.wantUntouched(t)
+		})
+	}
+}
+
+func TestNextRunOwnsWhatTheLastRunHardLinked(t *testing.T) {
+	photo := "$DOPPEL_FILES_DIR/photo.txt"
+	lp, f, _ := startedFork(t, "write-if|"+photo+"|"+photo+"|changed", "hardlink-once|$PROJECT/uploads/photo.txt|"+photo)
+	if r, err := lp.Run(t.Context(), "f", "", ""); err != nil || !r.OK {
+		t.Fatalf("run: %+v, %v", r, err)
+	}
+	if got := readFile(t, filepath.Join(f.Path, "files", "photo.txt")); got != "changed" {
+		t.Errorf("the fork's file = %q", got)
 	}
 	lp.wantUntouched(t)
 }

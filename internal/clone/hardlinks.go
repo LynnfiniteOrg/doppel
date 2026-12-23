@@ -1,9 +1,7 @@
 package clone
 
 import (
-	"errors"
 	"io"
-	"io/fs"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -19,27 +17,12 @@ func SeparateHardLinks(root string, files []string) error {
 		id    fileID
 	}
 	at := make([]found, len(files))
-	var next atomic.Int64
-	var failed atomic.Pointer[error]
-	var workers sync.WaitGroup
-	for range min(8, runtime.GOMAXPROCS(0), len(files)/256+1) {
-		workers.Go(func() {
-			for failed.Load() == nil {
-				i := int(next.Add(1) - 1)
-				if i >= len(files) {
-					return
-				}
-				names, id, err := hardLinks(filepath.Join(root, files[i]))
-				if err != nil && !errors.Is(err, fs.ErrNotExist) {
-					failed.CompareAndSwap(nil, &err)
-				}
-				at[i] = found{names, id}
-			}
-		})
-	}
-	workers.Wait()
-	if err := failed.Load(); err != nil {
-		return *err
+	err := inParallel(len(files), len(files)/256+1, func(i int) (err error) {
+		at[i].names, at[i].id, err = hardLinks(filepath.Join(root, files[i]))
+		return ignoreMissing(err)
+	})
+	if err != nil {
+		return err
 	}
 	inside := map[fileID]uint64{}
 	for _, f := range at {
@@ -47,12 +30,37 @@ func SeparateHardLinks(root string, files []string) error {
 			inside[f.id]++
 		}
 	}
+	var shared []string
 	for i, f := range at {
-		if f.names > inside[f.id] && f.names > 1 {
-			if err := ownCopy(filepath.Join(root, files[i])); err != nil {
-				return err
-			}
+		if f.names > 1 && f.names > inside[f.id] {
+			shared = append(shared, files[i])
 		}
+	}
+	return inParallel(len(shared), len(shared), func(i int) error {
+		return ownCopy(filepath.Join(root, shared[i]))
+	})
+}
+
+func inParallel(jobs, workers int, do func(int) error) error {
+	var next atomic.Int64
+	var failed atomic.Pointer[error]
+	var group sync.WaitGroup
+	for range min(8, runtime.GOMAXPROCS(0), workers) {
+		group.Go(func() {
+			for failed.Load() == nil {
+				i := int(next.Add(1) - 1)
+				if i >= jobs {
+					return
+				}
+				if err := do(i); err != nil {
+					failed.CompareAndSwap(nil, &err)
+				}
+			}
+		})
+	}
+	group.Wait()
+	if err := failed.Load(); err != nil {
+		return *err
 	}
 	return nil
 }
@@ -91,4 +99,11 @@ func ownCopy(path string) (err error) {
 		return err
 	}
 	return replaceFile(out.Name(), path)
+}
+
+func ignoreMissing(err error) error {
+	if os.IsNotExist(err) {
+		return nil
+	}
+	return err
 }
