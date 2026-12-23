@@ -234,6 +234,49 @@ func TestCancelledAndRestoredSeries(t *testing.T) {
 	same(t, "sync after restoring", sync(), "series w@2026-01-12T10:00, m@2026-01-14T10:00")
 }
 
+func TestFilesOfACancelledSeries(t *testing.T) {
+	for name, stop := range map[string]func(*rig){
+		"PATCH": func(g *rig) { g.patch("meet1", `{"status":"cancelled"}`) },
+		"PUT": func(g *rig) {
+			g.do("PUT", cal+"/events/meet1", strings.Replace(weekly, "{", `{"status":"cancelled",`, 1), nil)
+		},
+		"DELETE": func(g *rig) { g.cancel("meet1") },
+	} {
+		t.Run(name, func(t *testing.T) {
+			const moved = "meet1_20260112T100000Z"
+			file := "gcal://" + googleauth.ClientEmail(project) + "/" + moved
+			dir := t.TempDir()
+			files := func() string {
+				got, err := Calendars(filepath.Join(dir, "gcal"))
+				if err != nil {
+					t.Fatal(err)
+				}
+				_, live := got[file]
+				return fmt.Sprint(len(got), live)
+			}
+			g := newRig(t, dir)
+			g.insert(weekly)
+			g.patch(moved, timed("2026-01-14T10:00:00Z", "2026-01-14T11:00:00Z"))
+			stop(g)
+			if status, out := g.do("GET", cal+"/events/"+moved+"/instances", "", nil); status != 404 {
+				t.Errorf("instances of the moved meeting: %d %v", status, out)
+			}
+			same(t, "instances of the moved meeting with showDeleted", listed(g.get(cal+"/events/"+moved+"/instances?showDeleted=true")), "!w@2026-01-14T10:00")
+			g.close()
+			same(t, "files", files(), "1 false")
+
+			g = newRig(t, dir)
+			g.patch("meet1", `{"status":"confirmed"}`)
+			g.close()
+			want := "3 true"
+			if name == "DELETE" {
+				want = "2 false"
+			}
+			same(t, "files after restoring the series", files(), want)
+		})
+	}
+}
+
 func TestInstanceOfADeletedSeriesCannotBeWritten(t *testing.T) {
 	g := newRig(t, t.TempDir())
 	g.insert(weekly)

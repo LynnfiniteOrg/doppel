@@ -16,7 +16,12 @@ func (s span) overlaps(from, to time.Time) bool {
 	return (from.IsZero() || s.end.After(from)) && (to.IsZero() || s.start.Before(to))
 }
 
-func cancelled(e *event) bool { return str(e.R, "status") == "cancelled" }
+func cancelledItself(e *event) bool { return str(e.R, "status") == "cancelled" }
+
+func (c *calendar) cancelled(e *event) bool {
+	master := c.Events[str(e.R, "recurringEventId")]
+	return cancelledItself(e) || master != nil && cancelledItself(master)
+}
 
 func (f *Fake) spanOf(c *calendar, e *event) span {
 	s, en := f.startOf(c, e)
@@ -116,7 +121,7 @@ func (c *calendar) changedInstances(series string) []*event {
 	exceptions := c.exceptions()[series]
 	var out []*event
 	for _, suffix := range slices.Sorted(maps.Keys(exceptions)) {
-		if x := exceptions[suffix]; !cancelled(x) {
+		if x := exceptions[suffix]; !cancelledItself(x) {
 			out = append(out, x)
 		}
 	}
@@ -124,7 +129,7 @@ func (c *calendar) changedInstances(series string) []*event {
 }
 
 func (c *calendar) effective(e *event) *event {
-	if master := c.Events[str(e.R, "recurringEventId")]; master == nil || !cancelled(master) || cancelled(e) {
+	if cancelledItself(e) || !c.cancelled(e) {
 		return e
 	}
 	r := maps.Clone(e.R)

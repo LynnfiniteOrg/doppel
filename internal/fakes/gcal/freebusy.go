@@ -93,7 +93,7 @@ func (f *Fake) busy(c *calendar, from, to time.Time) [][2]time.Time {
 	exceptions := c.exceptions()
 	for id, e := range c.Events {
 		switch {
-		case cancelled(e) || e.R["recurringEventId"] != nil:
+		case c.cancelled(e) || e.R["recurringEventId"] != nil:
 		case e.R["recurrence"] != nil:
 			for _, inst := range f.instancesOf(c, e, exceptions[id], from, to) {
 				consider(inst)
@@ -115,7 +115,7 @@ func (f *Fake) busy(c *calendar, from, to time.Time) [][2]time.Time {
 }
 
 func blocks(c *calendar, e *event) bool {
-	if str(e.R, "status") == "cancelled" || str(e.R, "transparency") == "transparent" || str(e.R, "eventType") == "workingLocation" {
+	if c.cancelled(e) || str(e.R, "transparency") == "transparent" || str(e.R, "eventType") == "workingLocation" {
 		return false
 	}
 	if as, ok := e.R["attendees"].([]any); ok {

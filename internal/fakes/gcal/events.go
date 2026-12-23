@@ -384,7 +384,7 @@ func (f *Fake) insert(c *calendar, q url.Values, raw []byte, who caller, importe
 			return apiError(400, "required", "Missing iCalUID.")
 		}
 		for eid, e := range c.Events {
-			if str(e.R, "iCalUID") == uid && str(e.R, "status") != "cancelled" {
+			if str(e.R, "iCalUID") == uid && !c.cancelled(e) {
 				id = eid
 			}
 		}
@@ -474,7 +474,7 @@ func (f *Fake) change(c *calendar, r *http.Request, q url.Values, raw []byte, id
 		return *rep
 	}
 	e, materialized := f.lookup(c, id)
-	if e == nil || materialized && cancelled(e) {
+	if e == nil || materialized && c.cancelled(e) {
 		return notFound()
 	}
 	if m := r.Header.Get("If-Match"); m != "" && m != e.etag() {
@@ -529,7 +529,7 @@ func (f *Fake) change(c *calendar, r *http.Request, q url.Values, raw []byte, id
 		ne.Created = ne.Change
 	}
 	c.Events[id] = ne
-	if cancelled(e) != cancelled(ne) {
+	if c.cancelled(e) != c.cancelled(ne) {
 		for _, x := range c.changedInstances(id) {
 			f.touch(x)
 		}
@@ -559,10 +559,10 @@ func (f *Fake) remove(c *calendar, r *http.Request, q url.Values, id string) rep
 		return *rep
 	}
 	e, materialized := f.lookup(c, id)
-	if e == nil || materialized && cancelled(e) {
+	if e == nil || materialized && c.cancelled(e) {
 		return notFound()
 	}
-	if cancelled(c.effective(e)) {
+	if c.cancelled(e) {
 		return apiError(410, "deleted", "Resource has been deleted")
 	}
 	if m := r.Header.Get("If-Match"); m != "" && m != e.etag() {
@@ -593,13 +593,13 @@ func (f *Fake) move(who caller, c *calendar, q url.Values, id string) reply {
 		return notFound()
 	}
 	e := c.Events[id]
-	if e == nil || str(e.R, "status") == "cancelled" {
+	if e == nil || c.cancelled(e) {
 		return notFound()
 	}
 	if e.R["recurringEventId"] != nil {
 		return apiError(400, "cannotChangeOrganizerOfInstance", "Cannot change the organizer of an instance.")
 	}
-	if d.Events[id] != nil && str(d.Events[id].R, "status") != "cancelled" {
+	if d.Events[id] != nil && !d.cancelled(d.Events[id]) {
 		return apiError(409, "duplicate", "The requested identifier already exists.")
 	}
 	moved := map[string]any{}
@@ -763,10 +763,10 @@ func (f *Fake) list(c *calendar, q url.Values) reply {
 			master := c.Events[str(e.R, "recurringEventId")]
 			switch {
 			case single && e.R["recurringEventId"] != nil:
-			case cancelled(e) && !allCancelled && (master == nil || cancelled(master)):
+			case c.cancelled(e) && !allCancelled && (master == nil || c.cancelled(master)):
 			case e.R["recurrence"] != nil && single:
 				for _, x := range f.instancesOf(c, e, exceptions[id], timeMin, timeMax) {
-					if !cancelled(x.event) || allCancelled {
+					if !c.cancelled(x.event) || allCancelled {
 						items = append(items, x)
 					}
 				}
@@ -875,7 +875,7 @@ func (f *Fake) instances(c *calendar, q url.Values, id string) reply {
 		return *rep
 	}
 	e := c.Events[id]
-	if e == nil || (str(e.R, "status") == "cancelled" && !boolParam(q, "showDeleted")) {
+	if e == nil || (c.cancelled(e) && !boolParam(q, "showDeleted")) {
 		return notFound()
 	}
 	timeMin, rep := boundParam(q, "timeMin")
@@ -888,11 +888,11 @@ func (f *Fake) instances(c *calendar, q url.Values, id string) reply {
 	}
 	var items []span
 	if e.R["recurrence"] == nil {
-		items = []span{{event: e}}
+		items = []span{{event: c.effective(e)}}
 	} else {
 		items = f.instancesOf(c, e, c.exceptions()[id], timeMin, timeMax)
 		if !boolParam(q, "showDeleted") {
-			items = slices.DeleteFunc(items, func(x span) bool { return cancelled(x.event) })
+			items = slices.DeleteFunc(items, func(x span) bool { return c.cancelled(x.event) })
 		}
 	}
 	if os := q.Get("originalStart"); os != "" {
