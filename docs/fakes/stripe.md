@@ -58,7 +58,7 @@ The fake supports the 35 versions that Stripe's official SDKs have sent since 20
 1. The `api_version` the endpoint was created with.
 2. `fakes.stripe.api_version` in that checkout's `doppel.json`.
 3. The version saved in the snapshot: the first `Stripe-Version` the app sent while it was made. A later run doesn't change it.
-4. The first `Stripe-Version` the app sends in the run.
+4. The `Stripe-Version` of the call that caused the event. For a hosted page, it's the version that created the session.
 
 As on real Stripe, upgrading the SDK doesn't upgrade the webhook endpoint, and some SDKs then refuse its events. To test an upgrade of both, set `api_version` to the new version in the branch's `doppel.json`:
 
@@ -66,7 +66,7 @@ As on real Stripe, upgrading the SDK doesn't upgrade the webhook endpoint, and s
 { "fakes": { "stripe": { "webhook_path": "/webhooks/stripe", "api_version": "2026-12-16.endive" } } }
 ```
 
-If the app sends two versions and `api_version` isn't set, a warning names both, because the first one seen can depend on which program starts first.
+If the app sends two versions and `api_version` isn't set, a warning names both, because on real Stripe all webhooks without a version of their own use your account's.
 
 **Comparing versions:** if the two sides use different versions, `check` and `diff` compare the fake's answers and events in the newest shape, so an upgrade alone counts as the same behavior. The report's `notes` name both versions. The app's own requests, responses and data are always compared as they are.
 

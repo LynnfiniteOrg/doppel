@@ -2,6 +2,7 @@ package stripe
 
 import (
 	"encoding/json"
+	"fmt"
 	"io"
 	"net/http"
 	"net/url"
@@ -9,6 +10,7 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -164,7 +166,7 @@ func TestVersionAnswers(t *testing.T) {
 		{"2027-03-31.fern", "", "", 400},
 		{"yesterday", "", "", 400},
 	} {
-		h.f.data.APIVersion, h.f.data.APIVersions, h.f.versions.seen = "", nil, nil
+		h.f.data.APIVersion, h.f.data.APIVersions = "", nil
 		status, body := h.callAs(c.header, "GET", "/v1/customers")
 		calls := h.recorded(record.Request)
 		call := calls[len(calls)-1]
@@ -206,6 +208,55 @@ func TestTwoVersionsWarn(t *testing.T) {
 	}
 	if warned(h, "2025-03-31.basil") || warned(h, "") {
 		t.Fatal("warned although the version is set")
+	}
+}
+
+func TestTwoProgramsStartingTogether(t *testing.T) {
+	versions := map[int64]string{501: "2024-06-20", 502: "2026-10-28.endive"}
+	for range 100 {
+		h := newHarness(t, t.TempDir())
+		start := make(chan struct{})
+		var programs sync.WaitGroup
+		for amount, version := range versions {
+			programs.Go(func() {
+				<-start
+				h.callAs(version, "POST", "/v1/payment_intents", "amount", fmt.Sprint(amount), "currency", "usd", "confirm", "true",
+					"payment_method", "pm_card_visa", "return_url", "https://shop.example/done")
+			})
+		}
+		close(start)
+		programs.Wait()
+		hooks := h.recorded(record.Webhook)
+		if len(hooks) != 2 {
+			t.Fatalf("%d webhooks", len(hooks))
+		}
+		for _, hook := range hooks {
+			amount := jsonInt(hook.Request.(map[string]any)["data"].(map[string]any)["object"].(map[string]any)["amount"])
+			if eventVersionOf(hook) != versions[amount] {
+				t.Fatalf("the program on %s got a webhook in %s", versions[amount], eventVersionOf(hook))
+			}
+		}
+		h.close()
+	}
+}
+
+func TestHostedPagesUseTheirSessionsVersion(t *testing.T) {
+	h := newHarness(t, t.TempDir())
+	_, price := h.callAs("2026-10-28.endive", "POST", "/v1/prices", "currency", "usd", "unit_amount", "500", "recurring[interval]", "month", "product_data[name]", "Plus")
+	_, session := h.callAs("2024-06-20", "POST", "/v1/checkout/sessions", "mode", "subscription", "success_url", "http://x",
+		"line_items[0][price]", price["id"].(string), "line_items[0][quantity]", "1")
+	h.callAs("2026-10-28.endive", "GET", "/v1/customers")
+	if status, body := h.visit(session["url"].(string)); status != 303 {
+		t.Fatalf("checkout: %d %s", status, body)
+	}
+	hooks := h.recorded(record.Webhook)
+	if len(hooks) < 4 {
+		t.Fatalf("%d webhooks", len(hooks))
+	}
+	for _, hook := range hooks {
+		if eventVersionOf(hook) != "2024-06-20" {
+			t.Errorf("%v has version %s", hook.Request.(map[string]any)["type"], eventVersionOf(hook))
+		}
 	}
 }
 

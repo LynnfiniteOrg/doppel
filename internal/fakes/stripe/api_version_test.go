@@ -120,6 +120,9 @@ func TestWebhookVersionFollowsTheApp(t *testing.T) {
 		resp.Body.Close()
 		return h.takeEvents()[0]["api_version"].(string)
 	}
+	h = newHarness(t, dir)
+	send("2024-06-20")
+	h.close()
 	for _, version := range []string{"2024-06-20", "", "2026-10-28.endive"} {
 		h = newHarness(t, dir)
 		for _, version := range []string{version, ""} {
@@ -132,8 +135,8 @@ func TestWebhookVersionFollowsTheApp(t *testing.T) {
 	dir = t.TempDir()
 	h = newHarness(t, dir)
 	send("2024-06-20")
-	if got := send("2026-10-28.endive"); got != "2024-06-20" {
-		t.Errorf("a second program changed the run's version to %q", got)
+	if got := send("2026-10-28.endive"); got != "2026-10-28.endive" {
+		t.Errorf("a second program's webhook got the first one's version: %q", got)
 	}
 	for _, version := range []string{"2020-08-27", "2024-06-20", stripego.APIVersion} {
 		if e := h.ok("POST", "/v1/webhook_endpoints", "url", "http://x/", "enabled_events[0]", "*", "api_version", version); e["api_version"] != version {

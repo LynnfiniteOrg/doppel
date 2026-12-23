@@ -20,7 +20,7 @@ type versioning struct {
 	saved    string
 	restored bool
 	request  apiVersion
-	seen     []string
+	created  []string
 	at       string
 }
 
@@ -94,9 +94,6 @@ func (v apiVersion) warnings() []string {
 }
 
 func (f *Fake) noteVersion(version string) []string {
-	if !slices.Contains(f.versions.seen, version) {
-		f.versions.seen = append(f.versions.seen, version)
-	}
 	if f.data.APIVersion == "" {
 		f.data.APIVersion = version
 	}
@@ -112,11 +109,15 @@ func (f *Fake) noteVersion(version string) []string {
 func (f *Fake) severalVersions() string {
 	versions := slices.Sorted(slices.Values(f.data.APIVersions))
 	last := len(versions) - 1
-	return fmt.Sprintf("the app calls Stripe with versions %s and %s, and nothing says which one your Stripe account uses; the fake Stripe took the first one it saw, %s, for webhooks and calls without a version. Set fakes.stripe.api_version in doppel.json to your account's default version",
-		strings.Join(versions[:last], ", "), versions[last], f.data.APIVersion)
+	took := "each webhook got the version of the call that caused it"
+	if f.versions.saved != "" {
+		took = "the fake Stripe took " + f.versions.saved + ", the first one it saw while the snapshot was made, for webhooks and calls without a version"
+	}
+	return fmt.Sprintf("the app calls Stripe with versions %s and %s, and nothing says which one your Stripe account uses; %s. Set fakes.stripe.api_version in doppel.json to your account's default version",
+		strings.Join(versions[:last], ", "), versions[last], took)
 }
 
-func (f *Fake) eventVersion(endpoint string) (apiVersion, string) {
+func (f *Fake) eventVersion(endpoint string, obj object) (apiVersion, string) {
 	if endpoint != "" {
 		if v, err := parseVersion(endpoint, ""); err == nil {
 			return v, "endpoint"
@@ -125,11 +126,40 @@ func (f *Fake) eventVersion(endpoint string) (apiVersion, string) {
 	if v, from := f.knownVersion(); from != "" {
 		return v, from
 	}
-	if len(f.versions.seen) > 0 {
-		v, _ := parseVersion(f.versions.seen[0], "")
+	if f.versions.request.shape != "" {
+		return f.versions.request, "app"
+	}
+	if v, ok := createdWith(obj); ok {
 		return v, "app"
 	}
 	return f.guessedVersion(), "app"
+}
+
+const createdVersion = hidden + "api_version"
+
+func createdWith(obj object) (apiVersion, bool) {
+	v, err := parseVersion(str(obj, createdVersion), "")
+	return v, err == nil
+}
+
+func (f *Fake) beginRequest(v apiVersion, sent bool) func() {
+	f.versions.request, f.versions.created = v, nil
+	return func() {
+		for _, id := range f.versions.created {
+			if obj := f.data.Objects[id]; obj != nil && sent {
+				obj[createdVersion] = v.asked
+			}
+		}
+		f.versions.request, f.versions.created = apiVersion{}, nil
+	}
+}
+
+func (f *Fake) beginPage(id string) func() {
+	v, ok := createdWith(f.data.Objects[id])
+	if !ok {
+		return func() {}
+	}
+	return f.beginRequest(v, true)
 }
 
 func (f *Fake) shape() string {
@@ -157,10 +187,10 @@ func (f *Fake) views(obj object) views {
 	out := views{}
 	shapes := []string{latestVersion().shape}
 	for _, e := range f.allOfKind("we", "webhook_endpoint") {
-		v, _ := f.eventVersion(str(e, "api_version"))
+		v, _ := f.eventVersion(str(e, "api_version"), obj)
 		shapes = append(shapes, v.shape)
 	}
-	v, _ := f.eventVersion("")
+	v, _ := f.eventVersion("", obj)
 	for _, shape := range append(shapes, v.shape) {
 		if out[shape] == nil {
 			out[shape] = f.renderAs(obj, shape)

@@ -1671,8 +1671,9 @@ func (f *Fake) serveHosted(w http.ResponseWriter, r *http.Request, recorded chan
 	call := record.Call{Service: "stripe", Kind: record.Request, Method: r.Method, Path: r.URL.Path, Query: query}
 	f.mu.Lock()
 	f.recorded = recorded
-	end := f.actAs(f.pageOwner(id))
+	end, endPage := f.actAs(f.pageOwner(id)), f.beginPage(id)
 	location, apiErr := f.hosted(r.Method, page, id, r.URL.Query())
+	endPage()
 	end()
 	f.recorded = nil
 	f.mu.Unlock()

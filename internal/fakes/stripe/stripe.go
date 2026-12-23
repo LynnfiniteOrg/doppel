@@ -194,9 +194,9 @@ func (f *Fake) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		f.rec.Add(call)
 		return
 	}
-	f.versions.request = version
+	endRequest := f.beginRequest(version, strings.TrimSpace(r.Header.Get("Stripe-Version")) != "")
 	acting, status, body, newest, replayed := f.answerAs(r.Header.Get("Stripe-Account"), r.Header.Get("Authorization"), r.Method, r.URL.Path, params, key)
-	f.versions.request = apiVersion{}
+	endRequest()
 	f.recorded = nil
 	f.mu.Unlock()
 	if acting != "" {
@@ -282,7 +282,11 @@ func unsupported(method, path string) *apiError {
 
 func (f *Fake) newID(prefix string) string {
 	f.data.Counters[prefix]++
-	return fmt.Sprintf("%s_doppel%014d", prefix, f.data.Counters[prefix])
+	id := fmt.Sprintf("%s_doppel%014d", prefix, f.data.Counters[prefix])
+	if f.versions.request.asked != "" {
+		f.versions.created = append(f.versions.created, id)
+	}
+	return id
 }
 
 func (f *Fake) now() int64 { return f.clock().Unix() }
@@ -512,7 +516,7 @@ func (f *Fake) emitChange(typ string, obj object, before views) {
 	recipients := f.eventRecipients(typ, account)
 	event["pending_webhooks"] = len(recipients)
 	for _, recipient := range recipients {
-		version, from := f.eventVersion(recipient.version)
+		version, from := f.eventVersion(recipient.version, obj)
 		event["api_version"] = version.asked
 		payload := f.eventPayload(event, obj, before, version.shape)
 		var newest []byte
