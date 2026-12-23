@@ -11,6 +11,7 @@
 // - changed: saving a note answers differently whatever the clock does.
 // - exit3: the scenario exits 3 whatever the clock does.
 // - exit4: the scenario exits 4 when the clock stands still.
+// - stuck: from the fourth run of this checkout with the clock standing still, the scenario's exit code never comes.
 // - shuffle: notes with equal times are listed in an order doppel can't repeat, like a Go map's.
 // - late, early: which of eight tied notes counts as the latest changes from run to run, as in unseeded code. The first three
 //   runs of a checkout happen to pick only late notes, or only early ones.
@@ -94,6 +95,7 @@ createServer(async (req, res) => {
       if (now - window.start >= 1000) window = { start: now, n: 0 };
       return send(++window.n > allowed ? 429 : 200, {});
     case "/exit":
+      if (clockStands && planted("stuck") && stillRun() >= 4) return;
       return send(200, { code: clockStands && planted("exit4") ? 4 : planted("exit3") ? 3 : 0 });
     case "/login":
       expires = now + 2000;

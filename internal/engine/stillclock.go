@@ -217,7 +217,9 @@ func (r *stillRuns) unfinished() (stopped string, crash error) {
 	return stopped, crash
 }
 
-func (c *StillClock) notTested(reason string) { c.Compared, c.Reason = false, reason }
+func (c *StillClock) notTested(reason string) {
+	c.Compared, c.Reason, c.OutcomeChanged = false, reason, false
+}
 
 func (r *stillRuns) compare(base, branch *stillSide, control *stillSide) (*diff.Report, error) {
 	defer func(began time.Time) { r.diffMS += time.Since(began).Milliseconds() }(time.Now())

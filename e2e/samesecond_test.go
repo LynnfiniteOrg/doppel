@@ -78,6 +78,14 @@ func TestCheckSeesBugsInsideOneSecond(t *testing.T) {
 		}
 	})
 
+	t.Run("an exit code that a later run could not confirm", func(t *testing.T) {
+		e := sameSecondEnv(t, sameSecondApp(t, ""))
+		c := e.check(0, "--code", sameSecondApp(t, "exit4+stuck"), "--scenario", "exit")
+		if c.Changed || len(c.Warnings) != 1 || !strings.Contains(c.Warnings[0], "could not be confirmed, so it was not counted as a change") || c.StillClock.Compared || c.StillClock.Runs != 6 {
+			t.Fatalf("a difference that is not counted must not change the verdict: changed %v, %v %+v", c.Changed, c.Warnings, c.StillClock)
+		}
+	})
+
 	t.Run("approving a change does not approve a bug beside it", func(t *testing.T) {
 		e, upper := sameSecondEnv(t, sameSecondApp(t, "")), sameSecondApp(t, "upper")
 		approved := approve(t, e, "--code", upper, "--scenario", "cache")
