@@ -216,6 +216,10 @@ func (f *Fake) captureIntent(id string, p map[string]any) (object, *apiError) {
 		return nil, fail(400, "invalid_request_error", "amount_too_large", "amount_to_capture",
 			fmt.Sprintf("The amount to capture (%d) is greater than the amount that can be captured (%d).", amount, held))
 	}
+	if amount < held && f.openInvoice(pi) != nil {
+		return nil, fail(400, "invalid_request_error", "", "amount_to_capture",
+			"doppel's fake Stripe does not support capturing part of an invoice's payment; capture all of it or cancel it")
+	}
 	changes, err := f.captureConnect(pi, p)
 	if err != nil {
 		return nil, err
