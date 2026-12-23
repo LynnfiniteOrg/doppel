@@ -1464,7 +1464,7 @@ func (f *Fake) updateSubscription(id string, p map[string]any) (object, *apiErro
 	}
 	if s := sub["status"]; (s == "past_due" || s == "incomplete") && (cycleChanged || prorate == "always_invoice" && changedItems) {
 		return nil, fail(400, "invalid_request_error", "", "items",
-			fmt.Sprintf("doppel's fake Stripe does not support invoicing a change to a subscription that is %s; pay its open invoice first", s))
+			fmt.Sprintf("doppel's fake Stripe does not support invoicing a change to a subscription that is %s; confirm the payment intent of its open invoice first", s))
 	}
 	var prorations []prorationLine
 	unpaid := false
