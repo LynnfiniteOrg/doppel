@@ -64,7 +64,9 @@ func leaves(at string, v any, visit func(at, value string)) {
 	switch v := v.(type) {
 	case map[string]any:
 		for k, x := range v {
-			leaves(at+"."+k, x, visit)
+			if k != "invoice_prefix" {
+				leaves(at+"."+k, x, visit)
+			}
 		}
 	case []any:
 		for _, x := range v {

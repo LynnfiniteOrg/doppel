@@ -134,6 +134,23 @@ func TestRacingProgramsGetNoVersionNote(t *testing.T) {
 	})
 }
 
+func TestInvoicePrefixesFollowTheOrderOfCustomers(t *testing.T) {
+	versionedFake(t)
+	side := func(versions ...string) *Side {
+		s := &Side{Name: "s"}
+		for i, version := range versions {
+			customer := map[string]any{"object": "customer", "name": "ada", "invoice_prefix": fmt.Sprintf("%08X", i+1)}
+			call := versionedCall(i+1, version, customer, customer)
+			call.Path, call.Method, call.Request = "/x", "POST", map[string]any{"name": "ada"}
+			s.Calls = append(s.Calls, call)
+		}
+		return s
+	}
+	if r := Compare(side("1.0", "2.0"), side("2.0", "1.0"), nil); !r.Equal || len(r.Notes) != 0 {
+		t.Fatalf("two programs created the same customer in another order: %v %q", r.Equal, r.Notes)
+	}
+}
+
 func TestEachPassPairsTheRightCalls(t *testing.T) {
 	type call struct{ version, path, asked, answered string }
 	const old, now = "1.0", "2.0"
@@ -172,6 +189,8 @@ func TestEachPassPairsTheRightCalls(t *testing.T) {
 			[]call{{old, "/x", "a", "u"}, {old, "/x/obj_0002", "a", "u"}, {now, "/x/obj_0001", "a", "u"}}, "sent newest sent", "sent sent newest"},
 		{"likeness: random data", []call{{old, "/x", "ada r1", "u"}, {old, "/x", "bo r2", "u"}},
 			[]call{{old, "/x", "bo r3", "u"}, {now, "/x", "ada r4", "u"}}, "newest sent", "sent newest"},
+		{"likeness: another ID in the path", []call{{old, "/x/obj_0001", "ada r1", "u"}, {old, "/x/obj_0002", "bo r2", "u"}},
+			[]call{{old, "/x/obj_0003", "bo r3", "u"}, {now, "/x/obj_0004", "ada r4", "u"}}, "newest sent", "sent newest"},
 		{"asked: another answer", []call{{old, "/x", "ada", "ab"}, {old, "/x", "bo", "cd"}},
 			[]call{{now, "/x", "ada", "ad"}, {old, "/x", "bo", "cb"}}, "newest sent", "newest sent"},
 		{"path: the same version first", []call{{old, "/x", "a b", "u"}, {now, "/x", "c d", "u"}},
