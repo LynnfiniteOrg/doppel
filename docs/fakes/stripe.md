@@ -57,8 +57,8 @@ The fake supports the 35 versions that Stripe's official SDKs have sent since 20
 
 1. The `api_version` the endpoint was created with.
 2. `fakes.stripe.api_version` in that checkout's `doppel.json`.
-3. The version saved in the snapshot: the first `Stripe-Version` the app sent while it was made. A later run doesn't change it.
-4. The `Stripe-Version` of the call that caused the event. For a hosted page, it's the version that created the session.
+3. The version saved in the snapshot: the newest `Stripe-Version` the app sent while it was made. A later run doesn't change it.
+4. The `Stripe-Version` of the call that caused the event. For a hosted page, it's the version of the call that created the page.
 
 As on real Stripe, upgrading the SDK doesn't upgrade the webhook endpoint, and some SDKs then refuse its events. To test an upgrade of both, set `api_version` to the new version in the branch's `doppel.json`:
 
@@ -99,6 +99,7 @@ Use the `pm_card_…` names from [Stripe's testing page](https://docs.stripe.com
 | `pm_card_chargeDeclinedExpiredCard`, `…IncorrectCvc`, `…ProcessingError` | `expired_card`, `incorrect_cvc`, `processing_error`, without a decline code. Can't be attached (`402`). |
 | `pm_card_chargeCustomerFail` | Attaches, then every charge is declined. |
 | `pm_card_radarBlock` | `card_declined`; the charge's `outcome.type` is `blocked` and its `risk_level` is `highest`. |
+| `pm_card_avsLine1Fail`, `pm_card_avsUnchecked` | Pays. The result of the address check isn't shown. |
 | `pm_card_riskLevelElevated` | Pays; the charge's `outcome.risk_level` is `elevated`. |
 | `pm_card_authenticationRequired`, `pm_card_threeDSecure2Required` | Need 3D Secure for every payment. |
 | `pm_card_authenticationRequiredOnSetup` | Needs 3D Secure until the attached card has been set up by a payment with `setup_future_usage=off_session`, or by a subscription's first payment. |
@@ -112,7 +113,7 @@ Cards that need something the fake doesn't simulate are refused with `400`: disp
 
 **3D Secure:** the payment becomes `requires_action` and emits `payment_intent.requires_action`. `GET {DOPPEL_FAKE_STRIPE_URL}/3d_secure/{payment_intent}` stands in for the customer's bank: it finishes the payment, or fails it with `?outcome=fail` (`payment_intent_authentication_failure`). With a `return_url`, the link is in `next_action.redirect_to_url.url` and the page redirects to `return_url` with `payment_intent` and `payment_intent_client_secret` added. Without one, `next_action.type` is `use_stripe_sdk`, the link is in `use_stripe_sdk.stripe_js` and the page answers `200`. With `off_session=true` or `error_on_requires_action=true` the payment fails at once with `402 authentication_required`. The fake never asks for a `return_url`, though Stripe does by default since API version `2023-08-16`.
 
-**Subscriptions:** when the first payment is declined or needs 3D Secure, the subscription is `incomplete` and its invoice `open`. Finishing 3D Secure, or confirming the invoice's payment intent with another card, makes them `active` and `paid`. `payment_behavior=error_if_incomplete` refuses with `402` instead. An update to a subscription whose payment would fail or need 3D Secure is always refused with `402` and changes nothing.
+**Subscriptions:** when the first payment is declined or needs 3D Secure, the subscription is `incomplete` and its invoice `open`. Finishing 3D Secure, or confirming the invoice's payment intent with another card, makes them `active` and `paid`. `payment_behavior=error_if_incomplete` refuses with `402` instead. An update works the same way, with the card the update sets: the subscription becomes `past_due` instead of `incomplete`. While a subscription is `past_due` or `incomplete`, changes that need another invoice are refused with `400`: pay the open invoice first. Unpaid invoices are never retried.
 
 ## Holds and captures
 
@@ -149,7 +150,7 @@ Deliveries share the global queue and carry `Stripe-Signature`. While >=1 endpoi
 | Refund | `charge.refunded` |
 | Payment Checkout | `payment_intent.succeeded`, `checkout.session.completed` (+ `invoice.paid`, `invoice.payment_succeeded` if `invoice_creation` enabled) |
 | Create subscription (API or Checkout) | `customer.subscription.created`, `payment_intent.succeeded` (if charged), `invoice.paid`, `invoice.payment_succeeded` (+ `checkout.session.completed` for Checkout) |
-| Subscription's first payment declined / needs 3D Secure / then paid | `customer.subscription.created`, `payment_intent.payment_failed`, `invoice.payment_failed` / `customer.subscription.created`, `payment_intent.requires_action`, `invoice.payment_action_required`, `invoice.payment_failed` / `payment_intent.succeeded`, `customer.subscription.updated`, `invoice.paid`, `invoice.payment_succeeded` |
+| Subscription's first payment declined / needs 3D Secure / then paid (an update sends `customer.subscription.updated` instead of `created`) | `customer.subscription.created`, `payment_intent.payment_failed`, `invoice.payment_failed` / `customer.subscription.created`, `payment_intent.requires_action`, `invoice.payment_action_required`, `invoice.payment_failed` / `payment_intent.succeeded`, `customer.subscription.updated`, `invoice.paid`, `invoice.payment_succeeded` |
 | Update subscription | `customer.subscription.updated` (`previous_attributes`, if changed), then on `proration_behavior=always_invoice` or `trial_end=now`: `payment_intent.succeeded` (if charged), `invoice.paid`, `invoice.payment_succeeded` |
 | Cancel / expire / setup / attach PM | `customer.subscription.deleted` / `checkout.session.expired` / `payment_method.attached` (if customer), `setup_intent.succeeded`, `checkout.session.completed` / `payment_method.attached` |
 

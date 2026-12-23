@@ -1205,7 +1205,7 @@ func (f *Fake) newSubscription(customer string, items []subItem, o subOptions) (
 		}
 		pi = created
 		if unpaid != nil {
-			holdInvoice(sub, inv, pi)
+			holdInvoice(sub, inv, pi, "incomplete")
 		}
 		inv["payment_intent"] = pi["id"]
 	}
@@ -1424,7 +1424,12 @@ func (f *Fake) updateSubscription(id string, p map[string]any) (object, *apiErro
 	if err != nil {
 		return nil, err
 	}
+	if s := sub["status"]; (s == "past_due" || s == "incomplete") && (cycleChanged || prorate == "always_invoice" && changedItems) {
+		return nil, fail(400, "invalid_request_error", "", "items",
+			fmt.Sprintf("doppel's fake Stripe does not support invoicing a change to a subscription that is %s; pay its open invoice first", s))
+	}
 	var prorations []prorationLine
+	unpaid := false
 	resetCycle := cycleChanged && sub["status"] == "active"
 	if resetCycle || (prorate == "always_invoice" && changedItems && sub["status"] == "active") {
 		var due int64
@@ -1433,7 +1438,7 @@ func (f *Fake) updateSubscription(id string, p map[string]any) (object, *apiErro
 		} else {
 			prorations, due = f.prorations(sub, current, next)
 		}
-		if err := f.checkPayer(sub, due); err != nil {
+		if unpaid, err = f.checkPayer(sub, p, due); err != nil {
 			return nil, err
 		}
 	}
@@ -1479,7 +1484,7 @@ func (f *Fake) updateSubscription(id string, p map[string]any) (object, *apiErro
 	if len(prorations) > 0 {
 		inv, due := f.newProrationInvoice(sub, prorations)
 		sub["latest_invoice"] = inv["id"]
-		pay, err := f.payInvoice(sub, inv, due)
+		pay, err := f.payInvoice(sub, inv, due, unpaid)
 		if err != nil {
 			return nil, err
 		}

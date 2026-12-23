@@ -70,6 +70,9 @@ var testCards = map[string]testCard{
 	"pm_card_bypassPending":                             {brand: "visa", last4: "0077", funding: "credit", country: "US"},
 	"pm_card_bypassPendingInternational":                {brand: "visa", last4: "0278", funding: "credit", country: "IE"},
 
+	"pm_card_avsLine1Fail": {brand: "visa", last4: "0028", funding: "credit", country: "US"},
+	"pm_card_avsUnchecked": {brand: "visa", last4: "0044", funding: "credit", country: "US"},
+
 	"pm_card_us":            {brand: "visa", last4: "4242", funding: "credit", country: "US"},
 	"pm_card_ar":            {brand: "visa", last4: "0021", funding: "credit", country: "AR"},
 	"pm_card_br":            {brand: "visa", last4: "0002", funding: "credit", country: "BR"},
@@ -169,7 +172,7 @@ var testCards = map[string]testCard{
 var unsupportedCards = strings.Fields(`
 	pm_card_riskLevelHighest pm_card_highFraudDisputeScore pm_card_highEfwScore pm_card_radarDynamicRiskThreshold
 	pm_card_freeTrialAbuseBlock pm_card_adaptive3dsChallenge pm_card_cvcCheckFail pm_card_avsZipFail
-	pm_card_cvcCheckFailElevatedRisk pm_card_avsZipFailElevatedRisk pm_card_avsLine1Fail pm_card_avsFail pm_card_avsUnchecked
+	pm_card_cvcCheckFailElevatedRisk pm_card_avsZipFailElevatedRisk pm_card_avsFail
 	pm_card_createDispute pm_card_createDisputeProductNotReceived pm_card_createDisputeInquiry pm_card_createIssuerFraudRecord
 	pm_card_createMultipleDisputes pm_card_createCe3EligibleDispute pm_card_createComplianceDispute
 	pm_card_createMastercardComplianceDispute pm_card_createAutoRepresentmentEligibleDispute
@@ -189,7 +192,8 @@ func unknownPaymentMethod(pm, param string) *apiError {
 		known = known || strings.HasPrefix(pm, prefix)
 	}
 	if known {
-		return unsupportedValue(param, pm)
+		return fail(400, "invalid_request_error", "", param,
+			fmt.Sprintf("doppel's fake Stripe does not support %s=%s; use pm_card_visa for a payment that just succeeds", param, pm))
 	}
 	return fail(400, "invalid_request_error", "resource_missing", param, fmt.Sprintf("No such PaymentMethod: '%s'", pm))
 }
