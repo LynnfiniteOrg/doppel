@@ -64,3 +64,24 @@ func TestLongStreamsAreComplete(t *testing.T) {
 		t.Fatalf("%d deltas, last event %.200s", n, evs[len(evs)-1])
 	}
 }
+
+func TestMissingToolCallIDsKeepTheirOrder(t *testing.T) {
+	h := start(t, "")
+	call := func(ids string) string {
+		var out []string
+		for _, id := range strings.Split(ids, "") {
+			out = append(out, fmt.Sprintf(`{"id":%q,"type":"function","function":{"name":"f","arguments":"{}"}}`, id))
+		}
+		return strings.Join(out, ",")
+	}
+	for _, c := range []struct{ calls, answered, missing string }{
+		{"abc", "b", "a, c"}, {"cab", "a", "c, b"}, {"aba", "a", "b, a"},
+	} {
+		for _, next := range []string{"", `,{"role":"user","content":"x"}`} {
+			got := h.json("POST", "/v1/chat/completions", `{"model":"m","messages":[{"role":"assistant","tool_calls":[`+call(c.calls)+`]},{"role":"tool","tool_call_id":"`+c.answered+`","content":"r"}`+next+`]}`, 400)
+			if msg := path(got, "error", "message").(string); !strings.HasSuffix(msg, "Missing: "+c.missing) {
+				t.Errorf("%s without %s: %s", c.calls, c.answered, msg)
+			}
+		}
+	}
+}
