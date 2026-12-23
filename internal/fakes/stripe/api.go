@@ -269,6 +269,7 @@ func (f *Fake) lookup(id string) (object, bool) {
 }
 
 func (f *Fake) present(obj object, p map[string]any) (object, *apiError) {
+	defer f.onlyReading()()
 	out := f.render(obj)
 	for _, path := range strings_(p["expand"]) {
 		parts := strings.Split(path, ".")
@@ -291,18 +292,19 @@ func (f *Fake) expand(obj object, parts []string, path string) *apiError {
 	field := parts[0]
 	v, ok := obj[field]
 	if !ok {
-		if virtual := f.virtual(obj, field); virtual != nil {
-			obj[field] = virtual
-			v = virtual
-		} else {
+		if v, ok = f.virtual(obj, field); !ok {
 			return notExpandable(path)
 		}
+		obj[field] = v
 	}
 	switch x := v.(type) {
 	case nil:
 		return nil
 	case string:
 		target, ok := f.lookup(x)
+		if !ok && field == "coupon" {
+			target, ok = f.deletedCoupon(x)
+		}
 		if !ok {
 			return notExpandable(path)
 		}
@@ -321,9 +323,13 @@ func (f *Fake) expand(obj object, parts []string, path string) *apiError {
 		}
 		return f.expand(x, parts[1:], path)
 	case []any:
-		if field == "discounts" {
-			for i, id := range x {
-				d, ok := f.lookup(fmt.Sprint(id))
+		if field == "discounts" && obj["object"] != "checkout.session" {
+			for i, item := range x {
+				id, isID := item.(string)
+				if !isID {
+					continue
+				}
+				d, ok := f.lookup(id)
 				if !ok {
 					return notExpandable(path)
 				}
@@ -474,27 +480,27 @@ func (f *Fake) planOf(price object) any {
 	return plan
 }
 
-func (f *Fake) virtual(obj object, field string) any {
+func (f *Fake) virtual(obj object, field string) (any, bool) {
 	if obj["object"] == "checkout.session" && field == "line_items" {
 		stored := f.data.Objects[obj["id"].(string)]
 		items, _ := f.lineItems(stored)
 		l, _ := list("/v1/checkout/sessions/"+obj["id"].(string)+"/line_items", items, map[string]any{"limit": "100"})
-		return f.render(l)
+		return f.render(l), true
 	}
 	stored := f.data.Objects[str(obj, "id")]
 	switch {
 	case stored == nil:
 	case obj["object"] == "charge" && field == "refunds":
-		return f.refundsOf(str(obj, "id"))
+		return f.refundsOf(str(obj, "id")), true
 	case obj["object"] == "invoice" && field == "payments" && f.shape() >= basil:
-		return f.invoicePayments(stored)
+		return f.invoicePayments(stored), true
 	case obj["object"] == "invoice" && field == "confirmation_secret" && f.shape() >= basil:
-		return f.confirmationSecret(stored)
+		return f.confirmationSecret(stored), true
 	}
 	if obj["object"] == "customer" && field == "subscriptions" {
-		return f.customerSubscriptions(obj["id"].(string))
+		return f.customerSubscriptions(obj["id"].(string)), true
 	}
-	return nil
+	return nil, false
 }
 
 func jsonInt(v any) int64 {

@@ -41,6 +41,7 @@ type Fake struct {
 	conn             connectRequest
 	connectWebhook   string
 	versions         versioning
+	index            *readIndex
 }
 
 type data struct {
