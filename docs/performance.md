@@ -136,7 +136,7 @@ python scripts/bench-full-check.py "$work/before" "$work/after" \
   --before-project "$work/baseline/examples/booking" --after-project examples/booking
 ```
 
-Add `--config doppel.postgres.json` for PostgreSQL. Use `--control always` to run and verify three fresh forks per scenario, including the control. To time only the default scenario, add `--scenario default`. With controls off, to compare both builds with prewarmed forks, add `--before-pool 4 --after-pool 4` for two scenarios or set both sizes to 2 for one scenario. You can also set each store's parent directory with `--before-store-parent` and `--after-store-parent`. Report differences in storage or preparation alongside results. Snapshot creation is reported separately. The median with preparation includes the actual pool refill for each sample.
+Add `--config doppel.postgres.json` for PostgreSQL. Use `--control always` to run and verify three fresh forks per scenario, including the control, plus two more in a build with the [second clock](#the-second-clock). To time only the default scenario, add `--scenario default`. With controls off, to compare both builds with prewarmed forks, add `--before-pool 4 --after-pool 4` for two scenarios or set both sizes to 2 for one scenario. Double the size for a build with the second clock. You can also set each store's parent directory with `--before-store-parent` and `--after-store-parent`. Report differences in storage or preparation alongside results. Snapshot creation is reported separately. The median with preparation includes the actual pool refill for each sample.
 
 ## Individual workloads
 
@@ -166,7 +166,7 @@ python scripts/bench-scenario-requests.py "$work/before" "$work/after"
 
 Larger Booking runs can use several GiB of disk space and memory in the baseline. For a separate Linux RAM-backed trial, use `--scale 128 --store-parent /dev/shm` with `bench-history.mjs` if the filesystem has sufficient space. This produces 2,049,536 rows. Run both binaries on the same filesystem and report RAM-backed results separately. A prepared snapshot excludes the initial seed. It still incurs the cost of creating fresh forks unless a pool has been explicitly warmed.
 
-To measure checks using a prepared pool, pass `--pool` to `bench-history.mjs`. The script prepares four fresh forks per pair, including the warmup, and verifies that each check claims two. It reports the preparation time and disk usage separately. At scale 128, five measured pairs plus the warmup need about 11 GiB for the pool alone on a filesystem that copies each fork.
+To measure checks using a prepared pool, pass `--pool` to `bench-history.mjs`. The script prepares eight fresh forks per pair, including the warmup, and verifies that each check claims all the forks it needs: two, or four with the second clock. It reports the preparation time and disk usage separately. At scale 128, five measured pairs plus the warmup need about 22 GiB for the pool alone on a filesystem that copies each fork.
 
 ```sh
 node scripts/bench-history.mjs --scale 128 --iterations 5 --pool "$work/before" "$work/after"
