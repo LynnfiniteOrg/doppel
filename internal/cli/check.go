@@ -174,7 +174,8 @@ func renderChecks(w io.Writer, r *engine.CheckResult) {
 	fmt.Fprintf(w, "check: %s (%s)\n", verdict, ms(r.DurationMS))
 	renderCheckNotes(w, r)
 	if anyBlockedHosts(r) {
-		fmt.Fprintf(w, "  %s, listed by scenario below:\n    "+blockedMeaning+"\n", blockedCalls, "")
+		fmt.Fprintf(w, "  %s, listed by scenario below:\n", blockedCalls)
+		renderBlockedMeaning(w)
 	}
 	if r.Expectations == nil {
 		renderSummaryText(w, checkEffectiveSummary(r))

@@ -12,6 +12,11 @@ import (
 	"github.com/LynnfiniteOrg/doppel/internal/engine"
 )
 
+const (
+	textMeaning     = "\n    doppel may miss a change in these calls, and what follows a real reply wasn't tested. To test it, record the host with fakes.http (see docs/fakes/http.md).\n"
+	markdownMeaning = "\n\ndoppel may miss a change in these calls, and what follows a real reply wasn't tested. To test it, record the host with `fakes.http` (see `docs/fakes/http.md`).\n"
+)
+
 func blockedRun(calls map[string]int, hosts ...string) *engine.RunResult {
 	total := 0
 	for _, n := range calls {
@@ -57,11 +62,9 @@ func TestCheckNamesBlockedHostsWhenBehaviorIsTheSame(t *testing.T) {
 		blockedRun(map[string]int{bank: 1, maps: 1}, bank, maps),
 		blockedRun(map[string]int{bank: 1, maps: 3}, bank, maps), &diff.Report{Equal: true}))
 	wantOnce(t, rendered(renderCheck, r), "check: same behavior",
-		"  blocked calls to hosts doppel doesn't fake: api.bank.example:443 (1 call), maps.example:8080 (base 1 call, branch 3)\n    doppel can miss a change",
-		"wasn't tested", "(see docs/fakes/http.md)")
+		"  blocked calls to hosts doppel doesn't fake: api.bank.example:443 (1 call), maps.example:8080 (base 1 call, branch 3)\n", textMeaning)
 	wantOnce(t, rendered(renderCheckMarkdown, r), "**Same behavior.**",
-		"\n\n**Blocked calls to hosts doppel doesn't fake:** `api.bank.example:443` (1 call), `maps.example:8080` (base 1 call, branch 3).\n\ndoppel can miss a change",
-		"`fakes.http` (see `docs/fakes/http.md`)")
+		"\n\n**Blocked calls to hosts doppel doesn't fake:** `api.bank.example:443` (1 call), `maps.example:8080` (base 1 call, branch 3).\n", markdownMeaning)
 	if checkExit(r) != ExitOK {
 		t.Fatal("blocked hosts changed the exit code")
 	}
@@ -88,21 +91,24 @@ func TestCheckListsBlockedHostsByScenarioAndExplainsOnce(t *testing.T) {
 		blockedScenario("book", blockedRun(map[string]int{host: 1}, host), blockedRun(map[string]int{host: 1}, host), same),
 		blockedScenario("cancel", blockedRun(map[string]int{host: 2}, host), blockedRun(map[string]int{host: 2}, host), same),
 		blockedScenario("quiet", blockedRun(nil), blockedRun(nil), same), failed)
-	for _, s := range []string{rendered(renderCheck, r), rendered(renderCheckMarkdown, r)} {
-		wantOnce(t, s, "listed by scenario below", "doppel can miss a change", "(1 call)", "(2 calls)", "(base 4 calls)")
+	text, markdown := rendered(renderCheck, r), rendered(renderCheckMarkdown, r)
+	wantOnce(t, text, "\n  blocked calls to hosts doppel doesn't fake, listed by scenario below:"+textMeaning)
+	wantOnce(t, markdown, "\n**Blocked calls to hosts doppel doesn't fake** are listed by scenario below."+markdownMeaning)
+	for _, s := range []string{text, markdown} {
+		wantOnce(t, s, "(1 call)", "(2 calls)", "(base 4 calls)")
 		if n := strings.Count(s, host); n != 3 {
 			t.Fatalf("%s named %d times:\n%s", host, n, s)
 		}
 	}
 }
 
-func TestCheckLeavesOutBlockedHostsTheDiffAlreadyLists(t *testing.T) {
-	bank, ads := "api.bank.example:443", "ads.example:443"
-	call := map[string]any{"method": "CONNECT", "host": ads}
-	base, branch := blockedRun(map[string]int{bank: 1}, bank), blockedRun(map[string]int{ads: 1, bank: 1}, ads, bank)
-	finding := diff.Finding{Section: "blocked", Difference: map[string]any{"change": "only_in_b", "a": nil, "b": call}}
+func TestCheckKeepsBlockedTotalsNextToListedDifferences(t *testing.T) {
+	ads, gone := "ads.example:443", "gone.example:443"
+	call := func(host string) map[string]any { return map[string]any{"method": "CONNECT", "host": host} }
+	base, branch := blockedRun(map[string]int{ads: 1, gone: 1}, ads, gone), blockedRun(map[string]int{ads: 4}, ads)
+	finding := diff.Finding{Section: "blocked", Difference: map[string]any{"change": "only_in_b", "a": nil, "b": call(ads)}}
 	for name, d := range map[string]*diff.Report{
-		"plain":      {Blocked: []diff.ItemDiff{{Change: "only_in_b", B: call}}},
+		"plain":      {Blocked: []diff.ItemDiff{{Change: "only_in_b", B: call(ads)}, {Change: "only_in_a", A: call(gone)}}},
 		"unexpected": {Expectations: &diff.ExpectationResult{Unexpected: []diff.Finding{finding}}},
 		"expected":   {Expectations: &diff.ExpectationResult{AsExpected: true, Expected: []diff.ExpectedFinding{{Expectation: "ads", Finding: finding}}}},
 	} {
@@ -110,12 +116,27 @@ func TestCheckLeavesOutBlockedHostsTheDiffAlreadyLists(t *testing.T) {
 			s := blockedScenario("default", base, branch, d)
 			s.Expectations = d.Expectations
 			r := blockedCheck(s)
-			wantOnce(t, rendered(renderCheck, r), "doesn't fake: api.bank.example:443 (1 call)\n")
-			wantOnce(t, rendered(renderCheckMarkdown, r), "doesn't fake:** `api.bank.example:443` (1 call).\n")
-			s.Base, s.Branch = blockedRun(nil), blockedRun(map[string]int{ads: 1}, ads)
-			if text := rendered(renderCheck, blockedCheck(s)); strings.Contains(text, "doppel can miss a change") {
-				t.Fatalf("repeated a listed host:\n%s", text)
-			}
+			wantOnce(t, rendered(renderCheck, r), "doesn't fake: ads.example:443 (base 1 call, branch 4), gone.example:443 (base 1 call, branch 0)\n", textMeaning)
+			wantOnce(t, rendered(renderCheckMarkdown, r), "doesn't fake:** `ads.example:443` (base 1 call, branch 4), `gone.example:443` (base 1 call, branch 0).\n", markdownMeaning)
+		})
+	}
+}
+
+func TestFailedCheckStillNamesBlockedHosts(t *testing.T) {
+	host := "api.bank.example:443"
+	run := blockedRun(map[string]int{host: 1}, host)
+	for name, tc := range map[string]struct {
+		branch *engine.RunResult
+		d      *diff.Report
+		counts string
+	}{
+		"no diff":    {nil, nil, "(base 1 call)"},
+		"equal diff": {run, &diff.Report{Equal: true}, "(1 call)"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			s := engine.ScenarioCheckResult{Name: "default", Base: run, Branch: tc.branch, Diff: tc.d, Error: &engine.Error{Code: "scenario_timeout"}}
+			wantOnce(t, rendered(renderCheck, blockedCheck(s)), "FAILED, not a reliable comparison", host+" "+tc.counts, textMeaning)
+			wantOnce(t, rendered(renderCheckMarkdown, blockedCheck(s)), "**Check incomplete", "`"+host+"` "+tc.counts, markdownMeaning)
 		})
 	}
 }

@@ -265,15 +265,15 @@ Some bugs show only when requests share a time: a list that lost its tie-break, 
 
 ### Blocked hosts
 
-A call to a host without a fake is blocked, and `check` compares it like other calls. For HTTPS, doppel sees only the host, port, number and order of the calls. For plain HTTP it depends on the client: calls from Node look the same as HTTPS. So a change in what your app sends can go unnoticed. The caller gets an error instead of a reply, so what follows a successful call isn't tested either.
+A call to a host without a fake is blocked, and `check` compares it like other calls. How much doppel sees depends on the client. For HTTPS it's usually just the host, port, number and order of the calls. For plain HTTP, many clients also show the path and body, but others, such as Node's `fetch`, show no more than for HTTPS. So a change in what your app sends can go unnoticed. The caller gets an error instead of a reply, so what follows a successful call isn't tested either.
 
-That's why the text and Markdown output of `check` name each blocked host with its number of calls, even when both sides behave the same:
+That's why the text and Markdown output of `check` name each blocked host with its number of calls, even when both sides behave the same. The counts are totals, so they can include calls that are also listed as differences:
 
 ```text
 blocked calls to hosts doppel doesn't fake: api.bank.example:443 (1 call), api.maps.example:443 (base 1 call, branch 2)
 ```
 
-- Hosts already listed among the differences aren't repeated. At most five hosts are named per scenario. `blocked_hosts` in the JSON output has them all.
+- At most five hosts are named per scenario. `blocked_hosts` in the JSON output has them all.
 - The verdict and exit code don't change.
 - To test these calls, [record the host](fakes/http.md) with `fakes.http`.
 

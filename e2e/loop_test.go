@@ -307,14 +307,19 @@ func TestCheckNamesBlockedHostsWhenNothingChanged(t *testing.T) {
 	out, code := e.checkText("--base", base, "--code", branch)
 	if code != 0 || !strings.Contains(out, "check: same behavior") ||
 		!strings.Contains(out, "blocked calls to hosts doppel doesn't fake: api.bank.example:443 (1 call), maps.example:8080 (2 calls)\n") ||
-		!strings.Contains(out, "doppel can miss a change in what a blocked call sends.") {
+		!strings.Contains(out, "doppel may miss a change in these calls, and what follows a real reply wasn't tested.") {
 		t.Fatalf("exit %d:\n%s", code, out)
 	}
 	md, code := e.checkText("--base", base, "--code", branch, "--format", "markdown")
 	if code != 0 || !strings.HasPrefix(md, "**Same behavior.**") || !strings.Contains(md, "`api.bank.example:443` (1 call), `maps.example:8080` (2 calls).") {
 		t.Fatalf("exit %d:\n%s", code, md)
 	}
-	t.Logf("text:\n%s\nmarkdown:\n%s", out, md)
+	all, code := e.checkText("--base", base, "--code", branch, "--scenario", "all")
+	if code != 0 || strings.Count(all, "To test it, record the host with fakes.http (see docs/fakes/http.md).\n") != 1 || !strings.Contains(all, "listed by scenario below:\n") ||
+		!strings.Contains(all, "doppel doesn't fake: api.bank.example:443 (1 call), maps.example:8080 (2 calls)\n") {
+		t.Fatalf("exit %d:\n%s", code, all)
+	}
+	t.Logf("text:\n%s\nmarkdown:\n%s\nall:\n%s", out, md, all)
 }
 
 func TestCallsAreRecorded(t *testing.T) {

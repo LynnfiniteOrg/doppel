@@ -13,20 +13,18 @@ import (
 const (
 	maxBlockedHosts = 5
 	blockedCalls    = "blocked calls to hosts doppel doesn't fake"
-	blockedMeaning  = "doppel can miss a change in what a blocked call sends. The caller got an error instead of a reply, so what follows a successful call wasn't tested. To test it, record the host with %[1]sfakes.http%[1]s (see %[1]sdocs/fakes/http.md%[1]s)."
 )
 
+func blockedMeaning(code func(string) string) string {
+	return "doppel may miss a change in these calls, and what follows a real reply wasn't tested. To test it, record the host with " +
+		code("fakes.http") + " (see " + code("docs/fakes/http.md") + ")."
+}
+
 func blockedHostsText(v checkView, name func(string) string) string {
-	listed := v.blockedInDiff()
 	var hosts []string
 	for _, run := range []*engine.RunResult{v.base, v.branch} {
-		if run == nil {
-			continue
-		}
-		for _, host := range run.BlockedHosts {
-			if !listed[host] {
-				hosts = append(hosts, host)
-			}
+		if run != nil {
+			hosts = append(hosts, run.BlockedHosts...)
 		}
 	}
 	slices.Sort(hosts)
@@ -40,38 +38,6 @@ func blockedHostsText(v checkView, name func(string) string) string {
 		hosts[i] = name(host) + blockedCounts(v, host)
 	}
 	return strings.Join(hosts, ", ") + more
-}
-
-func (v checkView) blockedInDiff() map[string]bool {
-	listed := map[string]bool{}
-	if !v.showDiff() {
-		return listed
-	}
-	add := func(calls ...any) {
-		for _, call := range calls {
-			m, _ := call.(map[string]any)
-			if host, ok := m["host"].(string); ok {
-				listed[host] = true
-			}
-		}
-	}
-	if e := v.diff.Expectations; e != nil {
-		for _, f := range e.Unexpected {
-			if f.Section == outbound.Service {
-				add(f.Difference["a"], f.Difference["b"])
-			}
-		}
-		for _, f := range e.Expected {
-			if f.Section == outbound.Service {
-				add(f.Difference["a"], f.Difference["b"])
-			}
-		}
-		return listed
-	}
-	for _, d := range v.diff.Blocked {
-		add(d.A, d.B)
-	}
-	return listed
 }
 
 func blockedCounts(v checkView, host string) string {
@@ -108,6 +74,14 @@ func anyBlockedHosts(r *engine.CheckResult) bool {
 	})
 }
 
+func renderBlockedMeaning(w io.Writer) {
+	fmt.Fprintf(w, "    %s\n", blockedMeaning(terminalName))
+}
+
+func markdownBlockedMeaning(w io.Writer) {
+	fmt.Fprintf(w, "\n%s\n", blockedMeaning(markdownCodeSpan))
+}
+
 func renderBlockedHosts(w io.Writer, v checkView, explain bool) {
 	hosts := blockedHostsText(v, terminalName)
 	if hosts == "" {
@@ -115,7 +89,7 @@ func renderBlockedHosts(w io.Writer, v checkView, explain bool) {
 	}
 	fmt.Fprintf(w, "  %s: %s\n", blockedCalls, hosts)
 	if explain {
-		fmt.Fprintf(w, "    "+blockedMeaning+"\n", "")
+		renderBlockedMeaning(w)
 	}
 }
 
@@ -126,7 +100,7 @@ func markdownBlockedHosts(w io.Writer, v checkView, explain bool) {
 	}
 	fmt.Fprintf(w, "\n**B%s:** %s.\n", blockedCalls[1:], hosts)
 	if explain {
-		fmt.Fprintf(w, "\n"+blockedMeaning+"\n", "`")
+		markdownBlockedMeaning(w)
 	}
 }
 

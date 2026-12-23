@@ -191,7 +191,8 @@ func renderChecksMarkdown(w io.Writer, r *engine.CheckResult) {
 	}
 	markdownCheckWarnings(w, slices.DeleteFunc(slices.Clone(r.Warnings), func(warning string) bool { return saysScenarioError(r, warning) }))
 	if anyBlockedHosts(r) {
-		fmt.Fprintf(w, "\n**B%s** are listed by scenario below. "+blockedMeaning+"\n", blockedCalls[1:], "`")
+		fmt.Fprintf(w, "\n**B%s** are listed by scenario below.\n", blockedCalls[1:])
+		markdownBlockedMeaning(w)
 	}
 	if r.Expectations == nil {
 		if sum := checkEffectiveSummary(r); sum != nil && len(sum.Top) > 0 {
