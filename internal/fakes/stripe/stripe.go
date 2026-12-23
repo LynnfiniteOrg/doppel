@@ -421,6 +421,15 @@ func (f *Fake) updateIntent(id string, p map[string]any) (object, *apiError) {
 	if p["amount"] != nil && pi["status"] == "requires_capture" {
 		return nil, intentState(pi, "updated")
 	}
+	if pm := str(p, "payment_method"); pm != "" {
+		if !unconfirmed(pi) {
+			return nil, intentState(pi, "updated")
+		}
+		if _, _, err := f.cardFor(pm, "payment_method"); err != nil {
+			return nil, err
+		}
+		pi["payment_method"], pi["status"], pi["next_action"] = pm, "requires_confirmation", nil
+	}
 	for k, v := range options {
 		pi[k] = v
 	}

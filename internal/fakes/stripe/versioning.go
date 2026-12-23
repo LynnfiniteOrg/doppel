@@ -20,6 +20,7 @@ type versioning struct {
 	saved    string
 	restored bool
 	request  apiVersion
+	seen     []string
 	created  []string
 	at       string
 }
@@ -94,24 +95,30 @@ func (v apiVersion) warnings() []string {
 }
 
 func (f *Fake) noteVersion(version string) []string {
-	if f.data.APIVersion == "" {
-		f.data.APIVersion = version
+	if !slices.Contains(f.versions.seen, version) {
+		f.versions.seen = append(f.versions.seen, version)
 	}
-	if f.versions.saved == "" && !slices.Contains(f.data.APIVersions, version) {
-		f.data.APIVersions = append(f.data.APIVersions, version)
+	if f.versions.saved == "" {
+		f.data.APIVersion = max(f.data.APIVersion, version)
+		f.data.APIVersions = slices.Sorted(slices.Values(f.versions.seen))
 	}
-	if f.versions.set.shape != "" || len(f.data.APIVersions) < 2 {
+	if f.versions.set.shape != "" || len(f.data.APIVersions) < 2 && len(f.versions.seen) < 2 {
 		return nil
 	}
 	return []string{f.severalVersions()}
 }
 
 func (f *Fake) severalVersions() string {
-	versions := slices.Sorted(slices.Values(f.data.APIVersions))
+	versions := slices.Clone(f.versions.seen)
+	if len(f.data.APIVersions) > 1 {
+		versions = append(versions, f.data.APIVersions...)
+	}
+	slices.Sort(versions)
+	versions = slices.Compact(versions)
 	last := len(versions) - 1
 	took := "each webhook got the version of the call that caused it"
 	if f.versions.saved != "" {
-		took = "the fake Stripe took " + f.versions.saved + ", the first one it saw while the snapshot was made, for webhooks and calls without a version"
+		took = "the fake Stripe took " + f.versions.saved + ", the newest one it saw while the snapshot was made, for webhooks and calls without a version"
 	}
 	return fmt.Sprintf("the app calls Stripe with versions %s and %s, and nothing says which one your Stripe account uses; %s. Set fakes.stripe.api_version in doppel.json to your account's default version",
 		strings.Join(versions[:last], ", "), versions[last], took)
@@ -148,6 +155,8 @@ func (f *Fake) beginRequest(v apiVersion, sent bool) func() {
 		for _, id := range f.versions.created {
 			if obj := f.data.Objects[id]; obj != nil && sent {
 				obj[createdVersion] = v.asked
+			} else if obj != nil {
+				delete(obj, createdVersion)
 			}
 		}
 		f.versions.request, f.versions.created = apiVersion{}, nil
