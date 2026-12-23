@@ -209,7 +209,7 @@ By default `check` runs each scenario on both sides twice at once, with the cloc
 |---|---|---|
 | Booking, SQLite | 333 → 1435 ms | 401 → 2254 ms |
 | Booking, PostgreSQL | 500 → 2164 ms | 629 → 3550 ms |
-| App that waits 3 s to start | not measured | 3258 → 6683 ms |
+| App that waits 3 s to start | not measured | 3268 → 10356 ms |
 
 An app that spends its time waiting costs little extra when nothing differs. On a machine whose processors are already busy, expect up to twice the time. Commands in `run.setup` take turns in a checkout, so they run twice as often too. To go back to one clock, set `clock_step`.
 
