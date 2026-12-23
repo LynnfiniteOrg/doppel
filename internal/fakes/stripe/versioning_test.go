@@ -437,3 +437,11 @@ func TestDeclinedPaymentRecordsItsNewestShape(t *testing.T) {
 		t.Fatalf("the newest shape: %v", pi)
 	}
 }
+
+func TestHiddenFieldsAreRemovedAtEveryDepth(t *testing.T) {
+	inner := func() map[string]any { return map[string]any{hidden + "x": 1, "id": "a"} }
+	got := string(mustJSON(visible(map[string]any{hidden + "x": 1, "list": []any{inner(), []any{inner()}}, "one": map[string]any{"two": inner()}})))
+	if want := `{"list":[{"id":"a"},[{"id":"a"}]],"one":{"two":{"id":"a"}}}`; got != want {
+		t.Fatalf("%s, want %s", got, want)
+	}
+}
