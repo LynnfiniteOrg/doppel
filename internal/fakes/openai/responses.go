@@ -133,7 +133,7 @@ func (f *Fake) responsesRequest(m object) (*llm.Request, []any, *apiError) {
 			if name == "" {
 				return nil, nil, invalid(fmt.Sprintf("tools[%d].name", i), "Missing required parameter: 'tools[%d].name'.", i)
 			}
-			if e := checkStrict(model, tm["strict"], tm["parameters"], fmt.Sprintf("function '%s'", name), fmt.Sprintf("tools[%d].parameters", i)); e != nil {
+			if e := checkStrict(model, tm["strict"], tm["parameters"], fmt.Sprintf("function '%s'", name), fmt.Sprintf("tools[%d].parameters", i), "invalid_json_schema"); e != nil {
 				return nil, nil, e
 			}
 			req.Tools = append(req.Tools, llm.Tool{Name: name, Schema: schemaOf(tm["parameters"])})
@@ -169,7 +169,7 @@ func (f *Fake) responsesRequest(m object) (*llm.Request, []any, *apiError) {
 				if name == "" {
 					return nil, nil, invalid("text.format.name", "Missing required parameter: 'text.format.name'.")
 				}
-				if e := checkStrict(model, format["strict"], format["schema"], fmt.Sprintf("response_format '%s'", name), "text.format.schema"); e != nil {
+				if e := checkStrict(model, format["strict"], format["schema"], fmt.Sprintf("response_format '%s'", name), "text.format.schema", "invalid_json_schema"); e != nil {
 					return nil, nil, e
 				}
 				req.Format = llm.Format{Kind: "json_schema", Schema: schemaOf(format["schema"])}

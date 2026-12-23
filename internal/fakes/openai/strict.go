@@ -10,6 +10,9 @@ import (
 )
 
 const (
+	guide  = "guide"
+	linter = "linter"
+
 	strictGuide = "https://developers.openai.com/api/docs/guides/structured-outputs"
 	strictLint  = "https://github.com/openai/openai-python/blob/main/examples/check_job_inputs.py"
 
@@ -29,7 +32,7 @@ var (
 )
 
 var strictRules = []llm.StrictRule{
-	{Link: strictGuide + "#root-objects-must-not-be-anyof-and-must-be-an-object", Breaks: func(n *llm.StrictNode) string {
+	{Source: guide, Link: strictGuide + "#root-objects-must-not-be-anyof-and-must-be-an-object", Breaks: func(n *llm.StrictNode) string {
 		switch {
 		case n.Parent != nil || n.Has("$ref"):
 			return ""
@@ -40,7 +43,7 @@ var strictRules = []llm.StrictRule{
 		}
 		return ""
 	}},
-	{Link: strictGuide + "#some-type-specific-keywords-are-not-yet-supported", Breaks: func(n *llm.StrictNode) string {
+	{Source: guide, Link: strictGuide + "#some-type-specific-keywords-are-not-yet-supported", Breaks: func(n *llm.StrictNode) string {
 		if n.Has("allOf") && !n.Loose {
 			return "'allOf' is not permitted"
 		}
@@ -49,19 +52,19 @@ var strictRules = []llm.StrictRule{
 		}
 		return ""
 	}},
-	{Link: strictLint, Breaks: func(n *llm.StrictNode) string {
+	{Source: linter, Link: strictLint, Breaks: func(n *llm.StrictNode) string {
 		if n.Has("oneOf") && !n.Union && !n.Literal() && !n.Has("$ref", "anyOf") {
 			return "'oneOf' is not permitted"
 		}
 		return ""
 	}},
-	{Link: strictGuide + "#additionalproperties-false-must-always-be-set-in-objects", Breaks: func(n *llm.StrictNode) string {
+	{Source: guide, Link: strictGuide + "#additionalproperties-false-must-always-be-set-in-objects", Breaks: func(n *llm.StrictNode) string {
 		if plainObject(n) && n.Schema["additionalProperties"] != false {
 			return "'additionalProperties' is required to be supplied and to be false"
 		}
 		return ""
 	}},
-	{Link: strictGuide + "#all-fields-must-be-required", Breaks: func(n *llm.StrictNode) string {
+	{Source: guide, Link: strictGuide + "#all-fields-must-be-required", Breaks: func(n *llm.StrictNode) string {
 		if !plainObject(n) {
 			return ""
 		}
@@ -74,14 +77,14 @@ var strictRules = []llm.StrictRule{
 		}
 		return ""
 	}},
-	{Link: strictGuide + "#supported-properties", Breaks: func(n *llm.StrictNode) string {
+	{Source: guide, Link: strictGuide + "#supported-properties", Breaks: func(n *llm.StrictNode) string {
 		f, ok := n.Schema["format"].(string)
 		if ok && !n.Loose && n.Is("string") && !n.Literal() && !n.Has("$ref", "anyOf") && !slices.Contains(strictFormats, f) {
 			return fmt.Sprintf("'%s' is not a valid format", f)
 		}
 		return ""
 	}},
-	{Link: strictLint, Breaks: func(n *llm.StrictNode) string {
+	{Source: linter, Link: strictLint, Breaks: func(n *llm.StrictNode) string {
 		if n.Parent == nil || len(n.Types) > 0 || (n.Union && n.Has("const")) {
 			return ""
 		}
@@ -92,7 +95,7 @@ var strictRules = []llm.StrictRule{
 		}
 		return "schema must have a 'type' key"
 	}},
-	{Link: strictLint, Breaks: func(n *llm.StrictNode) string {
+	{Source: linter, Link: strictLint, Breaks: func(n *llm.StrictNode) string {
 		if n.Parent == nil || !n.Is("array") || n.Literal() || n.Has("$ref", "anyOf", "oneOf", "allOf", "not") {
 			return ""
 		}
@@ -104,13 +107,13 @@ var strictRules = []llm.StrictRule{
 		}
 		return ""
 	}},
-	{Link: strictLint, Breaks: func(n *llm.StrictNode) string {
+	{Source: linter, Link: strictLint, Breaks: func(n *llm.StrictNode) string {
 		if _, ok := n.Schema["properties"].(map[string]any); !ok && plainObject(n) && len(n.Types) == 1 && !n.Union {
 			return "object schema missing properties"
 		}
 		return ""
 	}},
-	{Link: strictLint, Breaks: func(n *llm.StrictNode) string {
+	{Source: linter, Link: strictLint, Breaks: func(n *llm.StrictNode) string {
 		if n.Union {
 			return ""
 		}
@@ -127,7 +130,7 @@ var strictRules = []llm.StrictRule{
 }
 
 var fineTunedRules = []llm.StrictRule{
-	{Link: strictGuide + "#some-type-specific-keywords-are-not-yet-supported", Breaks: func(n *llm.StrictNode) string {
+	{Source: guide, Link: strictGuide + "#some-type-specific-keywords-are-not-yet-supported", Breaks: func(n *llm.StrictNode) string {
 		if k := n.First("minLength", "maxLength", "pattern", "format", "minimum", "maximum", "multipleOf", "patternProperties", "minItems", "maxItems"); k != "" && !n.Loose {
 			return fmt.Sprintf("'%s' is not permitted for fine-tuned models", k)
 		}
@@ -140,7 +143,7 @@ func plainObject(n *llm.StrictNode) bool {
 }
 
 var strictLimits = []llm.StrictLimit{
-	{Link: strictGuide + "#objects-have-limitations-on-nesting-depth-and-size", Breaks: func(nodes []*llm.StrictNode) string {
+	{Source: guide, Link: strictGuide + "#objects-have-limitations-on-nesting-depth-and-size", Breaks: func(nodes []*llm.StrictNode) string {
 		properties := map[string]int{}
 		for _, n := range nodes {
 			if n.Is("object") && n.Level > strictLevels {
@@ -152,7 +155,7 @@ var strictLimits = []llm.StrictLimit{
 		}
 		return ""
 	}},
-	{Link: strictGuide + "#limitations-on-total-string-size", Breaks: func(nodes []*llm.StrictNode) string {
+	{Source: guide, Link: strictGuide + "#limitations-on-total-string-size", Breaks: func(nodes []*llm.StrictNode) string {
 		total := 0
 		for _, n := range nodes {
 			for _, k := range []string{"properties", "$defs", "definitions"} {
@@ -171,7 +174,7 @@ var strictLimits = []llm.StrictLimit{
 		}
 		return ""
 	}},
-	{Link: strictGuide + "#limitations-on-enum-size", Breaks: func(nodes []*llm.StrictNode) string {
+	{Source: guide, Link: strictGuide + "#limitations-on-enum-size", Breaks: func(nodes []*llm.StrictNode) string {
 		total := 0
 		for _, n := range nodes {
 			values, _ := n.Schema["enum"].([]any)
@@ -195,7 +198,7 @@ func characters(values []any) int {
 	return n
 }
 
-func checkStrict(model string, strict, schema any, what, param string) *apiError {
+func checkStrict(model string, strict, schema any, what, param string, code any) *apiError {
 	sc, ok := schema.(map[string]any)
 	if strict != true || !ok {
 		return nil
@@ -204,7 +207,7 @@ func checkStrict(model string, strict, schema any, what, param string) *apiError
 	if strings.HasPrefix(model, "ft:") {
 		rules = slices.Concat(strictRules, fineTunedRules)
 	}
-	broken := llm.CheckStrict(sc, rules, strictLimits)
+	broken := llm.CheckStrict(llm.StrictNodes(sc), rules, strictLimits)
 	if broken == nil {
 		return nil
 	}
@@ -212,7 +215,7 @@ func checkStrict(model string, strict, schema any, what, param string) *apiError
 	for i, k := range broken.Path {
 		at[i] = "'" + k + "'"
 	}
-	e := invalid(param, "Invalid schema for %s: In context=(%s), %s. See %s", what, strings.Join(at, ", "), broken.Msg, broken.Link)
-	e.code = "invalid_json_schema"
+	e := invalid(param, "Invalid schema for %s: In context=(%s), %s. See OpenAI's %s: %s", what, strings.Join(at, ", "), broken.Msg, broken.Source, broken.Link)
+	e.code = code
 	return e
 }

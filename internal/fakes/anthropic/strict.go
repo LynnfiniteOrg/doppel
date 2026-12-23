@@ -171,17 +171,24 @@ func unusualPattern(p string) string {
 	return ""
 }
 
-var definitionRef = regexp.MustCompile(`^#(?:/(?:\$defs|definitions)/([^/]+))?$`)
+var (
+	definitionRef  = regexp.MustCompile(`^#(?:/(?:\$defs|definitions)/([^/]+))?$`)
+	intoDefinition = regexp.MustCompile(`^#/(?:\$defs|definitions)/([^/]+)`)
+)
+
+func definitionName(token string) string {
+	if plain, err := url.PathUnescape(token); err == nil {
+		token = plain
+	}
+	return strings.NewReplacer("~1", "/", "~0", "~").Replace(token)
+}
 
 func brokenRecursion(nodes []*llm.StrictNode) string {
 	leads := map[string][]string{}
 	for _, n := range nodes {
 		ref, _ := n.Schema["$ref"].(string)
 		if m := definitionRef.FindStringSubmatch(ref); m != nil {
-			name, err := url.PathUnescape(m[1])
-			if err == nil {
-				leads[n.Part] = append(leads[n.Part], strings.NewReplacer("~1", "/", "~0", "~").Replace(name))
-			}
+			leads[n.Part] = append(leads[n.Part], definitionName(m[1]))
 		}
 	}
 	const open, done = 1, 2
@@ -235,11 +242,11 @@ func checkStrict(model string, tools []any, format map[string]any) *apiError {
 		}
 		strict++
 		if schema, ok := t["input_schema"].(map[string]any); ok {
-			schemas = append(schemas, strictSchema{fmt.Sprintf("tools.%d.custom.input_schema", i), schema})
+			schemas = append(schemas, strictSchema{fmt.Sprintf("tools.%d.custom.input_schema", i), used(llm.StrictNodes(schema))})
 		}
 	}
 	if schema, ok := format["schema"].(map[string]any); ok {
-		schemas = append(schemas, strictSchema{"output_config.format.schema", schema})
+		schemas = append(schemas, strictSchema{"output_config.format.schema", used(llm.StrictNodes(schema))})
 	}
 	earlier, later := modelAge(model)
 	rules := strictRules
@@ -247,7 +254,7 @@ func checkStrict(model string, tools []any, format map[string]any) *apiError {
 		rules = slices.Concat(strictRules, laterRules)
 	}
 	for _, s := range schemas {
-		if broken := llm.CheckStrict(s.schema, rules, recursionLimit); broken != nil {
+		if broken := llm.CheckStrict(s.nodes, rules, recursionLimit); broken != nil {
 			return invalid("%s: %s. See %s", strings.Join(append([]string{s.at}, broken.Path...), "."), broken.Msg, broken.Link)
 		}
 	}
@@ -262,9 +269,29 @@ func checkStrict(model string, tools []any, format map[string]any) *apiError {
 	return nil
 }
 
+func used(nodes []*llm.StrictNode) []*llm.StrictNode {
+	leads := map[string][]string{}
+	for _, n := range nodes {
+		ref, _ := n.Schema["$ref"].(string)
+		if m := intoDefinition.FindStringSubmatch(ref); m != nil {
+			leads[n.Part] = append(leads[n.Part], definitionName(m[1]))
+		}
+	}
+	reached := map[string]bool{"": true}
+	for queue := []string{""}; len(queue) > 0; queue = queue[1:] {
+		for _, next := range leads[queue[0]] {
+			if !reached[next] {
+				reached[next] = true
+				queue = append(queue, next)
+			}
+		}
+	}
+	return slices.DeleteFunc(nodes, func(n *llm.StrictNode) bool { return !reached[n.Part] })
+}
+
 type strictSchema struct {
-	at     string
-	schema map[string]any
+	at    string
+	nodes []*llm.StrictNode
 }
 
 var strictLimits = []struct {
@@ -281,7 +308,7 @@ var strictLimits = []struct {
 	{link: earlierModels + "#complexity-limits", earlier: true, breaks: func(schemas []strictSchema, _ int) string {
 		total := 0
 		for _, s := range schemas {
-			for _, n := range llm.StrictNodes(s.schema) {
+			for _, n := range s.nodes {
 				total += len(n.Optional())
 			}
 		}
@@ -290,7 +317,7 @@ var strictLimits = []struct {
 	{link: earlierModels + "#complexity-limits", earlier: true, breaks: func(schemas []strictSchema, _ int) string {
 		total := 0
 		for _, s := range schemas {
-			for _, n := range llm.StrictNodes(s.schema) {
+			for _, n := range s.nodes {
 				_, list := n.Schema["type"].([]any)
 				if n.Parent != nil && n.Key[0] == "properties" && (list || n.Has("anyOf")) {
 					total++

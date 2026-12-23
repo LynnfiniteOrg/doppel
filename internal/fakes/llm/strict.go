@@ -7,19 +7,22 @@ import (
 )
 
 type StrictRule struct {
+	Source string
 	Link   string
 	Breaks func(*StrictNode) string
 }
 
 type StrictLimit struct {
+	Source string
 	Link   string
 	Breaks func([]*StrictNode) string
 }
 
 type StrictError struct {
-	Path []string
-	Msg  string
-	Link string
+	Path   []string
+	Msg    string
+	Source string
+	Link   string
 }
 
 type StrictNode struct {
@@ -92,7 +95,7 @@ func StrictNodes(schema map[string]any) []*StrictNode {
 		default:
 			n.Part, n.Level = parent.Part, parent.Level
 			n.Union = parent.Union || key[0] == "anyOf"
-			if parent.Is("object") {
+			if parent.Is("object") && key[0] != "anyOf" {
 				n.Level++
 			}
 		}
@@ -130,18 +133,17 @@ func StrictNodes(schema map[string]any) []*StrictNode {
 	return out
 }
 
-func CheckStrict(schema map[string]any, rules []StrictRule, limits []StrictLimit) *StrictError {
-	nodes := StrictNodes(schema)
+func CheckStrict(nodes []*StrictNode, rules []StrictRule, limits []StrictLimit) *StrictError {
 	for _, n := range nodes {
 		for _, r := range rules {
 			if msg := r.Breaks(n); msg != "" {
-				return &StrictError{Path: n.Path(), Msg: msg, Link: r.Link}
+				return &StrictError{Path: n.Path(), Msg: msg, Source: r.Source, Link: r.Link}
 			}
 		}
 	}
 	for _, l := range limits {
 		if msg := l.Breaks(nodes); msg != "" {
-			return &StrictError{Msg: msg, Link: l.Link}
+			return &StrictError{Msg: msg, Source: l.Source, Link: l.Link}
 		}
 	}
 	return nil

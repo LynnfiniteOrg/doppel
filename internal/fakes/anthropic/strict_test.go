@@ -30,6 +30,9 @@ func TestStrictSchemas(t *testing.T) {
 		{in(`{"type":"string","pattern":"^(ab|c)[(?=\\d]{1,3}$"}`), ""},
 		{in(`{"type":"object","additionalProperties":false}`), ""},
 		{fmt.Sprintf(node, "#") + `}`, ""},
+		{`{"$defs":{"open":{"type":"object","properties":{"a":{"type":"integer","minimum":1}}},"loop":` + fmt.Sprintf(node, "#/$defs/loop") + `}},` + strings.TrimPrefix(in(`{"type":"string"}`), "{"), ""},
+		{`{"$defs":{"d":{"$ref":"#/$defs/open"},"open":{"type":"object"}},` + strings.TrimPrefix(in(`{"$ref":"#/$defs/d"}`), "{"), ".$defs.open: For 'object' type"},
+		{`{"$defs":{"a/b":{"type":"object","properties":{"q":{"type":"string"}}}},` + strings.TrimPrefix(in(`{"$ref":"#/$defs/a~1b/properties/q"}`), "{"), ".$defs.a/b: For 'object' type"},
 		{`{"$defs":{"d":` + in(`{"type":"string"}`) + `},"$ref":"#/$defs/d"}`, ""},
 
 		{`{"type":"object","properties":{"a":{"type":"string"}},"required":["a"]}`, ": For 'object' type, 'additionalProperties' must be explicitly set to false"},
@@ -85,7 +88,8 @@ func TestStrictRulesByModel(t *testing.T) {
 		status        int
 	}{
 		{"claude-opus-5-6", nullable, 400}, {"claude-opus-6", nullable, 400}, {"claude-opus-5-5", nullable, 200},
-		{"claude-haiku-4-5-20251001", nullable, 200}, {"claude-opus-5", nullable, 200}, {"other-model", nullable, 200},
+		{"claude-haiku-4-5-20251001", nullable, 200}, {"claude-opus-5", nullable, 200}, {"claude-opus-5-20260101", nullable, 200}, {"claude-opus-5-6-20261101", nullable, 400}, {"claude-3-5-sonnet-20241022", nullable, 200},
+		{"claude-opus-5-20260101", unions, 400}, {"claude-opus-5-6-20261101", unions, 200}, {"claude-3-5-sonnet-20241022", unions, 400}, {"other-model", nullable, 200},
 		{"claude-opus-5-6", example, 200},
 		{"claude-sonnet-5-5", optional, 400}, {"claude-sonnet-5-6", optional, 200}, {"claude-sonnet-5", many(24, `{"type":"string"}`, ""), 200},
 		{"claude-sonnet-5-5", unions, 400}, {"claude-sonnet-5-6", unions, 200}, {"claude-mythos-preview", unions, 400},
