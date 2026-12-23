@@ -1,7 +1,6 @@
 package ui
 
 import (
-	"bytes"
 	"context"
 	"crypto/rand"
 	"crypto/subtle"
@@ -24,16 +23,13 @@ import (
 //go:embed web/*
 var assets embed.FS
 
-const (
-	sessionCookieName = "doppel_ui_session"
-	launchHint        = "open the launch URL printed by doppel ui to authenticate"
-)
-
 var (
 	validEntityName = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$`)
 	assetTypes      = map[string]string{
-		"app.js":    "text/javascript; charset=utf-8",
-		"style.css": "text/css; charset=utf-8",
+		"index.html": "text/html; charset=utf-8",
+		"session.js": "text/javascript; charset=utf-8",
+		"app.js":     "text/javascript; charset=utf-8",
+		"style.css":  "text/css; charset=utf-8",
 	}
 )
 
@@ -128,7 +124,7 @@ func Serve(ctx context.Context, opts Options, ready func(Startup) error) error {
 			if ready == nil {
 				return nil
 			}
-			return ready(Startup{URL: "http://" + address + "/?token=" + a.token, Project: p.Config.Name, Config: absConfig, Dir: p.Config.Dir, Store: p.Store})
+			return ready(Startup{URL: "http://" + address + "/#token=" + a.token, Project: p.Config.Name, Config: absConfig, Dir: p.Config.Dir, Store: p.Store})
 		})
 }
 
@@ -136,18 +132,11 @@ func (a *app) tokenMatches(given string) bool {
 	return subtle.ConstantTimeCompare([]byte(given), []byte(a.token)) == 1
 }
 
-func (a *app) hasSessionAuth(r *http.Request) bool {
-	if a.tokenMatches(r.Header.Get("X-Doppel-Token")) {
-		return true
-	}
-	c, err := r.Cookie(sessionCookieName)
-	return err == nil && a.tokenMatches(c.Value)
-}
-
 func (a *app) routes() *http.ServeMux {
 	mux := http.NewServeMux()
 	for pattern, h := range map[string]http.HandlerFunc{
 		"GET /{$}":                        a.handleIndex,
+		"GET /session.js":                 a.handleAsset,
 		"GET /app.js":                     a.handleAsset,
 		"GET /style.css":                  a.handleAsset,
 		"GET /api/state":                  api(a.handleState),
@@ -183,48 +172,16 @@ func (a *app) routes() *http.ServeMux {
 func (a *app) handler(address string) http.Handler {
 	mux := a.routes()
 	return localhttp.Guard("local UI server", address, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		readOnly := r.Method == http.MethodGet || r.Method == http.MethodHead
-		if r.URL.Path == "/" && readOnly {
-			if qTok := r.URL.Query().Get("token"); qTok != "" {
-				if !a.tokenMatches(qTok) {
-					localhttp.Error(w, http.StatusUnauthorized, "invalid launch token")
-					return
-				}
-				http.SetCookie(w, &http.Cookie{Name: sessionCookieName, Value: a.token, Path: "/", HttpOnly: true, SameSite: http.SameSiteStrictMode})
-				http.Redirect(w, r, "/", http.StatusSeeOther)
-				return
-			}
-			if !a.hasSessionAuth(r) {
-				localhttp.Error(w, http.StatusUnauthorized, launchHint)
-				return
-			}
-		}
-		if strings.HasPrefix(r.URL.Path, "/api/") {
-			switch {
-			case !readOnly && !a.tokenMatches(r.Header.Get("X-Doppel-Token")):
-				localhttp.Error(w, http.StatusForbidden, "missing or invalid X-Doppel-Token")
-				return
-			case readOnly && !a.hasSessionAuth(r):
-				localhttp.Error(w, http.StatusUnauthorized, "missing or invalid session authentication")
-				return
-			}
+		if strings.HasPrefix(r.URL.Path, "/api/") && !a.tokenMatches(r.Header.Get("X-Doppel-Token")) {
+			localhttp.Error(w, http.StatusUnauthorized, "missing or invalid X-Doppel-Token; open the link printed by doppel ui")
+			return
 		}
 		mux.ServeHTTP(w, r)
 	}))
 }
 
 func (a *app) handleIndex(w http.ResponseWriter, r *http.Request) {
-	if !a.hasSessionAuth(r) {
-		localhttp.Error(w, http.StatusUnauthorized, launchHint)
-		return
-	}
-	b, err := assets.ReadFile("web/index.html")
-	if err != nil {
-		localhttp.Error(w, http.StatusNotFound, "asset unavailable")
-		return
-	}
-	w.Header().Set("Content-Type", "text/html; charset=utf-8")
-	_, _ = w.Write(bytes.Replace(b, []byte("__DOPPEL_TOKEN__"), []byte(a.token), 1))
+	localhttp.ServeAsset(w, assets, "index.html", assetTypes)
 }
 
 func (a *app) handleAsset(w http.ResponseWriter, r *http.Request) {

@@ -1,5 +1,5 @@
 (() => {
-  const TOKEN = document.querySelector('meta[name="doppel-token"]')?.content || "";
+  const session = window.doppelSession;
   const HTTP_METHODS = ["GET", "POST", "PUT", "PATCH", "DELETE"];
   const DIFF_SECTIONS = [
     ["database", "Database"],
@@ -75,12 +75,11 @@
 
   async function api(method, path, body) {
     const opts = { method, headers: {} };
-    if (TOKEN) opts.headers["X-Doppel-Token"] = TOKEN;
     if (body !== undefined) {
       opts.headers["Content-Type"] = "application/json";
       opts.body = JSON.stringify(body);
     }
-    const res = await fetch(path, opts);
+    const res = await session.request(path, opts);
     const data = await res.json().catch(() => ({}));
     if (!res.ok) throw new Error(data?.error?.message || `HTTP ${res.status}`);
     return data;
@@ -225,7 +224,7 @@
       state.data = await api("GET", "/api/state");
       renderAll();
     } catch (e) {
-      toast("Could not load state: " + e.message, "err");
+      if (session.active()) toast("Could not load state: " + e.message, "err");
     }
   }
 
@@ -3402,20 +3401,21 @@
     }
   }
 
-  function connectSSE() {
-    const es = new EventSource("/api/events");
-    es.addEventListener("connected", () => {
+  function showSignIn(show) {
+    if (show && $("modal").open) $("modal").close();
+    $("signin").hidden = !show;
+    $("workbench").hidden = show;
+  }
+
+  function onServerEvent(name, data) {
+    if (name === "connected") {
       $("sse-dot").className = "dot ok";
       $("sse-label").textContent = location.host;
-    });
-    es.addEventListener("job_update", (ev) => {
-      try { onJobUpdate(JSON.parse(ev.data)); } catch {}
-    });
-    es.addEventListener("state_changed", () => refreshState());
-    es.onerror = () => {
-      $("sse-dot").className = "dot err";
-      $("sse-label").textContent = "Reconnecting…";
-    };
+    } else if (name === "job_update") {
+      try { onJobUpdate(JSON.parse(data)); } catch {}
+    } else if (name === "state_changed") {
+      refreshState();
+    }
   }
 
   function init() {
@@ -3695,8 +3695,15 @@
       if (j) openJobModal(j);
     });
 
-    refreshState();
-    connectSSE();
+    session.start({
+      signedIn: () => { showSignIn(false); refreshState(); },
+      signedOut: () => showSignIn(true),
+      disconnected: () => {
+        $("sse-dot").className = "dot err";
+        $("sse-label").textContent = "Reconnecting…";
+      },
+      event: onServerEvent,
+    });
   }
 
   document.addEventListener("DOMContentLoaded", init);

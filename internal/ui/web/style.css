@@ -92,6 +92,10 @@ code, .mono { font-family: var(--mono); font-size: 12px; }
 .w-220 { max-width: 220px; }
 .w-270 { width: 270px; }
 
+.signin { max-width: 520px; margin: 18vh auto 0; padding: 0 24px; display: grid; gap: 12px; color: var(--graphite); }
+.signin h1 { color: var(--ink); font-size: 20px; }
+.signin h1 code { font-size: inherit; }
+
 .workbench {
   display: grid;
   grid-template-columns: 224px 1fr;

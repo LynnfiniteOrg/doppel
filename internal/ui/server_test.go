@@ -8,7 +8,6 @@ import (
 	"fmt"
 	"io"
 	"net/http"
-	"net/http/cookiejar"
 	"net/url"
 	"os"
 	"path/filepath"
@@ -101,26 +100,11 @@ func setupTestUI(t *testing.T) *testUIHandle {
 	if err != nil {
 		fail("parse launch url: %v", err)
 	}
-	jar, _ := cookiejar.New(nil)
-	client := &http.Client{Jar: jar}
-	resp, err := client.Get(st.URL)
-	if err != nil {
-		fail("GET launch url: %v", err)
+	token, ok := strings.CutPrefix(u.Fragment, "token=")
+	if !ok || len(token) != 64 || u.RawQuery != "" || u.Path != "/" {
+		fail("launch url must carry the token only after #: %q", st.URL)
 	}
-	body, _ := io.ReadAll(resp.Body)
-	_ = resp.Body.Close()
-	if resp.StatusCode != http.StatusOK {
-		fail("GET launch url status = %d", resp.StatusCode)
-	}
-	_, rest, found := strings.Cut(string(body), `<meta name="doppel-token" content="`)
-	if !found {
-		fail("missing injected csrf token in index.html")
-	}
-	token, _, ok := strings.Cut(rest, `"`)
-	if !ok || len(token) < 32 {
-		fail("invalid csrf token %q", token)
-	}
-	return &testUIHandle{baseURL: u.Scheme + "://" + u.Host, token: token, dir: dir, client: client, cancel: cancel, errCh: errCh}
+	return &testUIHandle{baseURL: u.Scheme + "://" + u.Host, token: token, dir: dir, client: &http.Client{}, cancel: cancel, errCh: errCh}
 }
 
 func send(t *testing.T, client *http.Client, method, target, token string, body any, headers map[string]string) reply {
@@ -181,24 +165,6 @@ func TestLoopbackOnly(t *testing.T) {
 func TestSecurityGuards(t *testing.T) {
 	h := setupTestUI(t)
 	defer h.close(t)
-	raw := &http.Client{}
-
-	for _, tc := range []struct {
-		name, method, path string
-	}{
-		{"unauthenticated root", http.MethodGet, "/"},
-		{"unauthenticated HEAD root", http.MethodHead, "/"},
-		{"unauthenticated state", http.MethodGet, "/api/state"},
-	} {
-		if r := send(t, raw, tc.method, h.baseURL+tc.path, "", nil, nil); r.code != http.StatusUnauthorized {
-			t.Fatalf("%s: expected 401, got %d", tc.name, r.code)
-		}
-	}
-	for _, probe := range []string{"/index.html", "//index.html"} {
-		if r := send(t, raw, http.MethodGet, h.baseURL+probe, "", nil, nil); r.code == http.StatusOK || strings.Contains(r.body, h.token) {
-			t.Fatalf("unauthenticated %s leaked page/token: status=%d", probe, r.code)
-		}
-	}
 
 	mustWrite(t, filepath.Join(h.dir, "package.json"), `{"name":"demo"}`)
 	expectFile := func(path string) any { return map[string]string{"path": path, "raw": `{"expect":[]}`} }
@@ -208,9 +174,9 @@ func TestSecurityGuards(t *testing.T) {
 		body                      any
 		want                      int
 	}{
-		{"missing token", http.MethodPut, "/api/config", "", nil, map[string]string{"raw": "{}"}, http.StatusForbidden},
-		{"cross-origin", http.MethodGet, "/api/state", "", map[string]string{"Origin": "http://evil.example"}, nil, http.StatusForbidden},
-		{"cross-site fetch", http.MethodGet, "/api/state", "", map[string]string{"Sec-Fetch-Site": "cross-site"}, nil, http.StatusForbidden},
+		{"missing token", http.MethodPut, "/api/config", "", nil, map[string]string{"raw": "{}"}, http.StatusUnauthorized},
+		{"cross-origin", http.MethodGet, "/api/state", h.token, map[string]string{"Origin": "http://evil.example"}, nil, http.StatusForbidden},
+		{"cross-site fetch", http.MethodGet, "/api/state", h.token, map[string]string{"Sec-Fetch-Site": "cross-site"}, nil, http.StatusForbidden},
 		{"path traversal", http.MethodPut, "/api/expectations/file", h.token, nil, expectFile("../escape.json"), http.StatusBadRequest},
 		{"overwrite doppel.json", http.MethodPut, "/api/expectations/file", h.token, nil, expectFile("doppel.json"), http.StatusBadRequest},
 		{"hidden path", http.MethodPut, "/api/expectations/file", h.token, nil, expectFile(".git/config.json"), http.StatusBadRequest},
@@ -357,7 +323,12 @@ func TestConfigScenarioAndExpectAPI(t *testing.T) {
 
 func TestGracefulShutdownWithOpenSSE(t *testing.T) {
 	h := setupTestUI(t)
-	sseResp, err := h.client.Get(h.baseURL + "/api/events")
+	req, err := http.NewRequest(http.MethodGet, h.baseURL+"/api/events", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	req.Header.Set("X-Doppel-Token", h.token)
+	sseResp, err := h.client.Do(req)
 	if err != nil {
 		h.cancel()
 		t.Fatalf("GET /api/events: %v", err)
@@ -388,35 +359,21 @@ func TestGracefulShutdownWithOpenSSE(t *testing.T) {
 	}
 }
 
-func TestSecurityHeadersCookiesAndTargetGuards(t *testing.T) {
+func TestSecurityHeadersAndTargetGuards(t *testing.T) {
 	h := setupTestUI(t)
 	defer h.close(t)
 
-	noRedirect := &http.Client{CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
-	launchResp, err := noRedirect.Get(h.baseURL + "/?token=" + h.token)
+	launchResp, err := h.client.Get(h.baseURL + "/")
 	if err != nil {
 		t.Fatal(err)
 	}
 	_ = launchResp.Body.Close()
-	if launchResp.StatusCode != http.StatusSeeOther || launchResp.Header.Get("Location") != "/" {
-		t.Fatalf("launch redirect = %d %q", launchResp.StatusCode, launchResp.Header.Get("Location"))
-	}
 	csp := launchResp.Header.Get("Content-Security-Policy")
 	for _, directive := range []string{"default-src 'self'", "script-src 'self'", "style-src 'self'", "connect-src 'self'", "frame-ancestors 'none'", "base-uri 'none'"} {
 		if !strings.Contains(csp, directive) {
 			t.Errorf("CSP %q missing %q", csp, directive)
 		}
 	}
-	var sessCookie *http.Cookie
-	for _, c := range launchResp.Cookies() {
-		if c.Name == sessionCookieName {
-			sessCookie = c
-		}
-	}
-	if sessCookie == nil || !sessCookie.HttpOnly || sessCookie.SameSite != http.SameSiteStrictMode {
-		t.Fatalf("unexpected session cookie: %+v", sessCookie)
-	}
-
 	dir := t.TempDir()
 	cfgPath := filepath.Join(dir, "doppel.json")
 	mustWrite(t, cfgPath, testConfig)
