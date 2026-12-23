@@ -21,6 +21,7 @@ type versioning struct {
 	restored bool
 	request  apiVersion
 	seen     []string
+	notes    []string
 	created  []string
 	at       string
 }

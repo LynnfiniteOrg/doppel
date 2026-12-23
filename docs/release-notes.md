@@ -22,7 +22,9 @@ Some requests are refused, as on real Stripe:
 | If your app sends | From | Do this instead |
 |---|---|---|
 | A payment intent to confirm, without a `return_url` | `2023-08-16` | Send `return_url`, or `automatic_payment_methods[allow_redirects]=never` |
-| `coupon` on a subscription or customer | `2025-03-31.basil` | Send `discounts` on the subscription |
+| `coupon` on a subscription | `2025-03-31.basil` | Send `discounts` |
+| `coupon` or `promotion_code` on a customer | Every version | Send `discounts` on the subscription. Before, doppel ignored it |
+| `billing_mode[flexible][proration_discounts]=itemized` | Every version | doppel doesn't support it. Leave it out, or send `included` |
 | `ui_mode=hosted` to Checkout | `2026-03-25.dahlia` | Send `hosted_page` |
 | `payment_method_types` to a payment intent or Checkout | `2026-09-30.endive` | Leave it out, or send `allowed_payment_method_types` |
 

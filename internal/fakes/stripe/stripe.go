@@ -159,7 +159,7 @@ func (f *Fake) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 	raw, _ := io.ReadAll(r.Body)
 	reqBody := record.Body(r.Header.Get("Content-Type"), raw)
-	params, _ := reqBody.(map[string]any)
+	params, _ := copyValue(reqBody).(map[string]any)
 	if params == nil {
 		params = map[string]any{}
 	}
@@ -176,7 +176,7 @@ func (f *Fake) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 	if q, ok := query.(map[string]any); ok && (r.Method == "GET" || r.Method == "DELETE") {
 		for k, v := range q {
-			params[k] = v
+			params[k] = copyValue(v)
 		}
 	}
 	key := ""
@@ -197,6 +197,7 @@ func (f *Fake) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	endRequest := f.beginRequest(version, strings.TrimSpace(r.Header.Get("Stripe-Version")) != "")
 	acting, status, body, newest, replayed := f.answerAs(r.Header.Get("Stripe-Account"), r.Header.Get("Authorization"), r.Method, r.URL.Path, params, key)
 	endRequest()
+	warnings = append(warnings, f.takeNotes()...)
 	f.recorded = nil
 	f.mu.Unlock()
 	if acting != "" {
@@ -248,7 +249,7 @@ func (f *Fake) route(method, path string, p map[string]any) (object, *apiError) 
 	case resource == "payment_intents" && len(rest) == 2 && rest[1] == "confirm" && method == "POST":
 		return f.requestConfirmation(rest[0], p)
 	case resource == "payment_intents" && len(rest) == 2 && rest[1] == "cancel" && method == "POST":
-		return f.cancelIntent(rest[0], p)
+		return f.requestCancellation(rest[0], p)
 	case resource == "payment_intents" && len(rest) == 2 && rest[1] == "capture" && method == "POST":
 		return f.captureIntent(rest[0], p)
 	case resource == "charges" && len(rest) == 1 && method == "GET":
@@ -424,6 +425,9 @@ func (f *Fake) updateIntent(id string, p map[string]any) (object, *apiError) {
 	if err != nil {
 		return nil, err
 	}
+	if choosesMethods(p) && !unconfirmed(pi) {
+		return nil, intentState(pi, "updated")
+	}
 	if len(options) > 0 && !unconfirmed(pi) {
 		return nil, intentState(pi, "updated")
 	}
@@ -438,6 +442,9 @@ func (f *Fake) updateIntent(id string, p map[string]any) (object, *apiError) {
 			return nil, err
 		}
 		pi["payment_method"], pi["status"], pi["next_action"] = pm, "requires_confirmation", nil
+	}
+	if choosesMethods(p) {
+		useChosenMethods(pi)
 	}
 	for k, v := range options {
 		pi[k] = v

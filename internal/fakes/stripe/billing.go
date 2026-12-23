@@ -847,6 +847,13 @@ func (f *Fake) createSession(p map[string]any) (object, *apiError) {
 	if err := f.applyCheckoutExtras(s, extras); err != nil {
 		return nil, err
 	}
+	if mode == "payment" && jsonInt(s["amount_total"]) > 0 && !f.since(v2022Aug) {
+		pi, err := f.sessionIntent(s, customer)
+		if err != nil {
+			return nil, err
+		}
+		s["payment_intent"] = pi["id"]
+	}
 	f.data.Objects[s["id"].(string)] = s
 	return s, nil
 }
@@ -908,6 +915,11 @@ func (f *Fake) expireSession(id string, p map[string]any) (object, *apiError) {
 			fmt.Sprintf(`Only Checkout Sessions with a status in ["open"] can be expired. This Checkout Session has a status of "%s".`, s["status"]))
 	}
 	s["status"] = "expired"
+	if pi := f.data.Objects[str(s, "payment_intent")]; pi != nil {
+		if _, err := f.cancelIntent(pi["id"].(string), nil); err != nil {
+			return nil, err
+		}
+	}
 	f.emit("checkout.session.expired", s)
 	return s, nil
 }
@@ -950,22 +962,9 @@ func (f *Fake) completeSession(s object, v visitor) *apiError {
 			after = f.invoicePayment(s, nil)
 			break
 		}
-		pid := mapParam(s, hidden+"payment_intent_data")
-		params := map[string]any{"amount": s["amount_total"], "currency": s["currency"], "customer": customer,
-			"metadata": metadataOrEmpty(pid), "description": str(pid, "description")}
-		for k := range intentConnectSpec {
-			if v, ok := pid[k]; ok {
-				params[k] = v
-			}
-		}
-		pi, err := f.createIntent(params)
+		pi, err := f.sessionIntent(s, customer)
 		if err != nil {
 			return err
-		}
-		for _, k := range []string{"receipt_email", "statement_descriptor"} {
-			if v := str(pid, k); v != "" {
-				pi[k] = v
-			}
 		}
 		if pi, err = f.confirmIntent(pi["id"].(string), map[string]any{"payment_method": pmID}); err != nil {
 			return err
@@ -1520,6 +1519,7 @@ func (f *Fake) updateSubscription(id string, p map[string]any) (object, *apiErro
 	}
 	var paid []func()
 	if len(prorations) > 0 {
+		f.noteFlexibleBilling(sub)
 		inv, due := f.newProrationInvoice(sub, prorations)
 		sub["latest_invoice"] = inv["id"]
 		pay, err := f.payInvoice(sub, inv, due, unpaid)
@@ -1718,8 +1718,12 @@ func (f *Fake) serveHosted(w http.ResponseWriter, r *http.Request, recorded chan
 	location, apiErr := f.hosted(r.Method, page, id, r.URL.Query())
 	endPage()
 	end()
+	call.APIVersionWarnings = f.takeNotes()
 	f.recorded = nil
 	f.mu.Unlock()
+	for _, w := range call.APIVersionWarnings {
+		f.rec.Warn("fake Stripe", w)
+	}
 	if apiErr != nil {
 		body := writeJSON(w, apiErr.status, apiErr.body)
 		call.Status = apiErr.status

@@ -92,19 +92,20 @@ Tests check the answers of all 35 versions against [Stripe's OpenAPI files](http
 
 | From | Change |
 |---|---|
-| `2022-08-01` | Checkout in `payment` mode creates a customer only if needed (`customer_creation` defaults to `if_required`) |
-| `2022-11-15` | Checkout refuses `subscription_data[items]` |
-| `2023-08-16` | Payment intents take automatic payment methods by default. Confirming one needs a `return_url`, unless you send `off_session=true`, `automatic_payment_methods[allow_redirects]=never`, `payment_method_types` or `allowed_payment_method_types`. `error_on_requires_action` needs one of the last two. Checkout `payment_method_collection` defaults to `if_required` in `payment` mode |
+| `2022-08-01` | Checkout in `payment` mode creates its payment intent when the customer pays, not with the session, and creates a customer only if needed (`customer_creation` defaults to `if_required`); it refuses `subscription_data[items]` |
+| `2023-08-16` | Payment intents take automatic payment methods by default. Confirming one needs a `return_url`, unless you send `off_session=true`, `automatic_payment_methods[allow_redirects]=never`, `payment_method_types` or `allowed_payment_method_types`. These two also count when you send them on an update or on the confirmation; Stripe's pages don't say that outright. `error_on_requires_action` needs one of them. Checkout `payment_method_collection` defaults to `if_required` in `payment` mode |
 | `2023-10-16` | A connected account's statement descriptor is filled from its business name, URL or person's name |
 | `2024-04-10` | `capture_method` defaults to `automatic_async`; products refuse `features` |
-| `2025-03-31.basil` | Cancelling a hold or capturing part of it makes no refund and no `charge.refunded`; Checkout creates the subscription after the payment; subscriptions and customers refuse `coupon` (use `discounts` on subscriptions); lists refuse `expand[]=total_count` |
-| `2025-09-30.clover` | New subscriptions are `flexible`, unless you send `billing_mode[type]=classic`. The fake only shows the mode: it bills both like `classic` |
+| `2025-03-31.basil` | Cancelling a hold or capturing part of it makes no refund, no `charge.refunded` and no `charge.refund.updated`; a cancelled hold's `amount_captured` is `0`, not `null`; Checkout creates the subscription after the payment; subscriptions and customers refuse `coupon` (use `discounts` on subscriptions); lists refuse `expand[]=total_count` |
+| `2025-09-30.clover` | New subscriptions are `flexible`, unless you send `billing_mode[type]=classic`. The fake only shows the mode: it bills both like `classic`, and a run warns when a change to a `flexible` subscription is billed. `billing_mode[flexible][proration_discounts]=itemized` is refused |
 | `2026-03-25.dahlia` | Checkout refuses `ui_mode=hosted`, use `hosted_page` |
 | `2026-09-30.endive` | Payment intents and Checkout refuse `payment_method_types`, use `allowed_payment_method_types` |
 
 A session's or payment's own version decides what happens on its hosted page. A parameter Stripe added later is accepted in every version. An upgrade across one of these dates can be a real difference, and `check` reports it.
 
-Not covered: before `2022-08-01`, Stripe created a Checkout Session's payment intent with the session. The fake always creates it when the customer pays.
+Before `2022-08-01`, a Checkout Session's payment intent can't be confirmed or cancelled directly. Expiring the session cancels it.
+
+`coupon` and `promotion_code` on a customer aren't supported in any version. Before `2025-03-31.basil` the error says that it's doppel's limit.
 
 ## Test cards
 
@@ -139,7 +140,7 @@ With `capture_method=manual` (or `payment_method_options[card][capture_method]=m
 
 - `POST /v1/payment_intents/{id}/capture` takes all of it, or `amount_to_capture`. A payment can be captured once, and the rest is released. Transfers and application fees are made at capture, and never exceed the captured amount. `final_capture=false` is refused.
 - `POST /v1/payment_intents/{id}/cancel` releases the hold.
-- Releasing money makes no refund and no refund event since API version [`2025-03-31.basil`](https://docs.stripe.com/changelog/basil/2025-03-31/remove-refund-from-partial-capture-and-payment-cancellation-flow). With an older version, it makes a refund and sends `charge.refunded`.
+- Releasing money makes no refund and no refund event since API version [`2025-03-31.basil`](https://docs.stripe.com/changelog/basil/2025-03-31/remove-refund-from-partial-capture-and-payment-cancellation-flow). With an older version, it makes a refund and sends `charge.refunded` and `charge.refund.updated`.
 - Capturing in any other status, confirming a held payment, or changing its amount gives `400 payment_intent_unexpected_state`. Capturing too much gives `400 amount_too_large`. Refunding a held payment is refused; cancel it.
 - Holds don't expire. Checkout's `payment_intent_data[capture_method]` is refused.
 

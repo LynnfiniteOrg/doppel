@@ -8,7 +8,7 @@ import (
 	"strings"
 )
 
-var billingModeSpec = spec{"type": nil, "flexible": free}
+var billingModeSpec = spec{"type": nil, "flexible": spec{"proration_discounts": nil}}
 
 var subscriptionDataSpec = spec{"trial_period_days": nil, "metadata": free, "description": nil,
 	"trial_from_plan": nil, "billing_mode": billingModeSpec, "items": []spec{{"plan": nil, "quantity": nil}}}

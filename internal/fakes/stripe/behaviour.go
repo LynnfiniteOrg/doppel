@@ -11,6 +11,7 @@ const (
 	mayRedirectKey  = hidden + "may_redirect"
 	billingModeKey  = hidden + "billing_mode"
 	releasedKey     = hidden + "released"
+	sessionKey      = hidden + "checkout_session"
 	listTotalKey    = hidden + "total"
 	returnURLNotice = "This PaymentIntent is configured to accept payment methods enabled in your Dashboard. Because some of these payment methods might redirect your customer off of your page, you must provide a `return_url`. If you don't want to accept redirect-based payment methods, set `automatic_payment_methods[enabled]` to `true` and `automatic_payment_methods[allow_redirects]` to `never` when creating Setup Intents and Payment Intents."
 )
@@ -42,10 +43,12 @@ func (f *Fake) adaptParams(method, path string, p map[string]any) *apiError {
 	case "products":
 		return f.adaptProduct(p)
 	case "customers":
-		if len(parts) <= 3 && f.since(basil) {
+		if len(parts) <= 3 {
 			for _, k := range []string{"coupon", "promotion_code"} {
-				if _, ok := p[k]; ok {
+				if v, ok := p[k]; ok && f.since(basil) {
 					return unknownParam(k)
+				} else if ok && v != "" {
+					return unsupportedValue(k, fmt.Sprint(v))
 				}
 			}
 		}
@@ -88,7 +91,7 @@ func (f *Fake) adaptSubscription(p map[string]any) *apiError {
 }
 
 func (f *Fake) adaptSession(p map[string]any) *apiError {
-	if items := mapParam(p, "subscription_data")["items"]; items != nil && f.since(v2022Nov) {
+	if items := mapParam(p, "subscription_data")["items"]; items != nil && f.since(v2022Aug) {
 		return unknownParam("subscription_data[items]")
 	}
 	switch ui := str(p, "ui_mode"); {
@@ -150,7 +153,9 @@ func (f *Fake) requestIntent(p map[string]any) (object, *apiError) {
 	amount, _ := integer(p["amount"])
 	if automatic != nil {
 		p["automatic_payment_methods"] = automatic
-		p[mayRedirectKey] = automatic["allow_redirects"] != "never" && f.since(v2023Aug)
+		if f.since(v2023Aug) {
+			p[mayRedirectKey] = automatic["allow_redirects"] != "never"
+		}
 	}
 	if str(p, "confirm") == "true" && amount > 0 && str(p, "currency") != "" && str(p, "payment_method") != "" {
 		if _, _, err := f.cardFor(str(p, "payment_method"), "payment_method"); err != nil {
@@ -163,8 +168,21 @@ func (f *Fake) requestIntent(p map[string]any) (object, *apiError) {
 	return f.createIntent(p)
 }
 
+func choosesMethods(p map[string]any) bool {
+	return p["payment_method_types"] != nil || p["allowed_payment_method_types"] != nil
+}
+
+func useChosenMethods(pi object) {
+	delete(pi, mayRedirectKey)
+	delete(pi, "automatic_payment_methods")
+}
+
 func (f *Fake) requestConfirmation(id string, p map[string]any) (object, *apiError) {
-	if pi, err := f.get("pi", "payment_intent", id); err == nil && unconfirmed(pi) && (str(p, "payment_method") != "" || pi["payment_method"] != nil) {
+	pi, err := f.get("pi", "payment_intent", id)
+	if err == nil && f.openSession(pi) {
+		return nil, fail(400, "invalid_request_error", "", "", "You cannot confirm this PaymentIntent because it was created by a Checkout Session. The customer confirms it on the Checkout page.")
+	}
+	if err == nil && unconfirmed(pi) && (str(p, "payment_method") != "" || pi["payment_method"] != nil) {
 		link := str(p, "return_url")
 		if link == "" {
 			link = str(pi, returnURLKey)
@@ -174,9 +192,13 @@ func (f *Fake) requestConfirmation(id string, p map[string]any) (object, *apiErr
 				return nil, err
 			}
 		}
-		_, known := pi[mayRedirectKey]
-		if err := f.checkConfirmation(p, known, pi[mayRedirectKey] == true, link); err != nil {
+		_, automatic := pi[mayRedirectKey]
+		automatic = automatic && !choosesMethods(p)
+		if err := f.checkConfirmation(p, automatic, automatic && pi[mayRedirectKey] == true, link); err != nil {
 			return nil, err
+		}
+		if choosesMethods(p) {
+			useChosenMethods(pi)
 		}
 	}
 	return f.confirmIntent(id, p)
@@ -206,10 +228,71 @@ func (f *Fake) releaseHold(charge object, amount int64) {
 	charge["amount_refunded"], charge[releasedKey] = amount, amount
 	charge["refunded"] = amount == jsonInt(charge["amount"])
 	f.emit("charge.refunded", charge)
+	f.emit("charge.refund.updated", refund)
+}
+
+func (f *Fake) openSession(pi object) bool {
+	s := f.data.Objects[str(pi, sessionKey)]
+	return s != nil && s["status"] == "open"
+}
+
+func (f *Fake) requestCancellation(id string, p map[string]any) (object, *apiError) {
+	if pi, err := f.get("pi", "payment_intent", id); err == nil && f.openSession(pi) {
+		return nil, fail(400, "invalid_request_error", "", "", "You cannot cancel this PaymentIntent because it was created by a Checkout Session. Expire the Checkout Session instead.")
+	}
+	return f.cancelIntent(id, p)
+}
+
+func (f *Fake) sessionIntent(s object, customer string) (object, *apiError) {
+	if pi := f.data.Objects[str(s, "payment_intent")]; pi != nil {
+		pi["amount"], pi["customer"] = s["amount_total"], nullable(customer)
+		return pi, nil
+	}
+	pid := mapParam(s, hidden+"payment_intent_data")
+	params := map[string]any{"amount": s["amount_total"], "currency": s["currency"], "customer": customer,
+		"metadata": copyValue(metadataOrEmpty(pid)), "description": str(pid, "description")}
+	for k := range intentConnectSpec {
+		if v, ok := pid[k]; ok {
+			params[k] = v
+		}
+	}
+	pi, err := f.createIntent(params)
+	if err != nil {
+		return nil, err
+	}
+	for _, k := range []string{"receipt_email", "statement_descriptor"} {
+		if v := str(pid, k); v != "" {
+			pi[k] = v
+		}
+	}
+	pi[sessionKey] = s["id"]
+	return pi, nil
+}
+
+func (f *Fake) takeNotes() []string {
+	notes := f.versions.notes
+	f.versions.notes = nil
+	return notes
+}
+
+func (f *Fake) noteFlexibleBilling(sub object) {
+	if subscriptionMode(sub) == "flexible" {
+		f.versions.notes = append(f.versions.notes, "the app changed a subscription whose billing_mode is flexible, and the fake Stripe billed the change like classic; on real Stripe the amounts, the invoice and the billing date can differ")
+	}
 }
 
 func (f *Fake) billingMode(p map[string]any, prefix string) (string, *apiError) {
 	given := mapParam(p, "billing_mode")
+	if flexible, ok := given["flexible"]; ok {
+		name := prefix + "[flexible]"
+		if str(given, "type") != "flexible" {
+			return "", fail(400, "invalid_request_error", "", name, "You can only use `"+name+"` when `"+prefix+"[type]` is `flexible`.")
+		}
+		options, _ := flexible.(map[string]any)
+		if v := str(options, "proration_discounts"); v != "" && v != "included" {
+			return "", unsupportedValue(name+"[proration_discounts]", v)
+		}
+	}
 	if given == nil {
 		if f.since(clover) {
 			return "flexible", nil

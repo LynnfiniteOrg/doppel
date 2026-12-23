@@ -113,7 +113,12 @@ func init() {
 		{basil, "invoice", oldInvoice},
 		{basil, "line_item", oldLine},
 		{basil, "payment_intent", func(f *Fake, out, stored object) { out["invoice"] = f.invoiceOf("payment_intent", stored) }},
-		{basil, "charge", func(f *Fake, out, stored object) { out["invoice"] = f.invoiceOf("charge", stored) }},
+		{basil, "charge", func(f *Fake, out, stored object) {
+			out["invoice"] = f.invoiceOf("charge", stored)
+			if stored[releasedKey] != nil && stored["captured"] == false {
+				out["amount_captured"] = nil
+			}
+		}},
 		{basil, "price", func(_ *Fake, out, _ object) {
 			if recurring, ok := out["recurring"].(object); ok {
 				recurring["aggregate_usage"] = nil

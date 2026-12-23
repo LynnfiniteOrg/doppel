@@ -148,6 +148,35 @@ func TestStripeVersionUpgrade(t *testing.T) {
 	}
 }
 
+func TestStripeRequestChangesAreReported(t *testing.T) {
+	t.Parallel()
+	app := func(sent string) string {
+		dir := fixtureApp(t, "billing", "billing/server.mjs", "const stripe = stripeClient();", `const stripe = stripeClient({ apiVersion: "2025-12-15.clover" });`)
+		server := filepath.Join(dir, "billing", "server.mjs")
+		b, err := os.ReadFile(server)
+		if err != nil {
+			t.Fatal(err)
+		}
+		const before = "allow_promotion_codes: true,"
+		if strings.Count(string(b), before) != 1 {
+			t.Fatalf("server.mjs has no single %q", before)
+		}
+		if err := os.WriteFile(server, []byte(strings.Replace(string(b), before, before+" "+sent, 1)), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		return dir
+	}
+	base := app(`ui_mode: "hosted",`)
+	e := &env{t: t, b: backend{"sqlite", "doppel.billing.json"}, app: base, store: filepath.Join(t.TempDir(), "store")}
+	e.snapshot("base")
+	if out, code := e.checkText("--code", base, "--format=text"); code != 0 {
+		t.Fatalf("the same request: exit %d\n%s", code, out)
+	}
+	if out, code := e.checkText("--code", app(`ui_mode: "hosted_page",`), "--format=text"); code != 1 || !strings.Contains(out, "ui_mode") || !strings.Contains(out, "hosted_page") {
+		t.Fatalf("hosted to hosted_page: exit %d\n%s", code, out)
+	}
+}
+
 func TestStripeBillingLegacy(t *testing.T) {
 	t.Parallel()
 	b := backend{"sqlite", "doppel.legacy.json"}
