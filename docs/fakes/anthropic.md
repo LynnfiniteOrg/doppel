@@ -62,5 +62,6 @@ Synthesis and token counts follow the [OpenAI fake defaults](openai.md#defaults)
 
 ## Determinism and limits
 
+- **Size limits:** The same as in the [OpenAI fake](openai.md#determinism-and-limits), for schemas in `output_config.format` and tools, request bodies (`413 request_too_large`) and numbers.
 - IDs (`msg_doppel...`, `toolu_doppel...`, `request-id: req_doppel...`) use state counters; `created_at`, `date` schema values, and `Date` headers use doppel's clock (`DOPPEL_CLOCK`, or stepping clock with [`clock_step`](../config.md#a-clock-that-steps)).
 - **Approximated or left out:** Synthetic replies only; no thinking blocks emitted; approximate token counts (0 cache tokens); assistant prefills generate a fresh reply; model-specific capability rules and absent `tool_choice` tool names are not enforced; streams record as assembled JSON; batches, files, citations, server tools, MCP, Managed Agents, compaction/context editing, and threads are out of scope.

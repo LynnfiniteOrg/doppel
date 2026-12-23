@@ -65,6 +65,7 @@ func (f *Fake) responsesRequest(m object) (*llm.Request, []any, *apiError) {
 	if instructions != "" {
 		system = append(system, instructions)
 	}
+	called := map[string]bool{}
 	for i, raw := range items {
 		p := fmt.Sprintf("input[%d]", i)
 		it, ok := raw.(map[string]any)
@@ -97,6 +98,7 @@ func (f *Fake) responsesRequest(m object) (*llm.Request, []any, *apiError) {
 			if callID == "" || name == "" {
 				return nil, nil, invalid(p, "Missing required parameter: '%s.call_id' or '%s.name'.", p, p)
 			}
+			called[callID] = true
 			n := len(req.Messages)
 			if n > 0 && req.Messages[n-1].Role == "assistant" {
 				req.Messages[n-1].ToolCalls = append(req.Messages[n-1].ToolCalls, llm.ToolCall{ID: callID, Name: name, Arguments: args})
@@ -109,13 +111,7 @@ func (f *Fake) responsesRequest(m object) (*llm.Request, []any, *apiError) {
 			if e != nil {
 				return nil, nil, e
 			}
-			found := false
-			for _, msg := range req.Messages {
-				for _, c := range msg.ToolCalls {
-					found = found || c.ID == callID
-				}
-			}
-			if !found {
+			if !called[callID] {
 				return nil, nil, invalid(p+".call_id", "No tool call found for function call output with call_id %s.", callID)
 			}
 			req.Messages = append(req.Messages, llm.Message{Role: "tool", ToolResult: &llm.ToolResult{CallID: callID, Content: out}})
@@ -240,9 +236,7 @@ func (f *Fake) responses(x *exchange, m object) {
 	}
 	if stream, _ := m["stream"].(bool); stream {
 		sse := x.stream()
-		for _, ev := range ResponseEvents(resp) {
-			sse.Event(ev["type"].(string), ev)
-		}
+		ResponseEvents(resp, func(ev object) { sse.Event(ev["type"].(string), ev) })
 		x.record(resp)
 		return
 	}
@@ -279,12 +273,13 @@ func (f *Fake) responseObject(id string, m object) object {
 	}
 }
 
-func ResponseEvents(resp object) []object {
-	var out []object
+func ResponseEvents(resp object, send func(object)) {
+	sent := 0
 	emit := func(typ string, fields object) {
 		fields["type"] = typ
-		fields["sequence_number"] = len(out)
-		out = append(out, fields)
+		fields["sequence_number"] = sent
+		sent++
+		send(fields)
 	}
 	pending := object{}
 	for k, v := range resp {
@@ -350,7 +345,6 @@ func ResponseEvents(resp object) []object {
 		final = "response.incomplete"
 	}
 	emit(final, object{"response": resp})
-	return out
 }
 
 func (f *Fake) getResponse(x *exchange, id string) {

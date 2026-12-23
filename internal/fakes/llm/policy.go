@@ -5,6 +5,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
+	"hash"
 	"path"
 	"strings"
 	"time"
@@ -22,6 +23,10 @@ type Request struct {
 	MaxTokens int
 	Stop      []string
 	Inputs    []string
+
+	budget budget
+	seed   hash.Hash // of everything a default reply depends on but the choice
+	reply  string    // the rest of that reply
 }
 
 type Message struct {
@@ -255,7 +260,7 @@ func (p *Policy) Respond(req *Request, rule *Rule, choice int) (Answer, error) {
 		}
 		a.ToolCalls = []Call{{Name: name, Arguments: args}}
 	case req.Format.Kind == "json_schema":
-		v, err := Synthesize(req.Format.Schema, p.Clock())
+		v, err := synthesize(req.Format.Schema, p.Clock(), &req.budget)
 		if err != nil {
 			return a, &SynthesisError{Msg: "doppel's fake can't synthesize a value for this response format's schema: " + err.Error() + "; add a rule with a json response"}
 		}
@@ -275,7 +280,7 @@ func (p *Policy) arguments(req *Request, name string) (string, error) {
 	if t := req.tool(name); t != nil && t.Schema != nil {
 		schema = t.Schema
 	}
-	v, err := Synthesize(schema, p.Clock())
+	v, err := synthesize(schema, p.Clock(), &req.budget)
 	if err != nil {
 		return "", &SynthesisError{Msg: fmt.Sprintf("doppel's fake can't synthesize arguments for tool %q: %s; add a rule with a tool call and its arguments", name, err), Tools: true}
 	}
@@ -315,20 +320,29 @@ func (p *Policy) finish(req *Request, a *Answer, forced string) {
 }
 
 func DefaultText(req *Request, choice int) string {
-	h := sha256.New()
-	json.NewEncoder(h).Encode([]any{req.Model, req.System, req.Messages, choice})
-	id := hex.EncodeToString(h.Sum(nil))[:8]
+	if choice == 0 || req.seed == nil {
+		b, _ := json.Marshal([]any{req.Model, req.System, req.Messages})
+		req.seed = sha256.New()
+		req.seed.Write(b[:len(b)-1])
+		req.reply = replyTo(req)
+	}
+	h, _ := req.seed.(hash.Cloner).Clone()
+	fmt.Fprintf(h, ",%d]\n", choice)
+	return "doppel reply " + hex.EncodeToString(h.Sum(nil))[:8] + req.reply
+}
+
+func replyTo(req *Request) string {
 	if tr := req.LastToolResult(); tr != nil {
 		name := tr.Name
 		if name == "" {
 			name = "the tool"
 		}
-		return fmt.Sprintf("doppel reply %s after %s returned %q", id, name, Clip(tr.Content, 60))
+		return fmt.Sprintf(" after %s returned %q", name, Clip(tr.Content, 60))
 	}
 	if t := req.LastUserText(); t != "" {
-		return fmt.Sprintf("doppel reply %s to %q", id, Clip(t, 60))
+		return fmt.Sprintf(" to %q", Clip(t, 60))
 	}
-	return "doppel reply " + id
+	return ""
 }
 
 func Clip(s string, n int) string {

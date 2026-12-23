@@ -8,6 +8,8 @@ import (
 
 var Dimensions = map[string]int{"text-embedding-3-small": 1536, "text-embedding-3-large": 3072, "text-embedding-ada-002": 1536}
 
+const maxModerated = 10_000
+
 func inputs(v any, tokens bool) ([]string, *apiError) {
 	bad := invalid("input", "'$.input' is invalid. Please check the API reference: https://platform.openai.com/docs/api-reference.")
 	switch in := v.(type) {
@@ -85,6 +87,10 @@ func (f *Fake) embeddings(x *exchange, m object) {
 		}
 		dims = d
 	}
+	if err := llm.CheckEmbeddings(texts, dims); err != nil {
+		x.fail(unsupported("input", "%s", err))
+		return
+	}
 	encoding, e := str(m, "encoding_format", "encoding_format")
 	if e != nil {
 		x.fail(e)
@@ -135,6 +141,10 @@ func (f *Fake) moderations(x *exchange, m object) {
 	texts, e := inputs(m["input"], false)
 	if e != nil {
 		x.fail(e)
+		return
+	}
+	if len(texts) > maxModerated {
+		x.fail(unsupported("input", "more than %d inputs in one request", maxModerated))
 		return
 	}
 	results := []any{}
