@@ -145,8 +145,8 @@ func callsEqual(a, b *Side) bool {
 	if slices.EqualFunc(a.Calls, b.Calls, identicalCall) {
 		return true
 	}
-	mixed := mixedVersions(a, b)
-	aSec, bSec := split(a.Calls, mixed), split(b.Calls, mixed)
+	aCalls, bCalls, _ := comparableCalls(a, b, nil)
+	aSec, bSec := split(aCalls), split(bCalls)
 	if !itemsEqual(aSec.calls, bSec.calls) ||
 		!itemsEqual(aSec.emails, bSec.emails) ||
 		!itemsEqual(aSec.sms, bSec.sms) ||

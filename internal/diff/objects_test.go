@@ -106,7 +106,7 @@ func TestObjectWritesLeaveCalls(t *testing.T) {
 		{Service: "s3", Kind: record.Request, Method: "PUT", Path: "/invoices/", Status: 200},
 		{Service: "s3", Kind: record.Request, Method: "DELETE", Path: "/invoices", Status: 204},
 	}
-	s := split(calls, nil)
+	s := split(calls)
 	var got []string
 	for _, c := range s.calls {
 		got = append(got, c["method"].(string)+" "+c["path"].(string))

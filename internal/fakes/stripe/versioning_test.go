@@ -399,3 +399,41 @@ func TestDeclinedPaymentHidesTheAccount(t *testing.T) {
 		t.Fatalf("%d %s", status, b)
 	}
 }
+
+func TestCouponOnASubscriptionHidesTheFakesFields(t *testing.T) {
+	h := newHarness(t, t.TempDir())
+	_, plus := h.seedPlans()
+	const version = "2024-06-20"
+	_, coupon := h.callAs(version, "POST", "/v1/coupons", "percent_off", "50", "duration", "forever")
+	_, customer := h.callAs(version, "POST", "/v1/customers")
+	_, sub := h.callAs(version, "POST", "/v1/subscriptions", "customer", customer["id"].(string), "items[0][price]", plus["id"].(string), "default_payment_method", "pm_card_visa")
+	path := "/v1/subscriptions/" + sub["id"].(string)
+	for _, method := range []string{"POST", "GET"} {
+		var params []string
+		if method == "POST" {
+			params = []string{"coupon", coupon["id"].(string)}
+		}
+		status, out := h.callAs(version, method, path, params...)
+		if status != 200 || !strings.Contains(string(mustJSON(out)), coupon["id"].(string)) {
+			t.Fatalf("%s: %d %v", method, status, out)
+		}
+	}
+}
+
+func TestDeclinedPaymentRecordsItsNewestShape(t *testing.T) {
+	was := changes
+	t.Cleanup(func() { changes = was })
+	changes = []change{{since: "2025-03-31.basil", object: "payment_intent", down: func(_ *Fake, out, _ object) { out["old_field"] = true }}}
+	h := newHarness(t, t.TempDir())
+	status, body := h.callAs("2024-06-20", "POST", "/v1/payment_intents", "amount", "5", "currency", "usd", "confirm", "true",
+		"payment_method", "pm_card_visa_chargeDeclined", "return_url", "https://shop.example/done")
+	calls := h.recorded(record.Request)
+	newest, _ := calls[len(calls)-1].Newest.(map[string]any)
+	if status != 402 || field(body, "error", "payment_intent", "old_field") != true || newest == nil {
+		t.Fatalf("%d %v, newest %v", status, body, newest)
+	}
+	pi := field(newest, "error", "payment_intent").(map[string]any)
+	if _, old := pi["old_field"]; old || pi["id"] == nil {
+		t.Fatalf("the newest shape: %v", pi)
+	}
+}
