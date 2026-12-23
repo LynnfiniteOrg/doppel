@@ -166,7 +166,6 @@ func (s *synth) object(sc map[string]any, name string, variant, depth int) (any,
 	return nil, lastErr
 }
 
-// given takes a value from the schema itself.
 func (s *synth) given(v any) any {
 	b, _ := json.Marshal(v)
 	s.work(len(b) / 16)
@@ -234,7 +233,6 @@ func (s *synth) typed(sc map[string]any, t, name string, variant, depth int) (an
 	return nil, fmt.Errorf("type %q is not a JSON Schema type", t)
 }
 
-// keys returns the properties an object must have, and the others it names.
 func (s *synth) keys(sc map[string]any) (required, optional []string) {
 	need := map[string]bool{}
 	for _, r := range asList(sc["required"]) {
@@ -312,7 +310,6 @@ func (s *synth) obj(sc map[string]any, depth int) (any, error) {
 	return out, nil
 }
 
-// propertyParts returns the schemas a property must satisfy, at least one.
 func (s *synth) propertyParts(sc map[string]any, k string) ([]any, error) {
 	var parts []any
 	if props, ok := sc["properties"].(map[string]any); ok {
@@ -1161,7 +1158,6 @@ func (b *budget) describe(sc map[string]any) string {
 	return clipBytes(text, 120)
 }
 
-// clipBytes is Clip for a text of which only the start can matter.
 func clipBytes(text []byte, n int) string {
 	return Clip(strings.ToValidUTF8(string(text[:min(len(text), 64*n)]), ""), n)
 }

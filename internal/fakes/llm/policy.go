@@ -25,8 +25,8 @@ type Request struct {
 	Inputs    []string
 
 	budget budget
-	seed   hash.Hash // of everything a default reply depends on but the choice
-	reply  string    // the rest of that reply
+	seed   hash.Hash
+	reply  string
 }
 
 type Message struct {

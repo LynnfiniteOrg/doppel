@@ -18,12 +18,11 @@ import (
 )
 
 const (
-	maxEmbedded   = 2048 * 3072    // numbers in one answer: OpenAI's most inputs, each of its longest vector
-	maxEmbedSteps = 300_000 * 3072 // words times dimensions: OpenAI's most tokens for one request
-	leastPerInput = 64             // what an input costs beside its numbers
+	maxEmbedded   = 2048 * 3072
+	maxEmbedSteps = 300_000 * 3072
+	leastPerInput = 64
 )
 
-// CheckEmbeddings refuses a request for more vectors than doppel makes at once.
 func CheckEmbeddings(texts []string, dims int) error {
 	if dims > maxEmbedded || len(texts) > maxEmbedded/max(dims, leastPerInput) {
 		return fmt.Errorf("%d inputs with %d dimensions: that is more than the %d numbers doppel makes for one request", len(texts), dims, maxEmbedded)
@@ -173,7 +172,6 @@ func Decode(raw []byte) (map[string]any, error) {
 	return m, nil
 }
 
-// CheckNumbers refuses a number that no program can read back, such as 1e400.
 func CheckNumbers(v any) error {
 	switch x := v.(type) {
 	case json.Number:

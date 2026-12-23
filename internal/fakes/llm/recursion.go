@@ -5,9 +5,6 @@ import (
 	"slices"
 )
 
-// A type may refer to itself. Schemas are told apart by their identity: here
-// holds those that describe the value being made now, above those of the
-// objects and arrays around it.
 type place struct {
 	above map[uintptr]int
 	here  []uintptr
@@ -15,7 +12,6 @@ type place struct {
 
 func identity(sc map[string]any) uintptr { return reflect.ValueOf(sc).Pointer() }
 
-// inside makes the value of a property or an item.
 func (s *synth) inside(schema any, name string, variant, depth int) (any, error) {
 	outer := s.here
 	s.work(1 + len(outer))
@@ -31,8 +27,6 @@ func (s *synth) inside(schema any, name string, variant, depth int) (any, error)
 	return v, err
 }
 
-// node is a schema and what a value of it can't do without: one option of
-// every group, with a value for each schema in that option.
 type node struct {
 	sc     map[string]any
 	groups [][][]any
@@ -111,10 +105,6 @@ func (s *synth) typeOptions(sc map[string]any, types []string) [][]any {
 	return out
 }
 
-// order says in which order to try the options. It is the schema's own order,
-// unless an option leads back to a type that is being made already. Following
-// those would fill a tree down to the deepest level, so they come last, and
-// where the first option is one, the smallest value (often null) comes first.
 func (s *synth) order(options [][]any) []int {
 	out := make([]int, len(options))
 	for i := range out {
@@ -163,7 +153,6 @@ func (s *synth) leadsBack(option []any) bool {
 	return false
 }
 
-// height is how many levels the flattest value of an option has.
 func (s *synth) height(option []any) int {
 	var open []*node
 	queue := slices.Clone(option)

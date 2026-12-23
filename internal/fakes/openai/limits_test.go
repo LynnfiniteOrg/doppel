@@ -35,15 +35,12 @@ func TestHostileRequestsAreRefused(t *testing.T) {
 			t.Errorf("%s %.150s: %s", c.path, c.body, msg)
 		}
 	}
-	// The fake still answers, and only good requests left a trace in its state.
 	h.json("POST", "/v1/responses", `{"model":"m","input":"x"}`, 200)
 	if n := len(h.f.data.Responses); n != 1 {
 		t.Errorf("%d stored responses", n)
 	}
 }
 
-// State saved before such numbers were refused can be read again, and a
-// number comes back as it was sent.
 func TestStateKeepsNumbers(t *testing.T) {
 	h := start(t, "")
 	id := path(h.json("POST", "/v1/responses", `{"model":"m","input":"x","metadata":{"a":9007199254740993}}`, 200), "id")

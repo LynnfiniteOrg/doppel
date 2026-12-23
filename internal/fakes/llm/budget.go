@@ -8,8 +8,6 @@ import (
 	"regexp/syntax"
 )
 
-// The limits hold for one request, whatever it asks for. They sit far above
-// real use: a model writes at most a few hundred thousand characters.
 const (
 	maxBody  = 16 << 20
 	maxParts = 1_000_000
@@ -17,8 +15,6 @@ const (
 	maxSteps = 2_000_000
 )
 
-// budget counts what one request has cost so far. A step takes well under a
-// microsecond.
 type budget struct {
 	steps, made int
 	patterns    map[string]*pattern
@@ -28,7 +24,6 @@ type limitError string
 
 func (e limitError) Error() string { return string(e) }
 
-// guard turns a spent budget, which stops the work with a panic, into err.
 func guard(err *error) {
 	if r := recover(); r != nil {
 		l, ok := r.(limitError)
@@ -92,8 +87,6 @@ func (b *budget) parse(p string) (*syntax.Regexp, error) {
 	return tree, nil
 }
 
-// patternSize is about how many instructions a pattern compiles to. It stops
-// counting above maxSteps.
 func patternSize(r *syntax.Regexp) int {
 	n := 1 + len(r.Rune)
 	for _, sub := range r.Sub {
@@ -105,10 +98,8 @@ func patternSize(r *syntax.Regexp) int {
 	return n
 }
 
-// TooLarge says what ReadBody lets through.
 var TooLarge = fmt.Sprintf("request bodies over %d MB or with more than %d values", maxBody>>20, maxParts)
 
-// ReadBody reads a request's body, or reports that it is too large.
 func ReadBody(r *http.Request) (raw []byte, tooLarge bool) {
 	raw, _ = io.ReadAll(io.LimitReader(r.Body, maxBody+1))
 	if len(raw) > maxBody || parts(raw) > maxParts {
@@ -117,8 +108,6 @@ func ReadBody(r *http.Request) (raw []byte, tooLarge bool) {
 	return raw, false
 }
 
-// parts is about how many values a JSON text holds. Each one takes far more
-// memory than its few bytes of text.
 func parts(raw []byte) int {
 	n, quoted := 0, false
 	for i := 0; i < len(raw); i++ {

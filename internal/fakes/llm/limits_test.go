@@ -21,7 +21,6 @@ func made(t *testing.T, s string) string {
 	return string(b)
 }
 
-// A type with optional fields of its own type gets those fields once at most.
 func TestSynthesizeRecursiveTypes(t *testing.T) {
 	self := func(n int, ref string) string {
 		var props, names []string
@@ -31,7 +30,6 @@ func TestSynthesizeRecursiveTypes(t *testing.T) {
 		}
 		return fmt.Sprintf(`"type":"object","properties":{"op":{"type":"string"},%s},"required":["op",%s],"additionalProperties":false`, strings.Join(props, ","), strings.Join(names, ","))
 	}
-	// Ten kinds of node, each with a field for every kind.
 	var defs, kinds, names []string
 	for i := range 10 {
 		kinds = append(kinds, fmt.Sprintf(`"k%d":{"anyOf":[{"$ref":"#/$defs/n%d"},{"type":"null"}]}`, i, i))
@@ -54,7 +52,6 @@ func TestSynthesizeRecursiveTypes(t *testing.T) {
 		{"minProperties", `{"type":"object","properties":{"child":{"$ref":"#"},"name":{"type":"string"}},"minProperties":1}`, `{"child":{"name":"name"}}`},
 		{"ten kinds", `{"$defs":{` + strings.Join(defs, ",") + `},"$ref":"#/$defs/n0"}`, `{"k0":null,"k1":null,"k2":null,"k3":null,"k4":null,"k5":null,"k6":null,"k7":null,"k8":null,"k9":null}`},
 		{"a type within its own subtype", `{"$defs":{"A":{"type":"object","properties":{"name":{"type":"string"}},"required":["name"]}},"allOf":[{"$ref":"#/$defs/A"},{"properties":{"parent":{"anyOf":[{"$ref":"#/$defs/A"},{"type":"null"}]}},"required":["parent"]}]}`, `{"name":"name","parent":{"name":"name"}}`},
-		// Optional but not recursive: filled in, as ever.
 		{"not recursive", `{"$defs":{"A":{"type":"object","properties":{"name":{"type":"string"}},"required":["name"]}},"type":"object","properties":{"a":{"anyOf":[{"$ref":"#/$defs/A"},{"type":"null"}]},"b":{"anyOf":[{"$ref":"#/$defs/A"},{"type":"null"}]}},"required":["a","b"]}`, `{"a":{"name":"name"},"b":{"name":"name"}}`},
 	} {
 		if got := made(t, c.schema); got != c.want {
@@ -111,7 +108,6 @@ func TestSynthesizeStopsAtItsLimits(t *testing.T) {
 	}
 }
 
-// One request has one budget, however many answers and tool calls it asks for.
 func TestLimitsHoldForTheWholeRequest(t *testing.T) {
 	p := &Policy{Clock: func() time.Time { return clock }}
 	r := chat("hi")
@@ -168,8 +164,6 @@ func TestCheckEmbeddings(t *testing.T) {
 	}
 }
 
-// Whatever a schema says, the answer is a valid value within the limits or an
-// error, and the same one every time.
 func TestRandomSchemas(t *testing.T) {
 	t.Parallel()
 	n := 1000
