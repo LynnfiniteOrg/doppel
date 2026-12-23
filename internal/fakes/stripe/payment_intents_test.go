@@ -424,12 +424,18 @@ func TestFirstSubscriptionPaymentOffSession(t *testing.T) {
 	h := newHarness(t, t.TempDir())
 	_, plus := h.seedPlans()
 	customer := h.ok("POST", "/v1/customers")["id"].(string)
-	for off, want := range map[string]string{"true": "active", "false": "incomplete"} {
+	h.takeEvents()
+	for _, c := range [][3]string{
+		{"true", "active", "customer.subscription.created payment_intent.succeeded invoice.paid invoice.payment_succeeded"},
+		{"false", "incomplete", "customer.subscription.created payment_intent.requires_action invoice.payment_action_required invoice.payment_failed"},
+	} {
+		off, want := c[0], c[1]
 		sub := h.ok("POST", "/v1/subscriptions", "customer", customer, "items[0][price]", plus["id"].(string),
 			"default_payment_method", "pm_card_authenticationRequiredSetupForOffSession", "off_session", off)
 		if sub["status"] != want {
 			t.Errorf("off_session=%s: %v, want %s", off, sub["status"], want)
 		}
+		h.wantEvents("off_session="+off, c[2])
 	}
 }
 
@@ -505,6 +511,12 @@ func TestInvoiceIsPaidWhenItsHoldIsCaptured(t *testing.T) {
 	h.ok("POST", path+"/confirm", "payment_method", "pm_card_visa", "capture_method", "manual")
 	if got := h.ok("GET", "/v1/subscriptions/"+sub["id"].(string)); got["status"] != "incomplete" {
 		t.Fatalf("held: %v", got["status"])
+	}
+	if e := h.fails(400, "", "POST", path+"/capture", "amount_to_capture", "300"); !strings.Contains(e["message"].(string), "doppel's fake Stripe does not support") {
+		t.Fatalf("part of an invoice's payment: %v", e)
+	}
+	if pi := h.ok("GET", path); pi["status"] != "requires_capture" {
+		t.Fatalf("the refused capture changed the payment: %v", pi)
 	}
 	h.ok("POST", path+"/capture")
 	if got := h.ok("GET", "/v1/subscriptions/"+sub["id"].(string)); got["status"] != "active" {
