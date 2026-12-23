@@ -392,6 +392,7 @@ func (f *Fake) render(obj object) object {
 		f.renderCustomer(out)
 	}
 	f.renderExtras(out)
+	f.downgrade(out, obj)
 	return out
 }
 
@@ -403,7 +404,9 @@ func (f *Fake) renderItems(v any) {
 	items, _ := m["data"].([]any)
 	for _, item := range items {
 		if it, ok := item.(map[string]any); ok {
+			stored := copyValue(it).(object)
 			f.embedPrice(it)
+			f.downgrade(it, stored)
 		}
 	}
 	m["total_count"] = int64(len(items))

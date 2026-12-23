@@ -91,7 +91,7 @@ func (r *Report) halves() (head, tail []byte, err error) {
 	if head, err = marshal(h); err != nil {
 		return nil, nil, err
 	}
-	tail, err = marshal(reportTail{r.Responses, r.Blocked, r.Noise, r.Warnings, r.Expectations, r.Cost, r.Summary})
+	tail, err = marshal(reportTail{r.Responses, r.Blocked, r.Noise, r.Warnings, r.Notes, r.Expectations, r.Cost, r.Summary})
 	return head, tail, err
 }
 
@@ -115,6 +115,7 @@ type reportTail struct {
 	Blocked      []ItemDiff         `json:"blocked"`
 	Noise        []string           `json:"noise"`
 	Warnings     []string           `json:"warnings"`
+	Notes        []string           `json:"notes,omitempty"`
 	Expectations *ExpectationResult `json:"expectations,omitempty"`
 	Cost         *ReportCost        `json:"cost,omitempty"`
 	Summary      *Summary           `json:"summary,omitempty"`

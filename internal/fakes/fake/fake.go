@@ -30,6 +30,13 @@ type Kind struct {
 	Files        func(fakesDir string) (map[string]files.File, error)
 	Hosts        func(cfg Config) []string
 	SharedHosts  map[string]string
+	Versioned    *Versioned
+}
+
+type Versioned struct {
+	Title    string
+	Setting  string
+	SameLine func(a, b string) bool
 }
 
 type Routing struct {

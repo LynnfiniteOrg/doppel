@@ -63,7 +63,6 @@ func TestStripeGoAcceptsOurWebhooks(t *testing.T) {
 
 	client := stripego.NewClient("sk_test_doppel", stripego.WithBackends(stripego.NewBackendsWithConfig(
 		&stripego.BackendConfig{URL: stripego.String(h.srv.URL)})))
-	h.f.data.APIVersion = "2020-08-27"
 	pay := func() {
 		t.Helper()
 		_, err := client.V1PaymentIntents.Create(t.Context(), &stripego.PaymentIntentCreateParams{Amount: stripego.Int64(500),
@@ -75,6 +74,18 @@ func TestStripeGoAcceptsOurWebhooks(t *testing.T) {
 	pay()
 	if versions, refused := app.take(h); versions != stripego.APIVersion || refused != nil {
 		t.Fatalf("an app that uses stripe-go: %q %v", versions, refused)
+	}
+	h.f.versions.saved = "2020-08-27"
+	pay()
+	if versions, refused := app.take(h); versions != "" || refused == nil {
+		t.Fatalf("an endpoint still on the snapshot's version: %q %v", versions, refused)
+	}
+	if err := h.f.SetAPIVersion(stripego.APIVersion); err != nil {
+		t.Fatal(err)
+	}
+	pay()
+	if versions, refused := app.take(h); versions != stripego.APIVersion || refused != nil {
+		t.Fatalf("an endpoint upgraded with the setting: %q %v", versions, refused)
 	}
 
 	endpoint, err := client.V1WebhookEndpoints.Create(t.Context(), &stripego.WebhookEndpointCreateParams{
@@ -109,17 +120,16 @@ func TestWebhookVersionFollowsTheApp(t *testing.T) {
 		resp.Body.Close()
 		return h.takeEvents()[0]["api_version"].(string)
 	}
-	for _, c := range [][2]string{{"2024-06-20", "2024-06-20"}, {"", "2024-06-20"}, {"2026-10-28.endive", "2026-10-28.endive"},
-		{"2026-10-28.preview; some_beta=v1", "2026-10-28.preview"}, {"nonsense", "2026-10-28.preview"}, {"2026-13-28", "2026-10-28.preview"}} {
+	for _, version := range []string{"2024-06-20", "", "2026-10-28.endive"} {
 		h = newHarness(t, dir)
-		if got := send(c[0]); got != c[1] {
-			t.Errorf("a run that starts with Stripe-Version %q gives %q, want %q", c[0], got, c[1])
-		}
-		if got := send(""); got != c[1] {
-			t.Errorf("a program that sends no version changed it to %q, want %q", got, c[1])
+		for _, version := range []string{version, ""} {
+			if got := send(version); got != "2024-06-20" {
+				t.Errorf("a run that sends Stripe-Version %q moved the saved version to %q", version, got)
+			}
 		}
 		h.close()
 	}
+	dir = t.TempDir()
 	h = newHarness(t, dir)
 	send("2024-06-20")
 	if got := send("2026-10-28.endive"); got != "2024-06-20" {

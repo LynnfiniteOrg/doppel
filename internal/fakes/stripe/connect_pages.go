@@ -117,18 +117,19 @@ func (f *Fake) onboard(id string, q url.Values) (string, *apiError) {
 }
 
 func (f *Fake) completeOnboarding(a object) {
-	before := f.render(a)
-	var caps []object
+	before := f.views(a)
+	caps := map[string]views{}
+	var names []string
 	for _, name := range capabilityNames {
 		if c, ok := a[hidden+"capabilities"].(map[string]any)[name].(map[string]any); ok && c["requested"] == true {
-			caps = append(caps, f.capabilityObject(a, name))
+			caps[name] = f.views(f.capabilityObject(a, name))
+			names = append(names, name)
 		}
 	}
 	a["details_submitted"], a["charges_enabled"], a["payouts_enabled"] = true, true, true
-	f.emitChange("account.updated", a, changed(before, f.render(a)))
-	for _, c := range caps {
-		after := f.capabilityObject(a, c["id"].(string))
-		f.emitChange("capability.updated", after, changed(c, after))
+	f.emitChange("account.updated", a, before)
+	for _, name := range names {
+		f.emitChange("capability.updated", f.capabilityObject(a, name), caps[name])
 	}
 }
 

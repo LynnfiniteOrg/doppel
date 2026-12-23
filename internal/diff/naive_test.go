@@ -17,10 +17,10 @@ func compareNaive(a, b, control *Side) *Report {
 	r.compareSetup(a, b)
 	r.compareDatabaseNaive(a, b, control)
 	r.compareFiles(a, b, control)
-	aSec, bSec := split(a.Calls), split(b.Calls)
+	aSec, bSec := split(a.Calls, nil), split(b.Calls, nil)
 	var cSec sections
 	if control != nil {
-		cSec = split(control.Calls)
+		cSec = split(control.Calls, nil)
 	}
 	r.Calls = r.compareItemsNaive("calls", aSec.calls, bSec.calls, cSec.calls, control != nil, callIdentity)
 	r.Emails = r.compareItemsNaive("emails", aSec.emails, bSec.emails, cSec.emails, control != nil, emailIdentity)

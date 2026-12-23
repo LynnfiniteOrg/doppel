@@ -1337,7 +1337,7 @@ func (f *Fake) updateSubscription(id string, p map[string]any) (object, *apiErro
 	if err != nil {
 		return nil, err
 	}
-	before := f.render(sub)
+	before := f.views(sub)
 	itemsList := sub["items"].(map[string]any)
 	current := itemsList["data"].([]any)
 	next := make([]any, len(current))
@@ -1494,15 +1494,8 @@ func (f *Fake) updateSubscription(id string, p map[string]any) (object, *apiErro
 			paid = append(paid, pay)
 		}
 	}
-	after := f.render(sub)
-	prev := object{}
-	for k, v := range before {
-		if !equalJSON(v, after[k]) {
-			prev[k] = v
-		}
-	}
-	if len(prev) > 0 {
-		f.emitChange("customer.subscription.updated", sub, prev)
+	if f.changedSince(before, sub) {
+		f.emitChange("customer.subscription.updated", sub, before)
 	}
 	for _, pay := range paid {
 		pay()

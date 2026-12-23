@@ -61,7 +61,7 @@ func Register(k fake.Kind) (remove func(), err error) {
 var (
 	kindName         = regexp.MustCompile(`^[a-z][a-z0-9_]*$`)
 	sectionName      = regexp.MustCompile(`^[a-z][a-z_]*$`)
-	reservedSections = []string{"stale", "stale_inputs", "a", "b", "control", "equal", "summary", "setup", "database", "files", "calls", "emails", "sms", "responses", "blocked", "noise", "warnings", "expectations", "scenario"}
+	reservedSections = []string{"stale", "stale_inputs", "a", "b", "control", "equal", "summary", "setup", "database", "files", "calls", "emails", "sms", "responses", "blocked", "noise", "warnings", "notes", "expectations", "scenario"}
 )
 
 func validate(ks []fake.Kind) error {
@@ -111,6 +111,15 @@ func Names() []string {
 		out = append(out, k.Name)
 	}
 	return out
+}
+
+func VersionedKind(service string) *fake.Versioned {
+	for _, k := range all() {
+		if k.Name == service {
+			return k.Versioned
+		}
+	}
+	return nil
 }
 
 func Sections() []fake.Section {

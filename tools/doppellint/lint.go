@@ -572,7 +572,7 @@ func checkReportSections(a *anchors) ([]Finding, error) {
 	stringLits(expect, false, func(_ *ast.BasicLit, s string) {
 		expectLits[s] = true
 	})
-	nonBehavior := map[string]bool{"noise": true, "warnings": true, "stale_inputs": true}
+	nonBehavior := map[string]bool{"noise": true, "warnings": true, "notes": true, "stale_inputs": true}
 	var out []Finding
 	foundReport := false
 	ast.Inspect(report, func(n ast.Node) bool {

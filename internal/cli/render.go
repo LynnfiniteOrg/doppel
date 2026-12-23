@@ -290,6 +290,9 @@ func renderNotes(w io.Writer, r *diff.Report) {
 	if len(r.Noise) > 0 {
 		fmt.Fprintf(w, "\nignored as noise (differs between %s and control %s):\n  %s\n", r.A, r.Control, strings.Join(r.Noise, "\n  "))
 	}
+	for _, note := range r.Notes {
+		fmt.Fprintf(w, "\nnote: %s\n", note)
+	}
 	for _, warning := range r.Warnings {
 		fmt.Fprintf(w, "\nwarning: %s\n", warning)
 	}

@@ -61,8 +61,10 @@ func endpointParams(p object, create bool) (object, *apiError) {
 	} else if set {
 		out[hidden+"connect"] = connect
 	}
-	if version := str(p, "api_version"); version != "" && !validAPIVersion(version) {
-		return nil, fail(400, "invalid_request_error", "", "api_version", fmt.Sprintf("Invalid Stripe API version: %s", version))
+	if version := str(p, "api_version"); version != "" {
+		if _, err := parseVersion(version, "api_version"); err != nil {
+			return nil, err
+		}
 	}
 	if d, ok := p["description"].(string); ok {
 		out["description"] = nullable(d)

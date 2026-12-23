@@ -398,14 +398,14 @@ func (f *Fake) updateMoney(kind, id string, p map[string]any, s spec, event stri
 	if err := check(p, s); err != nil {
 		return nil, err
 	}
-	before := f.render(obj)
+	before := f.views(obj)
 	if d, ok := p["description"]; ok {
 		obj["description"] = nullable(fmt.Sprint(d))
 	}
 	mergeMetadata(obj, p)
 	if event != "" {
-		if previous := changed(before, f.render(obj)); len(previous) > 0 {
-			f.emitChange(event, obj, previous)
+		if f.changedSince(before, obj) {
+			f.emitChange(event, obj, before)
 		}
 	}
 	return obj, nil
