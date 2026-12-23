@@ -19,8 +19,8 @@ const iterations = Number(values.iterations);
 const scale = Number(values.scale ?? (values.postgres ? 1 : 20));
 assert.ok(Number.isSafeInteger(scale) && scale > 0, "--scale must be a positive integer");
 assert.ok(Number.isSafeInteger(iterations) && iterations > 0, "--iterations must be a positive integer");
-const poolSize = values.pool ? 4 * (iterations + 1) : 0;
-assert.ok(poolSize <= 64, "--pool supports up to 15 measured pairs plus the warmup");
+const poolSize = values.pool ? 8 * (iterations + 1) : 0;
+assert.ok(poolSize <= 64, "--pool supports up to 7 measured pairs plus the warmup");
 const config = values.postgres ? "doppel.postgres.json" : "doppel.json";
 const example = resolve(import.meta.dirname, "../examples/booking");
 const dir = mkdtempSync(join(resolve(values["store-parent"] ?? tmpdir()), "doppel-bench-history-"));
@@ -100,7 +100,7 @@ try {
   const args = ["check", "--control=off", "--code", "."];
   const { data: kept } = run(after, [...args, "--keep"]);
   validate(kept, false);
-  // Both builds draw two fresh forks per check from the same pool.
+  // Both builds draw their forks from the same pool: two per check, or four with the second clock.
   let pool;
   if (poolSize) {
     const { data, ms } = run(after, ["pool", "warm", "--size", String(poolSize)]);
@@ -110,7 +110,7 @@ try {
   }
   const check = measure(args, data => {
     validate(data, false);
-    assert.equal(data.cost.pooled_forks ?? 0, poolSize ? 2 : 0);
+    assert.equal(data.cost.pooled_forks ?? 0, poolSize ? (data.still_clock?.compared ? 4 : 2) : 0);
     for (const side of ["base", "branch"]) {
       assert.deepEqual(data[side].coverage, kept[side].coverage);
       assert.deepEqual(data[side].calls, kept[side].calls);
@@ -118,7 +118,7 @@ try {
   });
   // Read the same candidate-created forks in both builds, including history writes.
   let reference;
-  const diff = measure(["diff", ...kept.scenarios[0].forks], data => {
+  const diff = measure(["diff", ...kept.scenarios[0].forks.slice(0, 2)], data => {
     assert.ok(data.equal);
     reference ??= data;
     assert.deepEqual(data, reference);

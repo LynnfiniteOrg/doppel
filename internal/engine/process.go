@@ -167,9 +167,9 @@ func (p *Project) shimWarnings() []string {
 
 func (p *Project) stateEnv(c *config.Config, clk *clock.Clock) []string {
 	env := append(os.Environ(), envvars.Clock+"="+c.Clock)
-	if clk.Steps() {
+	if vars := clk.Env(); vars != nil {
 		env = os.Environ()
-		for k, v := range clk.Env() {
+		for k, v := range vars {
 			env = append(env, k+"="+v)
 		}
 	}

@@ -81,7 +81,7 @@ func (p *Project) Snapshot(ctx context.Context, name string, o SnapshotOptions) 
 			os.RemoveAll(tmp)
 		}
 	}()
-	clk, err := newClock(c, c.ClockTime(), logs)
+	clk, err := newClock(c, c.ClockTime(), false, logs)
 	if err != nil {
 		return nil, err
 	}

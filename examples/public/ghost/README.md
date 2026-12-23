@@ -73,7 +73,7 @@ custom integration with `post.published` and `member.added` webhooks.
   under a fixed clock and, under a stepping one, fires at a real-time moment during a later request.
   It also enables SQLite write-ahead logging for the seed and each fork. This lets Ghost
   append its many small transactions to a log in the fork's own directory.
-- **A clock that steps a second per request** (`clock_step`). Ghost rate-limits Stripe calls with
+- **A clock that steps a second per request**, the default. Ghost rate-limits Stripe calls with
   a bucket that refills with the clock: under a fixed clock a Ghost process got 23 Stripe calls,
   which capped the seed at two paying members and a run at one checkout. A one-second step refills
   the bucket between requests, so the seed makes 16 paying members, every one it selects. Ghost

@@ -21,11 +21,21 @@ type checkOut struct {
 	Control               *runOut                 `json:"control"`
 	ControlMode           string                  `json:"control_mode"`
 	ControlChangedOutcome bool                    `json:"control_changed_outcome"`
+	StillClock            *stillClockOut          `json:"still_clock"`
 	Diff                  *diffOut                `json:"diff"`
 	Forks                 []string                `json:"forks"`
 	Kept                  bool                    `json:"kept"`
 	Scenarios             []scenarioCheckOut      `json:"scenarios"`
 	Warnings              []string                `json:"warnings"`
+}
+
+type stillClockOut struct {
+	Compared    bool   `json:"compared"`
+	Runs        int    `json:"runs"`
+	Differences int    `json:"differences"`
+	Unconfirmed int    `json:"unconfirmed"`
+	Unclear     int    `json:"unclear"`
+	Reason      string `json:"reason"`
 }
 
 type scenarioCheckOut struct {
@@ -35,6 +45,7 @@ type scenarioCheckOut struct {
 	Branch                *runOut                         `json:"branch"`
 	Control               *runOut                         `json:"control"`
 	ControlChangedOutcome bool                            `json:"control_changed_outcome"`
+	StillClock            *stillClockOut                  `json:"still_clock"`
 	Diff                  *diffOut                        `json:"diff"`
 	Expectations          *diff.ExpectationResult         `json:"expectations"`
 	Forks                 []string                        `json:"forks"`
@@ -79,7 +90,7 @@ func TestCheck(t *testing.T) {
 		if same.Changed || !same.SnapshotBuilt || !same.Diff.Equal || !same.Base.OK || !same.Branch.OK || same.Kept {
 			t.Fatalf("same code should be unchanged, with a fresh snapshot and no forks left: %+v", same)
 		}
-		if same.ControlMode != "off" || same.Control != nil || same.ControlChangedOutcome || len(same.Forks) != 2 || same.Diff.Control != "" {
+		if same.ControlMode != "off" || same.Control != nil || same.ControlChangedOutcome || len(same.Forks) != 4 || same.Diff.Control != "" {
 			t.Fatalf("check runs no control unless asked: %+v", same)
 		}
 
@@ -91,12 +102,12 @@ func TestCheck(t *testing.T) {
 		}
 
 		auto := e.check(0, "--code", appCopy(t, "", "", ""), "--control=auto")
-		if auto.Changed || auto.ControlMode != "auto" || auto.Control != nil || auto.ControlChangedOutcome || len(auto.Forks) != 2 {
+		if auto.Changed || auto.ControlMode != "auto" || auto.Control != nil || auto.ControlChangedOutcome || len(auto.Forks) != 4 {
 			t.Fatalf("auto should make no control fork when nothing differs: %+v", auto)
 		}
 		always := e.check(0, "--code", appCopy(t, "", "", ""), "--control")
 		if always.Changed || always.ControlMode != "always" || always.Control == nil || !always.Control.OK ||
-			len(always.Diff.Noise) != 0 || always.ControlChangedOutcome || len(always.Forks) != 3 || always.Diff.Control != always.Forks[2] {
+			len(always.Diff.Noise) != 0 || always.ControlChangedOutcome || len(always.Forks) != 5 || always.Diff.Control != always.Forks[2] {
 			t.Fatalf("a control of deterministic code should find no noise: %+v", always)
 		}
 		if f := e.forks(); len(f) != 0 {
@@ -104,11 +115,11 @@ func TestCheck(t *testing.T) {
 		}
 
 		bug := e.check(1, "--code", appCopy(t, "src/server.ts", `await tx.run("UPDATE slots SET status = 'open' WHERE id = ?", [booking.slot_id]);`, ""), "--keep")
-		if !bug.Changed || bug.SnapshotBuilt || len(bug.Diff.Database) != 1 || !bug.Kept || len(bug.Forks) != 2 {
+		if !bug.Changed || bug.SnapshotBuilt || len(bug.Diff.Database) != 1 || !bug.Kept || len(bug.Forks) != 4 {
 			t.Fatalf("the planted bug should show as one row, reusing the snapshot, forks kept: %+v", bug)
 		}
-		if f := e.forks(); len(f) != 2 {
-			t.Fatalf("--keep should leave both forks: %v", f)
+		if f := e.forks(); len(f) != 4 {
+			t.Fatalf("--keep should leave every fork: %v", f)
 		}
 	})
 }

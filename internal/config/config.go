@@ -31,13 +31,15 @@ type Config struct {
 
 	Files Files `json:"files"`
 
-	Clock     string            `json:"clock"`
-	ClockStep Duration          `json:"clock_step"`
-	Seed      string            `json:"seed"`
-	Streams   string            `json:"streams,omitempty"`
-	Env       map[string]string `json:"env"`
-	Limits    Limits            `json:"limits,omitzero"`
-	Pool      Pool              `json:"pool,omitzero"`
+	Clock     string   `json:"clock"`
+	ClockStep Duration `json:"clock_step"`
+
+	ClockStepSet bool              `json:"-"`
+	Seed         string            `json:"seed"`
+	Streams      string            `json:"streams,omitempty"`
+	Env          map[string]string `json:"env"`
+	Limits       Limits            `json:"limits,omitzero"`
+	Pool         Pool              `json:"pool,omitzero"`
 
 	Dir string `json:"-"`
 }
@@ -178,6 +180,11 @@ func Parse(data []byte, dir, label string) (*Config, error) {
 		return nil, fmt.Errorf("%s: %w", label, err)
 	}
 	c.Dir = dir
+	var given struct {
+		ClockStep *json.RawMessage `json:"clock_step"`
+	}
+	_ = json.Unmarshal(data, &given)
+	c.ClockStepSet = given.ClockStep != nil
 	if err := c.defaults(); err != nil {
 		return nil, fmt.Errorf("%s: %w", label, err)
 	}

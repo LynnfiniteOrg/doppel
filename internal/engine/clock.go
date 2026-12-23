@@ -18,7 +18,10 @@ type forkClock struct {
 	Clock string `json:"clock"`
 }
 
-func newClock(c *config.Config, base time.Time, dir string) (*clock.Clock, error) {
+func newClock(c *config.Config, base time.Time, hold bool, dir string) (*clock.Clock, error) {
+	if hold {
+		return clock.Held(base.Add(c.ClockStep.Duration)), nil
+	}
 	if c.ClockStep.Duration == 0 {
 		return clock.Fixed(c.ClockTime()), nil
 	}

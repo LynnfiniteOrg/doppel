@@ -108,7 +108,7 @@ func TestCheckForkNames(t *testing.T) {
 	if named[1].base != "check-1234abcd-double-booking-base" || named[0].control != "check-1234abcd-default-control" {
 		t.Fatalf("%+v", named)
 	}
-	long := strings.Repeat("x", 40)
+	long := strings.Repeat("x", 35)
 	for _, names := range [][]string{{"default", "with space"}, {"Smoke", "smoke"}, {"default", long + "y"}, {"default", ".hidden"}} {
 		got := checkForkNames("check-1234abcd", picks(names...))
 		if got[0].base != "check-1234abcd-1-base" || got[1].branch != "check-1234abcd-2-branch" {
@@ -116,7 +116,7 @@ func TestCheckForkNames(t *testing.T) {
 		}
 	}
 	for _, f := range checkForkNames("check-1234abcd", picks("a", long)) {
-		for _, name := range []string{f.base, f.branch, f.control} {
+		for _, name := range []string{f.base, f.branch, f.control, f.branch + "-still3"} {
 			if err := checkName("fork", name); err != nil {
 				t.Fatal(err)
 			}

@@ -27,6 +27,11 @@ func compact(v any) string {
 }
 
 func findingLabel(f diff.Finding) string {
+	clock, _ := f.Difference["clock"].(string)
+	return findingText(f) + diff.ClockNote(clock)
+}
+
+func findingText(f diff.Finding) string {
 	d := f.Difference
 	switch f.Section {
 	case "setup":
@@ -195,7 +200,7 @@ func renderDiffWithSummary(w io.Writer, r *diff.Report, summary *diff.Summary) {
 	if len(r.Database) > 0 {
 		fmt.Fprintln(w, "\ndatabase")
 		for _, d := range r.Database {
-			fmt.Fprintf(w, "  %s %s\n", d.Table, keyText(d.Key))
+			fmt.Fprintf(w, "  %s %s%s\n", d.Table, keyText(d.Key), diff.ClockNote(d.Clock))
 			a, b := changeText(d.A), changeText(d.B)
 			if d.A != nil && d.B != nil && d.A.Kind == d.B.Kind {
 				a, b = sameKindText(d.A, d.B)
@@ -212,7 +217,7 @@ func renderDiffWithSummary(w io.Writer, r *diff.Report, summary *diff.Summary) {
 	if len(r.Files) > 0 {
 		fmt.Fprintln(w, "\nfiles")
 		for _, d := range r.Files {
-			fmt.Fprintf(w, "  %s\n    %s: %s\n    %s: %s\n", terminalName(d.Path), r.A, fileText(d.A), r.B, fileText(d.B))
+			fmt.Fprintf(w, "  %s%s\n    %s: %s\n    %s: %s\n", terminalName(d.Path), diff.ClockNote(d.Clock), r.A, fileText(d.A), r.B, fileText(d.B))
 			if d.Text != "" {
 				fmt.Fprint(w, terminalText(d.Text))
 			}
@@ -236,11 +241,11 @@ func renderDiffWithSummary(w io.Writer, r *diff.Report, summary *diff.Summary) {
 		for _, it := range section.items {
 			switch it.Change {
 			case "only_in_a":
-				fmt.Fprintf(w, "  only in %s: %s\n", r.A, section.label(it.A))
+				fmt.Fprintf(w, "  only in %s: %s%s\n", r.A, section.label(it.A), diff.ClockNote(it.Clock))
 			case "only_in_b":
-				fmt.Fprintf(w, "  only in %s: %s\n", r.B, section.label(it.B))
+				fmt.Fprintf(w, "  only in %s: %s%s\n", r.B, section.label(it.B), diff.ClockNote(it.Clock))
 			default:
-				fmt.Fprintf(w, "  changed: %s\n", section.label(it.A))
+				fmt.Fprintf(w, "  changed: %s%s\n", section.label(it.A), diff.ClockNote(it.Clock))
 				for _, f := range it.Fields {
 					writeFieldLines(w, fieldLines(f.Path, f.A, f.B, f.Text))
 				}

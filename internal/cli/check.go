@@ -17,6 +17,7 @@ type checkView struct {
 	diff                  *diff.Report
 	summary               *diff.Summary
 	coverage              *engine.Coverage
+	still                 *engine.StillClock
 
 	failed bool
 }
@@ -38,7 +39,7 @@ func withoutShown(d *diff.Report, shown []string) *diff.Report {
 func (v checkView) showDiff() bool { return v.diff != nil && !(v.failed && v.diff.Equal) }
 
 func singleView(r *engine.CheckResult) checkView {
-	return checkView{r.Base, r.Branch, r.Control, r.ControlMode, r.ControlChangedOutcome, r.Diff, checkEffectiveSummary(r), r.Coverage, checkIncomplete(r)}
+	return checkView{r.Base, r.Branch, r.Control, r.ControlMode, r.ControlChangedOutcome, r.Diff, checkEffectiveSummary(r), r.Coverage, r.StillClock, checkIncomplete(r)}
 }
 
 func checkIncomplete(r *engine.CheckResult) bool {
@@ -46,7 +47,7 @@ func checkIncomplete(r *engine.CheckResult) bool {
 }
 
 func scenarioView(r *engine.CheckResult, s engine.ScenarioCheckResult) checkView {
-	return checkView{s.Base, s.Branch, s.Control, r.ControlMode, s.ControlChangedOutcome, s.Diff, scenarioEffectiveSummary(s), s.Coverage, s.Error != nil}
+	return checkView{s.Base, s.Branch, s.Control, r.ControlMode, s.ControlChangedOutcome, s.Diff, scenarioEffectiveSummary(s), s.Coverage, s.StillClock, s.Error != nil}
 }
 
 func checkEffectiveSummary(r *engine.CheckResult) *diff.Summary {
@@ -63,11 +64,8 @@ func checkEffectiveSummary(r *engine.CheckResult) *diff.Summary {
 		}
 		return diff.SummarizeCheck(inputs)
 	}
-	var outcome *diff.Finding
-	if r.Base != nil && r.Branch != nil {
-		outcome = diff.ScenarioDifference(r.Base.OK, r.Base.ExitCode, r.Branch.OK, r.Branch.ExitCode)
-	}
-	return diff.SummarizeScenario("", r.Diff, outcome, "")
+	outcome, still := engine.OutcomeDifferences(r.Base, r.Branch, r.StillClock)
+	return diff.SummarizeScenario("", r.Diff, outcome, "", still)
 }
 
 func scenarioEffectiveSummary(s engine.ScenarioCheckResult) *diff.Summary {
@@ -75,19 +73,16 @@ func scenarioEffectiveSummary(s engine.ScenarioCheckResult) *diff.Summary {
 		return s.Summary
 	}
 	in := scenarioSummaryInput(s)
-	return diff.SummarizeScenario(in.Name, in.Report, in.Outcome, in.ErrorCode)
+	return diff.SummarizeScenario(in.Name, in.Report, in.Outcome, in.ErrorCode, in.StillOutcome)
 }
 
 func scenarioSummaryInput(s engine.ScenarioCheckResult) diff.ScenarioSummaryInput {
-	var outcome *diff.Finding
-	if s.Base != nil && s.Branch != nil {
-		outcome = diff.ScenarioDifference(s.Base.OK, s.Base.ExitCode, s.Branch.OK, s.Branch.ExitCode)
-	}
+	outcome, still := engine.OutcomeDifferences(s.Base, s.Branch, s.StillClock)
 	errCode := ""
 	if s.Error != nil {
 		errCode = string(s.Error.Code)
 	}
-	return diff.ScenarioSummaryInput{Name: s.Name, Report: s.Diff, Outcome: outcome, ErrorCode: errCode}
+	return diff.ScenarioSummaryInput{Name: s.Name, Report: s.Diff, Outcome: outcome, StillOutcome: still, ErrorCode: errCode}
 }
 
 func checkExit(r *engine.CheckResult) int {
@@ -118,12 +113,12 @@ func renderCheck(w io.Writer, r *engine.CheckResult) {
 		renderChecks(w, r)
 		return
 	}
-	verdict := "same behavior"
+	verdict := "same behavior" + stillClockCaveat(r.Scenarios)
 	if r.Changed {
 		verdict = "CHANGED behavior"
 	}
 	if r.Expectations != nil {
-		verdict = "behavior as expected"
+		verdict = "behavior as expected" + stillClockCaveat(r.Scenarios)
 		if !r.Expectations.AsExpected {
 			verdict = "UNEXPECTED behavior"
 		}
@@ -167,13 +162,13 @@ func renderChecks(w io.Writer, r *engine.CheckResult) {
 	case failed > 0:
 		verdict = fmt.Sprintf("%d of %d scenarios FAILED", failed, n)
 	case r.Expectations != nil && r.Expectations.AsExpected:
-		verdict = fmt.Sprintf("behavior as expected in all %d scenarios", n)
+		verdict = fmt.Sprintf("behavior as expected in all %d scenarios", n) + stillClockCaveat(r.Scenarios)
 	case r.Expectations != nil:
 		verdict = "UNEXPECTED behavior"
 	case changed > 0:
 		verdict = fmt.Sprintf("CHANGED behavior in %d of %d scenarios", changed, n)
 	default:
-		verdict = fmt.Sprintf("same behavior in all %d scenarios", n)
+		verdict = fmt.Sprintf("same behavior in all %d scenarios", n) + stillClockCaveat(r.Scenarios)
 	}
 	fmt.Fprintf(w, "check: %s (%s)\n", verdict, ms(r.DurationMS))
 	renderCheckNotes(w, r)
@@ -299,13 +294,27 @@ func scenarioVerdict(s engine.ScenarioCheckResult) string {
 	case s.Error != nil:
 		return "FAILED"
 	case s.Expectations != nil && s.Expectations.AsExpected:
-		return "behavior as expected"
+		return "behavior as expected" + stillClockCaveat([]engine.ScenarioCheckResult{s})
 	case s.Expectations != nil:
 		return "UNEXPECTED behavior"
 	case s.Changed:
 		return "CHANGED behavior"
 	}
-	return "same behavior"
+	return "same behavior" + stillClockCaveat([]engine.ScenarioCheckResult{s})
+}
+
+func stillClockCaveat(scenarios []engine.ScenarioCheckResult) string {
+	varied := false
+	for _, s := range scenarios {
+		if s.StillClock != nil && !s.StillClock.Compared && s.StillClock.Reason != engine.ClockStepSet {
+			return ", but same-second bugs were NOT tested"
+		}
+		varied = varied || s.StillClock != nil && s.StillClock.Unconfirmed > 0
+	}
+	if varied {
+		return ", but results varied when requests shared the same second"
+	}
+	return ""
 }
 
 func renderFailedOutputs(w io.Writer, v checkView) {
@@ -364,6 +373,35 @@ func renderCheckRuns(w io.Writer, v checkView) {
 	if s := viewControlSummary(v); s != "" {
 		fmt.Fprintf(w, "  %s\n", s)
 	}
+	if s := stillClockSummary(v); s != "" {
+		fmt.Fprintf(w, "  %s\n", s)
+	}
+}
+
+func stillClockSummary(v checkView) string {
+	if v.still == nil || v.failed {
+		return ""
+	}
+	const ran = "same-second check: ran both sides again with the clock standing still"
+	unclear := ""
+	if n := v.still.Unclear; n > 0 {
+		unclear = fmt.Sprintf("; %d of the changed values %s different from the usual runs, which time or chance alone can cause", n, pluralForm(n, "was", "were"))
+	}
+	n := v.still.Differences
+	if v.still.OutcomeChanged {
+		n++
+	}
+	switch {
+	case v.still.Reason == engine.ClockStepSet:
+		return "same-second check: not run, because doppel.json sets clock_step, so same-second bugs were not tested"
+	case !v.still.Compared:
+		return ran + ", but " + v.still.Reason + "; same-second bugs were not tested"
+	case n > 0:
+		return fmt.Sprintf("%s; %d more %s (marked below)%s", ran, n, pluralForm(n, "difference", "differences"), unclear)
+	case v.still.Unconfirmed > 0:
+		return ran + "; results varied between runs of the same code" + unclear
+	}
+	return ran + "; nothing more differed" + unclear
 }
 
 func controlSummary(r *engine.CheckResult) string { return viewControlSummary(singleView(r)) }
@@ -397,3 +435,5 @@ func viewControlSummary(v checkView) string {
 		return fmt.Sprintf("control: ignored %d noisy %s (listed below); the verdict is the same without it", noise, pluralForm(noise, "field", "fields"))
 	}
 }
+
+const stillClockByDefault = true

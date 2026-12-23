@@ -58,7 +58,7 @@ func TestCheckAllScenarios(t *testing.T) {
 	forBackends(t, func(t *testing.T, b backend) {
 		e := newEnv(t, b)
 		c := e.check(0, "--code", appCopy(t, "", "", ""), "--scenario", "all", "--parallel", "2", "--keep")
-		if c.Changed || len(c.Scenarios) != 2 || c.Scenarios[0].Name != "default" || c.Scenarios[1].Name != "double-booking" || len(c.Forks) != 4 || !c.Kept {
+		if c.Changed || len(c.Scenarios) != 2 || c.Scenarios[0].Name != "default" || c.Scenarios[1].Name != "double-booking" || len(c.Forks) != 8 || !c.Kept {
 			t.Fatalf("all: %+v", c)
 		}
 		if c.Base != nil || c.Branch != nil || c.Diff != nil || c.Control != nil {
@@ -66,7 +66,7 @@ func TestCheckAllScenarios(t *testing.T) {
 		}
 		users := map[string]int{"default": 2001, "double-booking": 2002}
 		for _, s := range c.Scenarios {
-			if s.Changed || s.Error != nil || s.Diff == nil || !s.Diff.Equal || !s.Base.OK || !s.Branch.OK || !s.Kept || len(s.Forks) != 2 {
+			if s.Changed || s.Error != nil || s.Diff == nil || !s.Diff.Equal || !s.Base.OK || !s.Branch.OK || !s.Kept || len(s.Forks) != 4 {
 				t.Fatalf("%+v", s)
 			}
 			if !strings.Contains(s.Forks[0], "-"+s.Name+"-base") || s.Base.Fork != s.Forks[0] || s.Branch.Fork != s.Forks[1] {
@@ -139,10 +139,10 @@ func TestCheckMultiErrorKeepsOtherResults(t *testing.T) {
 		t.Fatalf("only the failed pair should remain: %v", f)
 	}
 	out, _ = e.doppel("check", "--code", bug, "--scenario", "all", "--keep")
-	if err := json.Unmarshal(out, &got); err != nil || len(got.Check.Forks) != 4 || !got.Check.Scenarios[0].Kept || !got.Check.Scenarios[1].Kept {
+	if err := json.Unmarshal(out, &got); err != nil || len(got.Check.Forks) != 6 || !got.Check.Scenarios[0].Kept || !got.Check.Scenarios[1].Kept {
 		t.Fatalf("--keep: %s", out)
 	}
-	if f := e.forks(); len(f) != 6 {
+	if f := e.forks(); len(f) != 8 {
 		t.Fatalf("--keep should leave every fork: %v", f)
 	}
 	for _, format := range []string{"text", "markdown"} {
@@ -188,7 +188,7 @@ func TestCheckScenarioFlagsAndBaseSelection(t *testing.T) {
 		t.Fatalf("all of one scenario keeps the single-scenario fields: %+v", c)
 	}
 	c = e.check(0, "--code", e.app, "--scenario=double-booking", "--scenario", "default", "--scenario", "double-booking", "--parallel", "1")
-	if len(c.Scenarios) != 2 || c.Scenarios[0].Name != "double-booking" || c.Scenarios[1].Name != "default" || len(c.Forks) != 4 || c.Kept {
+	if len(c.Scenarios) != 2 || c.Scenarios[0].Name != "double-booking" || c.Scenarios[1].Name != "default" || len(c.Forks) != 8 || c.Kept {
 		t.Fatalf("scenarios run in the order given, once each: %+v", c)
 	}
 	if f := e.forks(); len(f) != 0 {
@@ -310,8 +310,8 @@ try {
 		active += event.Event
 		peak = max(peak, active)
 	}
-	if active != 0 || peak != 4 {
-		t.Fatalf("want 2 scenarios at a time, base and branch together: %d still running, %d at most", active, peak)
+	if active != 0 || peak != 8 {
+		t.Fatalf("want 2 scenarios at a time, base and branch together under both clocks: %d still running, %d at most", active, peak)
 	}
 	if f := e.forks(); len(f) != 0 {
 		t.Fatalf("forks left: %v", f)
@@ -347,7 +347,7 @@ func TestCheckMultiControlAndExpect(t *testing.T) {
 	t.Parallel()
 	e := newEnv(t, backends[0])
 	c := e.check(0, "--code", appCopy(t, "", "", ""), "--scenario", "all", "--control", "--parallel", "1")
-	if c.ControlMode != "always" || len(c.Forks) != 6 {
+	if c.ControlMode != "always" || len(c.Forks) != 10 {
 		t.Fatalf("a control per scenario: %+v", c)
 	}
 	if first, second := c.Scenarios[0].Control, c.Scenarios[1].Base; second.StartedAt.Before(first.StartedAt.Add(time.Duration(first.DurationMS) * time.Millisecond)) {
@@ -361,7 +361,7 @@ func TestCheckMultiControlAndExpect(t *testing.T) {
 	bug := appCopy(t, "src/server.ts", refundBug, "")
 	out, code := e.doppel("check", "--code", bug, "--scenario", "all", "--control=auto")
 	var saved checkOut
-	if err := json.Unmarshal(out, &saved); err != nil || code != 1 || len(saved.Forks) != 5 || saved.Scenarios[0].Control == nil || saved.Scenarios[1].Control != nil {
+	if err := json.Unmarshal(out, &saved); err != nil || code != 1 || len(saved.Forks) != 9 || saved.Scenarios[0].Control == nil || saved.Scenarios[1].Control != nil {
 		t.Fatalf("auto runs a control only for the scenario that differs: exit %d: %s", code, out)
 	}
 	expected := filepath.Join(t.TempDir(), "expected.json")

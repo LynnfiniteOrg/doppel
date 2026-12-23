@@ -107,7 +107,10 @@ func TestCheckFailedRuns(t *testing.T) {
 		warned(t, "GET /note returned 404", "--code", same, "--scenario", "missing")
 	})
 	t.Run("a login expires before the changed response", func(t *testing.T) {
-		warned(t, "may have outlived its login: in both checkouts, POST /notes returned 401", "--code", report, "--scenario", "expired")
+		got := e.check(1, "--code", report, "--scenario", "expired")
+		if len(got.Diff.Responses) != 1 || got.Diff.Responses[0]["clock"] != "still" || !strings.Contains(strings.Join(got.Warnings, "\n"), "may have outlived its login: in both checkouts, POST /notes returned 401") {
+			t.Fatalf("want the warning, and the changed response from the run where the login lasts: %q %+v", got.Warnings, got.Diff)
+		}
 	})
 	t.Run("logging out on purpose", func(t *testing.T) {
 		warned(t, "", "--code", same, "--scenario", "logout")
@@ -127,6 +130,7 @@ func TestCheckFailedRuns(t *testing.T) {
 			apps := []string{fixtureApp(t, "failures", "", "", ""), fixtureApp(t, "failures", "", "", "")}
 			for _, app := range apps {
 				replaceIn(t, filepath.Join(app, "failures", "scenario.mjs"), `"runs"`, string(runs))
+				replaceIn(t, filepath.Join(app, "doppel.failures.json"), `"name": "failures",`, `"name": "failures", "clock_step": "1s",`)
 			}
 			replaceIn(t, filepath.Join(apps[0], server), "LATEST_IN_CONTROL = LATEST", `LATEST_IN_CONTROL = "third draft"`)
 			replaceIn(t, filepath.Join(apps[1], server), `"first draft"`, `"second draft"`)

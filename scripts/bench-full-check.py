@@ -55,10 +55,11 @@ class Trial:
         require(result["scenarios"] and not result["kept"] and not result["changed"], "unexpected check result")
         cost = result["cost"]
         sides = ("base", "branch", "control") if control == "always" else ("base", "branch")
-        expected = len(result["scenarios"]) * len(sides)
+        still = sum(2 for item in result["scenarios"] if (item.get("still_clock") or {}).get("compared"))
+        expected = len(result["scenarios"]) * len(sides) + still
         require(cost["forks_created"] == expected, "unexpected fork count")
         require(cost.get("pooled_forks", 0) == self.pool, "unexpected pool usage")
-        require(self.pool in (0, expected), f"set --{self.name}-pool to {len(sides)} forks per scenario")
+        require(self.pool in (0, expected), f"set --{self.name}-pool to {expected} forks")
         observed = {}
         for item in result["scenarios"]:
             require(item["diff"]["equal"] and not item["changed"], f"changed scenario {item['name']}")

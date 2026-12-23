@@ -61,6 +61,5 @@
     "slack": {}
   },
   "clock": "2026-11-02T09:00:00Z",
-  "clock_step": "1s",
   "seed": "ghost"
 }

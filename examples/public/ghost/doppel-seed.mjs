@@ -94,7 +94,7 @@ for (let tries = 0; !monthly && tries < 50; tries++) {
 }
 if (!monthly) throw new Error("Ghost did not create the Supporter tier's Stripe price");
 // How many paying members: each link costs Ghost's Stripe rate limiter 5 calls. Under a fixed clock
-// the limiter never refills, and 2 was the most a seed could make; clock_step refills it with each
+// the limiter never refills, and 2 was the most a seed could make; the stepping clock refills it with each
 // request. One member in 25 is paying, so at most 16.
 const paid = Number(process.env.GHOST_SEED_PAID ?? 0);
 const labels = ["early-bird", "podcast", "events", "student"];

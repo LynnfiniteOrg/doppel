@@ -34,6 +34,5 @@
     "webhooks": {}
   },
   "clock": "2026-01-05T09:00:00Z",
-  "clock_step": "1s",
   "seed": "doppel"
 }

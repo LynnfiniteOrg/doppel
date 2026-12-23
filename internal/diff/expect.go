@@ -29,9 +29,9 @@ type Expectation struct {
 	key string
 }
 
-var CheckResultFields = []string{"changed", "snapshot", "snapshot_built", "snapshot_rebuilt_reason", "stale", "stale_inputs", "warnings", "base", "branch", "control", "control_mode", "control_changed_outcome", "diff", "summary", "coverage", "expectations", "scenarios", "forks", "kept", "duration_ms", "cost"}
+var CheckResultFields = []string{"changed", "snapshot", "snapshot_built", "snapshot_rebuilt_reason", "stale", "stale_inputs", "warnings", "base", "branch", "control", "control_mode", "control_changed_outcome", "still_clock", "diff", "summary", "coverage", "expectations", "scenarios", "forks", "kept", "duration_ms", "cost"}
 
-var ScenarioCheckResultFields = []string{"name", "changed", "base", "branch", "control", "control_changed_outcome", "diff", "summary", "coverage", "expectations", "forks", "kept", "error", "duration_ms", "cost"}
+var ScenarioCheckResultFields = []string{"name", "changed", "base", "branch", "control", "control_changed_outcome", "still_clock", "diff", "summary", "coverage", "expectations", "forks", "kept", "error", "duration_ms", "cost"}
 
 func JSONFieldNames[T any]() []string {
 	typ := reflect.TypeFor[T]()
@@ -53,7 +53,11 @@ func RegisterCheckSchema[CheckT, ScenarioT any]() {
 func approvalKey(f Finding) string {
 	d := f.Difference
 	if isItemSection(f.Section) && d["change"] == "changed" {
+		clock := d["clock"]
 		d = map[string]any{"change": d["change"], "a": d["a"], "fields": d["fields"]}
+		if clock != nil {
+			d["clock"] = clock
+		}
 	}
 	return f.Section + " " + canonical(d)
 }
@@ -107,6 +111,14 @@ func ScenarioDifference(aOK bool, aExit int, bOK bool, bExit int) *Finding {
 		"a": map[string]any{"ok": aOK, "exit_code": aExit},
 		"b": map[string]any{"ok": bOK, "exit_code": bExit},
 	}}
+}
+
+func StillClockDifference(aOK bool, aExit int, bOK bool, bExit int) *Finding {
+	f := ScenarioDifference(aOK, aExit, bOK, bExit)
+	if f != nil {
+		f.Difference["clock"] = StillClock
+	}
+	return f
 }
 
 func expectDecode(data []byte, out any) error {
@@ -263,10 +275,42 @@ func savedCheckFindings(check map[string]json.RawMessage) ([]Finding, error) {
 		return nil, err
 	}
 	findings := r.Findings()
+	still, err := savedStillOutcome(check["still_clock"])
+	if err != nil {
+		return nil, err
+	}
+	if still != nil {
+		findings = append(findings, *still)
+	}
 	if s := ScenarioDifference(*sides[0].OK, *sides[0].ExitCode, *sides[1].OK, *sides[1].ExitCode); s != nil {
 		findings = append(findings, *s)
 	}
 	return findings, nil
+}
+
+func savedStillOutcome(raw json.RawMessage) (*Finding, error) {
+	type side struct {
+		OK       bool `json:"ok"`
+		ExitCode int  `json:"exit_code"`
+	}
+	var still struct {
+		Base           *side `json:"base"`
+		Branch         *side `json:"branch"`
+		OutcomeChanged bool  `json:"outcome_changed"`
+	}
+	if len(raw) == 0 {
+		return nil, nil
+	}
+	if err := json.Unmarshal(raw, &still); err != nil {
+		return nil, fmt.Errorf("saved check still_clock: %w", err)
+	}
+	if !still.OutcomeChanged {
+		return nil, nil
+	}
+	if still.Base == nil || still.Branch == nil {
+		return nil, fmt.Errorf("saved check still_clock needs base and branch when outcome_changed is true")
+	}
+	return StillClockDifference(still.Base.OK, still.Base.ExitCode, still.Branch.OK, still.Branch.ExitCode), nil
 }
 
 func savedDiff(report map[string]json.RawMessage, inCheck bool) (*Report, error) {
@@ -393,9 +437,12 @@ func (e Expectation) validate() error {
 	if m["a"] == nil && m["b"] == nil {
 		return fmt.Errorf("at least one side must be present")
 	}
+	if clock, ok := m["clock"]; ok && clock != StillClock {
+		return fmt.Errorf("clock must be %q, or left out", StillClock)
+	}
 	switch e.Section {
 	case "database":
-		if err := onlyKeys(m, "table", "key", "column", "a", "b", "fields", "references"); err != nil {
+		if err := onlyKeys(m, "table", "key", "column", "a", "b", "fields", "references", "clock"); err != nil {
 			return err
 		}
 		if !nonempty(m, "table") {
@@ -476,7 +523,7 @@ func (e Expectation) validate() error {
 			}
 		}
 	case "files":
-		if err := onlyKeys(m, "path", "a", "b", "text"); err != nil {
+		if err := onlyKeys(m, "path", "a", "b", "text", "clock"); err != nil {
 			return err
 		}
 		if !nonempty(m, "path") {
@@ -502,6 +549,8 @@ func (e Expectation) validate() error {
 			if !nonempty(m, "table") {
 				return fmt.Errorf("setup match needs table")
 			}
+		} else {
+			keys = append(keys, "clock")
 		}
 		if err := onlyKeys(m, keys...); err != nil {
 			return err
@@ -540,7 +589,7 @@ func (e Expectation) validate() error {
 }
 
 func (e *Expectation) validateItem(m map[string]any) error {
-	if err := onlyKeys(m, "change", "a", "b", "fields"); err != nil {
+	if err := onlyKeys(m, "change", "a", "b", "fields", "clock"); err != nil {
 		return err
 	}
 	change, _ := m["change"].(string)
@@ -733,6 +782,9 @@ func fastJSONObject(v any) (map[string]any, bool) {
 			}
 			m["references"] = rs
 		}
+		if v.Clock != "" {
+			m["clock"] = v.Clock
+		}
 		return m, true
 	case FileDiff:
 		m := make(map[string]any, 4)
@@ -760,6 +812,9 @@ func fastJSONObject(v any) (map[string]any, bool) {
 				return nil, false
 			}
 			m["text"] = v.Text
+		}
+		if v.Clock != "" {
+			m["clock"] = v.Clock
 		}
 		return m, true
 	case ItemDiff:
@@ -789,6 +844,9 @@ func fastJSONObject(v any) (map[string]any, bool) {
 				return nil, false
 			}
 			m["fields"] = fs
+		}
+		if v.Clock != "" {
+			m["clock"] = v.Clock
 		}
 		return m, true
 	case map[string]any:
@@ -1078,6 +1136,9 @@ func (r *Report) Findings() []Finding {
 			if len(fields[col]) > 0 {
 				f["fields"] = fields[col]
 			}
+			if row.Clock != "" {
+				f["clock"] = row.Clock
+			}
 			add("database", f)
 		}
 	}
@@ -1179,6 +1240,9 @@ func (e Expectation) matches(f Finding, key string) bool {
 	for k, v := range f.Difference {
 		m[k] = v
 	}
+	if canonical(e.Match["clock"]) != canonical(m["clock"]) {
+		return false
+	}
 	if e.Section == "database" {
 		if m["table"] != e.Match["table"] {
 			return false
@@ -1252,7 +1316,7 @@ type ScenarioReport struct {
 	Name   string
 	Report *Report
 
-	Outcome *Finding
+	Outcome, StillOutcome *Finding
 }
 
 func (e *Expectations) Match(r *Report, scenario *Finding) *ExpectationResult {
@@ -1305,8 +1369,10 @@ func (e *Expectations) MatchCompared(scenarios []ScenarioReport, selected int) (
 	for _, s := range scenarios {
 		compared[s.Name] = true
 		found := s.Report.Findings()
-		if s.Outcome != nil {
-			found = append(found, Finding{Section: s.Outcome.Section, Difference: jsonObject(s.Outcome.Difference)})
+		for _, o := range []*Finding{s.Outcome, s.StillOutcome} {
+			if o != nil {
+				found = append(found, Finding{Section: o.Section, Difference: jsonObject(o.Difference)})
+			}
 		}
 		for _, f := range found {
 			f.Scenario = s.Name

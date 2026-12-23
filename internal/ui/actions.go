@@ -638,12 +638,6 @@ func (a *app) loadStoredComparisonReport(id string) *diff.Report {
 }
 
 func scenarioReportsFromCheck(chk *engine.CheckResult) []diff.ScenarioReport {
-	outcome := func(base, branch *engine.RunResult) *diff.Finding {
-		if base == nil || branch == nil {
-			return nil
-		}
-		return diff.ScenarioDifference(base.OK, base.ExitCode, branch.OK, branch.ExitCode)
-	}
 	switch {
 	case chk == nil:
 		return nil
@@ -651,12 +645,14 @@ func scenarioReportsFromCheck(chk *engine.CheckResult) []diff.ScenarioReport {
 		out := make([]diff.ScenarioReport, 0, len(chk.Scenarios))
 		for _, s := range chk.Scenarios {
 			if s.Diff != nil {
-				out = append(out, diff.ScenarioReport{Name: s.Name, Report: s.Diff, Outcome: outcome(s.Base, s.Branch)})
+				outcome, still := engine.OutcomeDifferences(s.Base, s.Branch, s.StillClock)
+				out = append(out, diff.ScenarioReport{Name: s.Name, Report: s.Diff, Outcome: outcome, StillOutcome: still})
 			}
 		}
 		return out
 	case chk.Diff != nil:
-		return []diff.ScenarioReport{{Report: chk.Diff, Outcome: outcome(chk.Base, chk.Branch)}}
+		outcome, still := engine.OutcomeDifferences(chk.Base, chk.Branch, chk.StillClock)
+		return []diff.ScenarioReport{{Report: chk.Diff, Outcome: outcome, StillOutcome: still}}
 	}
 	return nil
 }
@@ -818,8 +814,10 @@ func (a *app) handleExpectRules(w http.ResponseWriter, r *http.Request) error {
 			if len(sreps) > 1 {
 				tag = sr.Name
 			}
-			if sr.Outcome != nil {
-				findings = append(findings, *sr.Outcome)
+			for _, o := range []*diff.Finding{sr.Outcome, sr.StillOutcome} {
+				if o != nil {
+					findings = append(findings, *o)
+				}
 			}
 			rules = append(rules, toRules(findings, tag)...)
 		}
