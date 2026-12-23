@@ -521,3 +521,27 @@ func TestFakeAssignsMessageIDs(t *testing.T) {
 		t.Fatalf("after a restart: %v", h)
 	}
 }
+
+func TestSMTPEnvelopeDecidesWhoGetsTheMail(t *testing.T) {
+	fx := start(t)
+	c := fx.dial()
+	fx.cmd(c, 250, "EHLO x")
+	for _, rcpts := range [][]string{{"ann@example.com", "bob@example.com"}, {"ann@example.com"}, {"ann@example.com", "bob@example.com", "audit@example.com"}} {
+		fx.cmd(c, 250, "MAIL FROM:<shop@example.com>")
+		for _, r := range rcpts {
+			fx.cmd(c, 250, "RCPT TO:<%s>", r)
+		}
+		fx.cmd(c, 354, "DATA")
+		fx.cmd(c, 250, "From: shop@example.com\r\nTo: ann@example.com, bob@example.com\r\nSubject: Hi\r\n\r\nx\r\n.")
+	}
+	fx.cmd(c, 221, "QUIT")
+	to := []string{"ann@example.com", "bob@example.com"}
+	want := normalize(t, []map[string]any{
+		{"from": "shop@example.com", "to": to, "subject": "Hi", "text": "x"},
+		{"from": "shop@example.com", "to": to, "not_sent_to": []string{"bob@example.com"}, "subject": "Hi", "text": "x"},
+		{"from": "shop@example.com", "to": to, "bcc": []string{"audit@example.com"}, "subject": "Hi", "text": "x"},
+	})
+	if got := normalize(t, sent(fx.stop())); !reflect.DeepEqual(got, want) {
+		t.Fatalf("got %v, want %v", got, want)
+	}
+}

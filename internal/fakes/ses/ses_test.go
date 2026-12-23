@@ -297,3 +297,46 @@ func TestRejectsUnsupportedNestedFieldsAndRawDestinations(t *testing.T) {
 		t.Fatalf("invalid sends became emails: %v", got)
 	}
 }
+
+func TestRawEnvelope(t *testing.T) {
+	raw := func(bcc string) string {
+		return b64("From: shop@example.com\r\nTo: ann@example.com, Bob <bob@example.com>\r\n" + bcc + "Subject: Hi\r\n\r\nx")
+	}
+	for _, c := range []struct {
+		bcc  string
+		sent []string
+		want obj
+	}{
+		{"", []string{"ann@example.com", "bob@example.com"}, obj{}},
+		{"", nil, obj{}},
+		{"", []string{"ann@example.com"}, obj{"not_sent_to": list{"bob@example.com"}}},
+		{"Bcc: eve@example.com\r\n", nil, obj{"bcc": list{"eve@example.com"}}},
+		{"Bcc: eve@example.com\r\n", []string{"ann@example.com", "bob@example.com", "audit@example.com"}, obj{"bcc": list{"eve@example.com", "audit@example.com"}, "not_sent_to": list{"eve@example.com"}}},
+	} {
+		c.want["from"], c.want["to"], c.want["subject"], c.want["text"] = "shop@example.com", list{"ann@example.com", "Bob <bob@example.com>"}, "Hi", "x"
+		g := newRig(t, "")
+		body := obj{"Content": obj{"Raw": obj{"Data": raw(c.bcc)}}}
+		form := url.Values{"Action": {"SendRawEmail"}, "RawMessage.Data": {raw(c.bcc)}}
+		if c.sent != nil {
+			body["Destination"] = obj{"ToAddresses": c.sent}
+		}
+		for i, a := range c.sent {
+			form.Set("Destinations.member."+itoa(i+1), a)
+		}
+		if code, _, out := g.v2(body); code != 200 {
+			t.Fatalf("%d %v", code, out)
+		}
+		if code, out := g.v1(form); code != 200 {
+			t.Fatalf("%d %s", code, out)
+		}
+		same(t, emails(t, g.finish()), []obj{c.want, c.want})
+	}
+}
+
+func TestRawEnvelopeOfOldRecording(t *testing.T) {
+	_, items, _ := Kind.Entries(record.Call{Service: "ses", Kind: record.Request, Method: "POST", Path: v2Path, Status: 200, Request: obj{
+		"Destination": obj{"ToAddresses": list{"ann@example.com"}, "BccAddresses": list{"audit@example.com"}},
+		"Content":     obj{"Raw": obj{"Message": obj{"to": list{"ann@example.com", "bob@example.com"}, "bcc": list{"audit@example.com"}, "subject": "Hi"}}},
+	}})
+	same(t, items, []obj{{"to": list{"ann@example.com", "bob@example.com"}, "bcc": list{"audit@example.com"}, "subject": "Hi", "not_sent_to": list{"bob@example.com"}}})
+}
