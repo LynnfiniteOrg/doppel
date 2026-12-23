@@ -26,6 +26,7 @@ With `--json`, errors emit `{"error":{"code":"...","message":"..."}}` on stdout;
 | `state_mismatch` | `--code` uses a different `state.type` than the fork. |
 | `scenario_required`, `scenario_not_found`, `scenario_invalid`, `scenario_export_failed` | Multiple scenarios exist with none named, named scenario missing, replay file invalid, or capture lacked exportable app traffic. |
 | `setup_failed`, `seed_failed`, `run_setup_failed` | A `snapshot.setup`, `snapshot.seed`, or `run.setup` command exited non-zero. |
+| `outside_link` | A link in the snapshot's or fork's data leads out of it, so forks would share what it leads to. [Copy the data in the setup](config.md#copy-data-in-the-setup-dont-link-to-it) instead. |
 | `app_exited`, `app_not_ready`, `app_port_taken` | App exited early, missed readiness signal, or failed port bind. |
 | `app_requires_isolation` | Host app bound exposed TCP instead of `DOPPEL_APP_SOCKET`; set `runtime.image`. |
 | `runtime_unavailable` | Docker daemon, `runtime.image`, or bind mounts unavailable. |

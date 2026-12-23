@@ -46,6 +46,19 @@ Snapshots record SHA-256 fingerprints of `state`, `env`, `runtime`, `runtime.env
 
 Tracked files automatically include existing files named in `snapshot.setup`/`snapshot.seed`/`app.command` arguments (or in expanded user env vars) and any standard lockfiles (`package-lock.json`, `go.sum`, `Cargo.lock`, etc.) under the project root. Add indirect assets/templates/fixtures via `snapshot.inputs` relative paths or globs (symlinks outside or inside globs are skipped). Generated `DOPPEL_*` and proxy vars stay symbolic so dynamic ports/dirs don't cause rebuilds.
 
+## Copy data in the setup, don't link to it
+
+`snapshot.setup` must **copy** existing data into `DOPPEL_STATE_DIR` and `DOPPEL_FILES_DIR`. A link leads every fork to the same original, so the runs would overwrite your data and each other's.
+
+```sh
+cp -R uploads "$DOPPEL_FILES_DIR/uploads"            # right
+ln -s "$PWD/uploads" "$DOPPEL_FILES_DIR/uploads"     # refused: outside_link
+```
+
+Doppel stops with `outside_link` when a symbolic link or Windows junction leads out of its data folder, even if the app only reads what is there. It checks after the setup, after the seed, when it makes a fork and before a fork runs. PostgreSQL tablespaces are refused for the same reason. Links that stay inside keep working, and a link to a full path inside the folder is turned into a relative one. If a run makes a link that leads out, doppel leaves it alone and reports it.
+
+A snapshot from an older doppel may contain such a link. Change the setup to copy the data, then run `doppel snapshot base --replace`.
+
 ## Variables doppel provides
 
 - **App & scenario:** `DOPPEL_APP_URL` (includes a per-run secret path prefix; append paths cleanly without discarding it; [`/_doppel/wait`](#the-wait-endpoint) and [`/_doppel/inbox`](#the-live-inbox-endpoint) live under it), `DOPPEL_APP_PUBLIC_URL` (set when `app.host` is configured), `DOPPEL_APP_SOCKET` (private app socket or Windows named pipe), `DOPPEL_PORT`.

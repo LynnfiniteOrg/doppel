@@ -5,7 +5,20 @@ package engine
 import (
 	"os"
 	"path/filepath"
+
+	"github.com/LynnfiniteOrg/doppel/internal/clone"
 )
+
+// dirBytesAndLinks also lists the links in root, relative to it.
+func dirBytesAndLinks(root string) (int64, []string) {
+	var links []string
+	total := dirContentsBytes(root, func(path string) {
+		if rel, err := filepath.Rel(root, path); err == nil {
+			links = append(links, rel)
+		}
+	})
+	return total, links
+}
 
 func dirBytes(root string) int64 {
 	info, err := os.Lstat(root)
@@ -18,10 +31,10 @@ func dirBytes(root string) int64 {
 	if !info.IsDir() {
 		return 0
 	}
-	return dirContentsBytes(root)
+	return dirContentsBytes(root, nil)
 }
 
-func dirContentsBytes(path string) int64 {
+func dirContentsBytes(path string, link func(string)) int64 {
 	dir, err := os.Open(path)
 	if err != nil {
 		return 0
@@ -39,7 +52,9 @@ func dirContentsBytes(path string) int64 {
 				total += info.Size()
 			}
 		} else if typ.IsDir() {
-			total += dirContentsBytes(filepath.Join(path, entry.Name()))
+			total += dirContentsBytes(filepath.Join(path, entry.Name()), link)
+		} else if link != nil && clone.IsLink(typ) {
+			link(filepath.Join(path, entry.Name()))
 		}
 	}
 	return total

@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"encoding/binary"
 	"path/filepath"
+	"slices"
 	"sync"
 
 	"golang.org/x/sys/unix"
@@ -19,6 +20,17 @@ var dirBufPool = sync.Pool{
 		b := make([]byte, dirBufSize)
 		return &b
 	},
+}
+
+// dirBytesAndLinks also lists the symbolic links in root, relative to it.
+func dirBytesAndLinks(root string) (int64, []string) {
+	fd, err := openDirNoFollow(root)
+	if err != nil {
+		return 0, nil
+	}
+	links := []string{}
+	total := walkFromFD(fd, root, &links)
+	return total, links
 }
 
 func dirBytes(root string) int64 {
@@ -43,10 +55,12 @@ func dirContentsBytes(path string) int64 {
 	return dirContentsFromFD(fd, path)
 }
 
-func dirContentsFromFD(fd int, root string) int64 {
+func dirContentsFromFD(fd int, root string) int64 { return walkFromFD(fd, root, nil) }
+
+func walkFromFD(fd int, root string, links *[]string) int64 {
 	bp := dirBufPool.Get().(*[]byte)
 	defer dirBufPool.Put(bp)
-	w := linuxDirWalker{root: root, buf: *bp}
+	w := linuxDirWalker{root: root, buf: *bp, links: links}
 	return w.walkFD(fd, 0)
 }
 
@@ -54,6 +68,13 @@ type linuxDirWalker struct {
 	root  string
 	buf   []byte
 	stack []string
+	links *[]string
+}
+
+func (w *linuxDirWalker) link(name string) {
+	if w.links != nil {
+		*w.links = append(*w.links, filepath.Join(append(slices.Clone(w.stack), name)...))
+	}
 }
 
 func (w *linuxDirWalker) currentPath() string {
@@ -109,6 +130,8 @@ func (w *linuxDirWalker) walkFD(fd int, depth int) int64 {
 				}
 			case unix.DT_DIR:
 				dirs = append(dirs, string(nameBytes))
+			case unix.DT_LNK:
+				w.link(string(nameBytes))
 			case unix.DT_UNKNOWN:
 				name := string(nameBytes)
 				if fstatatRetry(fd, name, &stat) == nil {
@@ -117,6 +140,8 @@ func (w *linuxDirWalker) walkFD(fd int, depth int) int64 {
 						total += stat.Size
 					case unix.S_IFDIR:
 						dirs = append(dirs, name)
+					case unix.S_IFLNK:
+						w.link(name)
 					}
 				}
 			}

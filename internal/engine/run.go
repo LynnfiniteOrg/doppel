@@ -174,6 +174,9 @@ type RunResult struct {
 
 	Warnings []string `json:"warnings,omitempty"`
 
+	// OutsideLinks are the links the run left that lead out of the fork.
+	OutsideLinks []string `json:"outside_links,omitempty"`
+
 	ticks     int64
 	step      time.Duration
 	unmatched []string
@@ -312,7 +315,10 @@ func (p *Project) runCoordinatedCached(ctx context.Context, forkName string, opt
 	if err != nil {
 		return nil, err
 	}
-	beforeBytes := dirBytes(fork.Path)
+	beforeBytes, links := dirBytesAndLinks(fork.Path)
+	if err := checkForkLinks(fork.Path, links, snap.State, fmt.Sprintf("fork %q can't run", forkName), "Delete the fork and make a new one. If the link comes from snapshot.setup, change that to copy the data first."); err != nil {
+		return nil, err
+	}
 	n := len(runs) + 1
 	dir := filepath.Join(fork.Path, "runs", fmt.Sprintf("%04d", n))
 	if err := os.MkdirAll(dir, 0o755); err != nil {
@@ -352,7 +358,15 @@ func (p *Project) runCoordinatedCached(ctx context.Context, forkName string, opt
 	if p.isEphemeral(forkName) {
 		res.Dir = filepath.Join(p.forksRoot(), forkName, "runs", filepath.Base(dir))
 	}
-	afterBytes := dirBytes(fork.Path)
+	afterBytes, links := dirBytesAndLinks(fork.Path)
+	if out, lerr := outsideLinks(fork.Path, links); lerr != nil {
+		res.Warnings = append(res.Warnings, "look for links that lead out of the fork: "+lerr.Error())
+	} else {
+		for _, link := range out {
+			res.OutsideLinks = append(res.OutsideLinks, link.Describe())
+		}
+		res.Warnings = append(res.Warnings, outsideLinkWarnings(n, res.OutsideLinks)...)
+	}
 	res.Cost.DiskAfterBytes = afterBytes
 	res.Cost.DiskDeltaBytes = afterBytes - beforeBytes
 	res.Cost.PeakDiskBytes = max(res.Cost.PeakDiskBytes, beforeBytes, afterBytes)
@@ -500,6 +514,9 @@ func (p *Project) run(ctx context.Context, c *config.Config, snap SnapshotMeta, 
 				var derr error
 				afterTables, derr = dumpState(ctx, dumpAdapter, forkStateDir)
 				afterOK = derr == nil
+				if hasCode(derr, ErrOutsideLink) {
+					return derr
+				}
 			}
 		}
 	} else {
@@ -653,6 +670,13 @@ func (p *Project) runSession(ctx context.Context, c *config.Config, fork *ForkMe
 			res.Cost.Timings.SetupMS = time.Since(setupStart).Milliseconds()
 		}
 		if err != nil {
+			return err
+		}
+		links, err := clone.FindLinks(fork.Path)
+		if err != nil {
+			return err
+		}
+		if err := checkForkLinks(fork.Path, links, c.State, "run.setup left a link in the fork's data", "Change run.setup to copy the data instead of linking to it."); err != nil {
 			return err
 		}
 	}

@@ -116,6 +116,9 @@ func (p *Project) Snapshot(ctx context.Context, name string, o SnapshotOptions) 
 	}()
 	var recorded []string
 	blocked, err := p.buildSnapshot(ctx, running, tmp, name, o.RecordHTTP, clk, &recorded)
+	if err == nil {
+		err = settleSnapshot(tmp, c.State, "seed")
+	}
 	var tables []state.Table
 	var rows map[string]int
 	cacheable := false
@@ -295,6 +298,9 @@ func (p *Project) setupAndSeed(ctx context.Context, fk *fakes.Set, in *inbox.Inb
 			return errorf(ErrSetupFailed, "setup: %v", err)
 		}
 	}
+	if err := settleSnapshot(filepath.Dir(logs), c.State, "setup"); err != nil {
+		return err
+	}
 	port, url, release, err := appURL()
 	if err != nil {
 		return err
@@ -370,6 +376,9 @@ func (p *Project) setupAndSeed(ctx context.Context, fk *fakes.Set, in *inbox.Inb
 }
 
 func dumpState(ctx context.Context, s state.State, dir string) ([]state.Table, error) {
+	if err := checkStateLinks(dir); err != nil {
+		return nil, err
+	}
 	tables, err := state.DumpCopy(ctx, s, dir, io.Discard)
 	if errors.Is(err, os.ErrNotExist) {
 		return nil, errorf(ErrStateMissing, "no state at %s", dir)

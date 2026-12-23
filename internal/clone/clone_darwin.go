@@ -15,11 +15,9 @@ func cowDir(src, dst string, opts Options) (Method, error) {
 	err := unix.Clonefile(src, dst, unix.CLONE_NOFOLLOW)
 	switch {
 	case err == nil:
-		if opts.Skip != nil || opts.regularBytes != nil {
-			if perr := pruneSkipped(dst, opts); perr != nil {
-				_ = os.RemoveAll(dst)
-				return "", perr
-			}
+		if perr := settleClone(dst, opts); perr != nil {
+			_ = os.RemoveAll(dst)
+			return "", perr
 		}
 		return Clonefile, nil
 	case errors.Is(err, unix.ENOTSUP), errors.Is(err, unix.EXDEV):
@@ -29,7 +27,9 @@ func cowDir(src, dst string, opts Options) (Method, error) {
 	}
 }
 
-func pruneSkipped(dst string, opts Options) error {
+// settleClone goes over a whole-folder clone: it takes out what was to be
+// skipped, and checks the links, which the clone holds exactly as they were.
+func settleClone(dst string, opts Options) error {
 	return filepath.WalkDir(dst, func(path string, d fs.DirEntry, err error) error {
 		if err != nil {
 			return err
@@ -46,7 +46,17 @@ func pruneSkipped(dst string, opts Options) error {
 				}
 				*opts.regularBytes += info.Size()
 			}
-			return nil
+			if !IsLink(d.Type()) {
+				return nil
+			}
+			text, err := opts.linkText(rel)
+			if err != nil {
+				return err
+			}
+			if now, err := os.Readlink(path); err != nil || now == text {
+				return err
+			}
+			return replaceLink(path, text)
 		}
 		if d.IsDir() {
 			if err := os.RemoveAll(path); err != nil {

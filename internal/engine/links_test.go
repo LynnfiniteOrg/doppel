@@ -1,0 +1,400 @@
+package engine
+
+import (
+	"database/sql"
+	"encoding/json"
+	"net"
+	"net/http"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/LynnfiniteOrg/doppel/internal/clone"
+	"github.com/LynnfiniteOrg/doppel/internal/testutil/symlink"
+)
+
+// TestLinkHelper is the setup, app and scenario of the projects below. Each
+// argument is one step, with its parts separated by "|" and $VARS expanded.
+func TestLinkHelper(t *testing.T) {
+	if os.Getenv("LINK_TEST_HELPER") == "" {
+		return
+	}
+	at := 0
+	for i, arg := range os.Args {
+		if arg == "--" {
+			at = i + 1
+		}
+	}
+	for _, step := range os.Args[at:] {
+		part := strings.Split(os.ExpandEnv(step), "|")
+		var err error
+		switch part[0] {
+		case "sql":
+			var db *sql.DB
+			if db, err = sql.Open("sqlite", part[1]); err == nil {
+				_, err = db.Exec(part[2])
+				if cerr := db.Close(); err == nil {
+					err = cerr
+				}
+			}
+		case "write":
+			err = os.WriteFile(part[1], []byte(part[2]), 0o644)
+		case "mkdir":
+			err = os.MkdirAll(part[1], 0o755)
+		case "remove":
+			err = os.Remove(part[1])
+		case "symlink":
+			err = os.Symlink(filepath.FromSlash(part[1]), part[2])
+		case "hardlink":
+			err = os.Link(part[1], part[2])
+		case "serve":
+			var l net.Listener
+			if l, err = net.Listen("tcp", "127.0.0.1:"+os.Getenv("DOPPEL_PORT")); err == nil {
+				err = http.Serve(l, http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {}))
+			}
+		default:
+			t.Fatalf("unknown step %q", step)
+		}
+		if err != nil {
+			t.Fatalf("%s: %v", step, err)
+		}
+	}
+}
+
+type linkProject struct {
+	*Project
+	dir, uploads, photo, db string
+}
+
+const makeDatabase = "sql|$DOPPEL_SQLITE_PATH|CREATE TABLE t(v)"
+
+// newLinkProject has data of its own: a database and a folder of uploads. The
+// app runs its steps and then serves.
+func newLinkProject(t *testing.T, setup, app, scenario []string) *linkProject {
+	t.Helper()
+	probe := t.TempDir()
+	symlink.Make(t, "target", filepath.Join(probe, "link"))
+	dir := t.TempDir()
+	lp := &linkProject{dir: dir, uploads: filepath.Join(dir, "uploads"), photo: filepath.Join(dir, "uploads", "photo.txt"), db: filepath.Join(dir, "dev.db")}
+	if err := os.Mkdir(lp.uploads, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(lp.photo, []byte("original"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	db, err := sql.Open("sqlite", lp.db)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.Exec("CREATE TABLE t(v); INSERT INTO t VALUES('original')"); err != nil {
+		t.Fatal(err)
+	}
+	if err := db.Close(); err != nil {
+		t.Fatal(err)
+	}
+	command := func(steps []string) []string {
+		return append([]string{os.Args[0], "-test.run=^TestLinkHelper$", "--"}, steps...)
+	}
+	raw, err := json.Marshal(map[string]any{
+		"name":      "links",
+		"env":       map[string]string{"LINK_TEST_HELPER": "1", "PROJECT": dir},
+		"state":     map[string]any{"type": "sqlite", "databases": []string{"app.db"}},
+		"snapshot":  map[string]any{"setup": [][]string{command(setup)}},
+		"app":       map[string]any{"command": command(append(app, "serve")), "ready": map[string]any{"path": "/", "timeout": "20s"}},
+		"scenarios": map[string]any{"default": map[string]any{"command": command(scenario)}},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	config := filepath.Join(dir, "doppel.json")
+	if err := os.WriteFile(config, raw, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if lp.Project, err = Open(config, filepath.Join(dir, "store")); err != nil {
+		t.Fatal(err)
+	}
+	return lp
+}
+
+func (lp *linkProject) wantUntouched(t *testing.T) {
+	t.Helper()
+	if got, err := os.ReadFile(lp.photo); err != nil || string(got) != "original" {
+		t.Errorf("the user's own file is now %q (%v)", got, err)
+	}
+	db, err := sql.Open("sqlite", lp.db)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	var rows int
+	if err := db.QueryRow("SELECT count(*) FROM t").Scan(&rows); err != nil || rows != 1 {
+		t.Errorf("the user's own database now has %d rows (%v)", rows, err)
+	}
+}
+
+func wantLinkError(t *testing.T, err error, parts ...string) {
+	t.Helper()
+	if !hasCode(err, ErrOutsideLink) {
+		t.Fatalf("got %v, want an %s error", err, ErrOutsideLink)
+	}
+	for _, part := range parts {
+		if !strings.Contains(err.Error(), part) {
+			t.Errorf("%q isn't in the message: %v", part, err)
+		}
+	}
+}
+
+func readFile(t *testing.T, path string) string {
+	t.Helper()
+	b, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return string(b)
+}
+
+func TestSnapshotRefusesLinksToTheOriginal(t *testing.T) {
+	for _, tc := range []struct {
+		name            string
+		setup           []string
+		app             string
+		link, leadsInto string
+	}{
+		{"files", []string{makeDatabase, "symlink|$PROJECT/uploads|$DOPPEL_FILES_DIR/uploads"}, "write|$DOPPEL_FILES_DIR/uploads/photo.txt|changed", "files/uploads", "uploads"},
+		{"database", []string{"symlink|$PROJECT/dev.db|$DOPPEL_SQLITE_PATH"}, "sql|$DOPPEL_SQLITE_PATH|INSERT INTO t VALUES(1)", "state/app.db", "dev.db"},
+		{"write-ahead log", []string{makeDatabase, "symlink|$PROJECT/dev.db-wal|$DOPPEL_SQLITE_PATH-wal"}, "write|$DOPPEL_STATE_DIR/app.db-wal|", "state/app.db-wal", "dev.db-wal"},
+		{"chain", []string{makeDatabase, "symlink|$PROJECT/uploads|$DOPPEL_FILES_DIR/b", "symlink|b|$DOPPEL_FILES_DIR/a"}, "write|$DOPPEL_FILES_DIR/a/photo.txt|changed", "files/a", "uploads"},
+		{"the whole files folder", []string{makeDatabase, "remove|$DOPPEL_FILES_DIR", "symlink|$PROJECT/uploads|$DOPPEL_FILES_DIR"}, "write|$DOPPEL_FILES_DIR/photo.txt|changed", "files", "uploads"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			lp := newLinkProject(t, tc.setup, []string{"write|$PROJECT/app-ran|yes", tc.app}, nil)
+			_, err := lp.Snapshot(t.Context(), "base", SnapshotOptions{})
+			wantLinkError(t, err, tc.link+" links to", filepath.Join(lp.dir, tc.leadsInto), "Copy the data in snapshot.setup")
+			if _, err := os.Stat(filepath.Join(lp.dir, "app-ran")); err == nil {
+				t.Error("the app ran with the link in place")
+			}
+			if _, err := os.Stat(lp.snapshotDir("base")); err == nil {
+				t.Error("the snapshot was saved")
+			}
+			lp.wantUntouched(t)
+		})
+	}
+}
+
+func TestSnapshotRefusesALinkMadeWhileSeeding(t *testing.T) {
+	lp := newLinkProject(t, []string{makeDatabase}, []string{"symlink|$PROJECT/uploads|$DOPPEL_FILES_DIR/uploads"}, nil)
+	_, err := lp.Snapshot(t.Context(), "base", SnapshotOptions{})
+	wantLinkError(t, err, "after the seed", "files/uploads links to")
+	lp.wantUntouched(t)
+}
+
+func TestSnapshotRefusesADatabaseLinkedOutOfTheStateFolder(t *testing.T) {
+	lp := newLinkProject(t, []string{"sql|$DOPPEL_FILES_DIR/real.db|CREATE TABLE t(v)", "symlink|../files/real.db|$DOPPEL_SQLITE_PATH"}, nil, nil)
+	_, err := lp.Snapshot(t.Context(), "base", SnapshotOptions{})
+	wantLinkError(t, err, "state/app.db leads to files/real.db")
+}
+
+// An older doppel saved such links, and made forks ready from them.
+func TestOldSnapshotWithALinkIsRefused(t *testing.T) {
+	write := "write|$DOPPEL_FILES_DIR/uploads/photo.txt|changed"
+	lp := newLinkProject(t, []string{makeDatabase, "mkdir|$DOPPEL_FILES_DIR/uploads"}, nil, []string{write})
+	snap, err := lp.Snapshot(t.Context(), "base", SnapshotOptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := lp.Fork(t.Context(), "base", "old"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := lp.PoolWarm(t.Context(), PoolWarmOptions{Snapshot: "base", Size: intPtr(1)}); err != nil {
+		t.Fatal(err)
+	}
+	pool, err := filepath.Glob(filepath.Join(lp.snapshotPoolDir("base"), "*", poolEntryMetaFile))
+	if err != nil || len(pool) != 1 {
+		t.Fatalf("ready forks: %v, %v", pool, err)
+	}
+	var meta map[string]any
+	if err := readJSON(pool[0], &meta); err != nil {
+		t.Fatal(err)
+	}
+	delete(meta, "links_checked")
+	if err := writeJSON(pool[0], meta); err != nil {
+		t.Fatal(err)
+	}
+	for _, root := range []string{snap.Path, lp.forkDir("old"), filepath.Dir(pool[0])} {
+		uploads := filepath.Join(root, "files", "uploads")
+		if err := os.Remove(uploads); err != nil {
+			t.Fatal(err)
+		}
+		symlink.Make(t, lp.uploads, uploads)
+	}
+
+	_, err = lp.Fork(t.Context(), "base", "new")
+	wantLinkError(t, err, "files/uploads links to "+lp.uploads, "doppel snapshot base --replace")
+	if _, err := os.Lstat(lp.forkDir("new")); err == nil {
+		t.Error("the refused fork was left behind")
+	}
+	_, err = lp.PoolWarm(t.Context(), PoolWarmOptions{Snapshot: "base", Size: intPtr(1)})
+	wantLinkError(t, err, "files/uploads links to")
+	_, err = lp.Run(t.Context(), "old", "", "")
+	wantLinkError(t, err, `fork "old" can't run`, "files/uploads links to")
+	_, err = lp.Check(t.Context(), CheckOptions{Code: lp.dir, AllowStale: true, Control: ControlOff})
+	if err == nil || !strings.Contains(err.Error(), "files/uploads links to") {
+		t.Errorf("check: %v", err)
+	}
+
+	if err := lp.RemoveFork("old"); err != nil {
+		t.Fatal(err)
+	}
+	lp.wantUntouched(t)
+}
+
+func TestLinksInsideLeadIntoTheForksOwnCopy(t *testing.T) {
+	setup := []string{
+		"sql|$DOPPEL_STATE_DIR/real.db|CREATE TABLE t(v)",
+		"symlink|real.db|$DOPPEL_SQLITE_PATH",
+		"mkdir|$DOPPEL_FILES_DIR/2026",
+		"write|$DOPPEL_FILES_DIR/2026/a.txt|snapshot",
+		"write|$DOPPEL_FILES_DIR/2026/b.txt|snapshot",
+		"symlink|2026/a.txt|$DOPPEL_FILES_DIR/relative",
+		"symlink|$DOPPEL_FILES_DIR/2026/b.txt|$DOPPEL_FILES_DIR/absolute",
+		"symlink|missing|$DOPPEL_FILES_DIR/dangling",
+		"symlink|loop|$DOPPEL_FILES_DIR/loop",
+	}
+	scenario := []string{
+		"write|$DOPPEL_FILES_DIR/relative|fork",
+		"write|$DOPPEL_FILES_DIR/absolute|fork",
+		"write|$DOPPEL_FILES_DIR/dangling|fork",
+		"sql|$DOPPEL_SQLITE_PATH|INSERT INTO t VALUES(1)",
+	}
+	lp := newLinkProject(t, setup, nil, scenario)
+	snap, err := lp.Snapshot(t.Context(), "base", SnapshotOptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	f, err := lp.Fork(t.Context(), "base", "f")
+	if err != nil {
+		t.Fatal(err)
+	}
+	r, err := lp.Run(t.Context(), "f", "", "")
+	if err != nil || !r.OK || len(r.OutsideLinks) != 0 {
+		t.Fatalf("run: %+v, %v", r, err)
+	}
+	for _, name := range []string{"a.txt", "b.txt"} {
+		if got := readFile(t, filepath.Join(f.Path, "files", "2026", name)); got != "fork" {
+			t.Errorf("fork's %s = %q, so the write went elsewhere", name, got)
+		}
+		if got := readFile(t, filepath.Join(snap.Path, "files", "2026", name)); got != "snapshot" {
+			t.Errorf("snapshot's %s = %q", name, got)
+		}
+	}
+	if _, err := os.Stat(filepath.Join(snap.Path, "files", "missing")); err == nil {
+		t.Error("a fork wrote into the snapshot through a dangling link")
+	}
+	if len(r.Coverage.Tables) == 0 && !r.Coverage.TablesObserved {
+		t.Errorf("the row behind the linked database wasn't seen: %+v", r.Coverage)
+	}
+}
+
+func TestRunReportsALinkItMade(t *testing.T) {
+	lp := newLinkProject(t, []string{makeDatabase}, nil, []string{"symlink|$PROJECT/uploads|$DOPPEL_FILES_DIR/uploads"})
+	if _, err := lp.Snapshot(t.Context(), "base", SnapshotOptions{}); err != nil {
+		t.Fatal(err)
+	}
+	f, err := lp.Fork(t.Context(), "base", "f")
+	if err != nil {
+		t.Fatal(err)
+	}
+	r, err := lp.Run(t.Context(), "f", "", "")
+	if err != nil || !r.OK {
+		t.Fatalf("run: %+v, %v", r, err)
+	}
+	if len(r.OutsideLinks) != 1 || !strings.Contains(strings.Join(r.Warnings, "\n"), "files/uploads links to "+lp.uploads) {
+		t.Errorf("the link wasn't reported: %q, %q", r.OutsideLinks, r.Warnings)
+	}
+	if got, err := os.Readlink(filepath.Join(f.Path, "files", "uploads")); err != nil || got != lp.uploads {
+		t.Errorf("the link was changed: %q, %v", got, err)
+	}
+	_, err = lp.Run(t.Context(), "f", "", "")
+	wantLinkError(t, err, "files/uploads links to")
+
+	res, err := lp.Check(t.Context(), CheckOptions{Code: lp.dir, Control: ControlOff})
+	if err != nil {
+		t.Fatal(err)
+	}
+	warnings := strings.Join(res.Warnings, "\n")
+	for _, side := range []string{"base: run 1 left a link", "branch: run 1 left a link"} {
+		if !strings.Contains(warnings, side) {
+			t.Errorf("check doesn't say %q: %q", side, res.Warnings)
+		}
+	}
+
+	old := time.Now().Add(-48 * time.Hour)
+	if err := os.Chtimes(filepath.Join(f.Path, usedFile), old, old); err != nil && !os.IsNotExist(err) {
+		t.Fatal(err)
+	}
+	if err := lp.RemoveFork("f"); err != nil {
+		t.Fatal(err)
+	}
+	lp.wantUntouched(t)
+}
+
+func TestRunThatLinksItsDatabaseOutFails(t *testing.T) {
+	lp := newLinkProject(t, []string{makeDatabase}, nil, []string{"remove|$DOPPEL_SQLITE_PATH", "symlink|$PROJECT/dev.db|$DOPPEL_SQLITE_PATH"})
+	if _, err := lp.Snapshot(t.Context(), "base", SnapshotOptions{}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := lp.Fork(t.Context(), "base", "f"); err != nil {
+		t.Fatal(err)
+	}
+	_, err := lp.Run(t.Context(), "f", "", "")
+	wantLinkError(t, err, "state/app.db links to "+lp.db)
+	lp.wantUntouched(t)
+}
+
+func TestKeptEphemeralForkKeepsItsLinks(t *testing.T) {
+	root := t.TempDir()
+	src, dst, outside := filepath.Join(root, "src"), filepath.Join(root, "dst"), filepath.Join(root, "outside")
+	for _, dir := range []string{filepath.Join(src, "files"), outside} {
+		if err := os.MkdirAll(dir, 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, name := range []string{"fork.json", filepath.Join("files", "a")} {
+		if err := os.WriteFile(filepath.Join(src, name), []byte("{}"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	symlink.Make(t, outside, filepath.Join(src, "files", "out"))
+	symlink.Make(t, filepath.Join(src, "files", "a"), filepath.Join(src, "files", "in"))
+	if err := copyEphemeralFork(src, dst); err != nil {
+		t.Fatal(err)
+	}
+	if got, err := os.Readlink(filepath.Join(dst, "files", "out")); err != nil || got != outside {
+		t.Errorf("outside link = %q, %v", got, err)
+	}
+	if got, err := os.Readlink(filepath.Join(dst, "files", "in")); err != nil || got != "a" {
+		t.Errorf("link to the old folder = %q, %v", got, err)
+	}
+}
+
+func TestDirBytesAndLinksFindsEveryLink(t *testing.T) {
+	root := t.TempDir()
+	if err := os.MkdirAll(filepath.Join(root, "a", "b"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(root, "a", "file"), []byte("12345"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	symlink.Make(t, "file", filepath.Join(root, "a", "one"))
+	symlink.Make(t, "nowhere", filepath.Join(root, "a", "b", "two"))
+	size, links := dirBytesAndLinks(root)
+	found, err := clone.FindLinks(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if size != 5 || len(links) != 2 || len(found) != 2 {
+		t.Fatalf("size %d, links %q, found %q", size, links, found)
+	}
+}
