@@ -57,6 +57,8 @@ ln -s "$PWD/uploads" "$DOPPEL_FILES_DIR/uploads"     # refused: outside_link
 
 Doppel stops with `outside_link` when a symbolic link or Windows junction leads out of its data folder, even if the app only reads what is there. It checks after the setup, after the seed, when it makes a fork and before a fork runs. PostgreSQL tablespaces are refused for the same reason. Links that stay inside keep working, and a link to a full path inside the folder is turned into a relative one. If a run makes a link that leads out, doppel leaves it alone and reports it.
 
+Hard links (`ln` without `-s`) are safe: doppel gives the snapshot its own copy of the file before the app starts. A setup command that writes to a hard-linked file still changes the original.
+
 A snapshot from an older doppel may contain such a link. Change the setup to copy the data, then run `doppel snapshot base --replace`.
 
 ## Variables doppel provides

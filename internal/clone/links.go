@@ -219,7 +219,14 @@ func splitPath(path string) []string {
 // FindLinks lists the links in a folder without following any. What disappears
 // while it looks is left out, so a running database is fine.
 func FindLinks(root string) ([]string, error) {
-	var links []string
+	links, _, err := look(root, false)
+	return links, err
+}
+
+// FindLinksAndFiles also lists the regular files.
+func FindLinksAndFiles(root string) (links, files []string, err error) { return look(root, true) }
+
+func look(root string, wantFiles bool) (links, files []string, err error) {
 	var visit func(rel string) error
 	visit = func(rel string) error {
 		dir, err := os.Open(filepath.Join(root, rel))
@@ -239,13 +246,15 @@ func FindLinks(root string) ([]string, error) {
 				if err := visit(child); err != nil {
 					return err
 				}
+			} else if wantFiles && d.Type().IsRegular() {
+				files = append(files, child)
 			}
 		}
 		return nil
 	}
-	err := visit(".")
+	err = visit(".")
 	slices.Sort(links)
-	return links, err
+	return links, files, err
 }
 
 func ignoreMissing(err error) error {

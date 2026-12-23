@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"io/fs"
 	"path/filepath"
+	"slices"
 	"strings"
 
 	"github.com/LynnfiniteOrg/doppel/internal/clone"
@@ -16,9 +17,26 @@ const tablespaceDir = "state/pg_tblspc/"
 // settleSnapshot checks the folder a snapshot is being built in. It runs after
 // the setup, before the app starts, and again after the seed.
 func settleSnapshot(dir string, st config.State, when string) error {
-	links, err := clone.FindLinks(dir)
-	if err != nil || len(links) == 0 {
+	links, files, err := clone.FindLinksAndFiles(dir)
+	if err != nil {
 		return err
+	}
+	if err := settleLinks(dir, links, st, when); err != nil {
+		return err
+	}
+	if st.Type == "postgres" {
+		// The server is running, and nobody hard-links into its folder.
+		files = slices.DeleteFunc(files, func(file string) bool { return strings.HasPrefix(filepath.ToSlash(file), "state/") })
+	}
+	if err := clone.SeparateHardLinks(dir, files); err != nil {
+		return fmt.Errorf("give the snapshot its own copy of a hard-linked file: %w", err)
+	}
+	return nil
+}
+
+func settleLinks(dir string, links []string, st config.State, when string) error {
+	if len(links) == 0 {
+		return nil
 	}
 	const remedy = "Copy the data in snapshot.setup instead of linking to it, then take the snapshot again."
 	if st.Type == "postgres" {
