@@ -241,6 +241,16 @@ func TestSnapshotRefusesALinkMadeWhileSeeding(t *testing.T) {
 	lp.wantUntouched(t)
 }
 
+func TestSnapshotRefusesASideFileLinkedOutOfTheStateFolder(t *testing.T) {
+	for _, suffix := range []string{"-wal", "-shm", "-journal"} {
+		t.Run(suffix, func(t *testing.T) {
+			lp := newLinkProject(t, []string{makeDatabase, "symlink|../files/side|$DOPPEL_SQLITE_PATH" + suffix}, nil, nil)
+			_, err := lp.Snapshot(t.Context(), "base", SnapshotOptions{})
+			wantLinkError(t, err, "state/app.db"+suffix+" leads to files/side")
+		})
+	}
+}
+
 func TestSnapshotRefusesADatabaseLinkedOutOfTheStateFolder(t *testing.T) {
 	lp := newLinkProject(t, []string{"sql|$DOPPEL_FILES_DIR/real.db|CREATE TABLE t(v)", "symlink|../files/real.db|$DOPPEL_SQLITE_PATH"}, nil, nil)
 	_, err := lp.Snapshot(t.Context(), "base", SnapshotOptions{})

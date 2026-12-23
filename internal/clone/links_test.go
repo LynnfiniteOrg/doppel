@@ -151,6 +151,30 @@ func TestRelativeLinkThroughAFolderLink(t *testing.T) {
 	}
 }
 
+func TestFolderIsRecognisedUnderAnotherSpelling(t *testing.T) {
+	root := t.TempDir()
+	src := filepath.Join(root, "src")
+	if err := os.MkdirAll(filepath.Join(src, "real"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	other := filepath.Join(root, "SRC")
+	if runtime.GOOS == "linux" {
+		symlink.Make(t, src, other)
+	}
+	info, err := os.Stat(src)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, rel := range []string{"real", filepath.Join("real", "missing")} {
+		if got, ok := within(src, info, filepath.Join(other, rel)); !ok || got != rel {
+			t.Errorf("%s: %q, %v, want %q inside", filepath.Join(other, rel), got, ok, rel)
+		}
+	}
+	if got, ok := within(src, info, filepath.Join(root, "src-2")); ok {
+		t.Errorf("src-2 counts as inside: %q", got)
+	}
+}
+
 func TestAllowOutsideLinksCopiesTheLinkAlone(t *testing.T) {
 	root, src := newLinkTree(t)
 	outside := filepath.Join(root, "outside")

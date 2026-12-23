@@ -55,7 +55,13 @@ cp -R uploads "$DOPPEL_FILES_DIR/uploads"            # right
 ln -s "$PWD/uploads" "$DOPPEL_FILES_DIR/uploads"     # refused: outside_link
 ```
 
-Doppel stops with `outside_link` when a symbolic link or Windows junction leads out of its data folder, even if the app only reads what is there. It checks after the setup, after the seed, when it makes a fork and before a fork runs. PostgreSQL tablespaces are refused for the same reason. Links that stay inside keep working, and a link to a full path inside the folder is turned into a relative one. If a run makes a link that leads out, doppel leaves it alone and reports it.
+Doppel stops with `outside_link` when a symbolic link leads out of its data folder, even if the app only reads what is there. It checks after `snapshot.setup`, after the seed, when it makes a fork, after `run.setup` and before a fork runs. Symbolic links that stay inside keep working, and one to a full path inside the folder is turned into a relative one. It also refuses:
+
+- Windows junctions, also those that stay inside, because a junction can't move along with its folder
+- PostgreSQL tablespaces, because forks would share their files
+- folders that doppel can't list but the app may enter, because a link in there would go unseen
+
+If a run makes a link that leads out, doppel leaves it alone and reports it.
 
 A hard link (`ln` without `-s`) also shares a file with the original. After `snapshot.setup`, the seed and `run.setup`, and before a fork runs again, doppel gives the snapshot or fork its own copy of each file that has another name outside it. Until then a write goes to the original, so a setup command, app or scenario that links a file and writes to it in the same step still changes your data. A sparse file may take its full size once it is separated. Doppel doesn't look for hard links in PostgreSQL's own data folder.
 
