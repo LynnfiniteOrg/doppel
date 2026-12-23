@@ -9,6 +9,7 @@
   },
   "scenarios": {
     "list": { "command": ["node", "--no-warnings", "samesecond/scenario.mjs", "list"] },
+    "latest": { "command": ["node", "--no-warnings", "samesecond/scenario.mjs", "latest"] },
     "exit": { "command": ["node", "--no-warnings", "samesecond/scenario.mjs", "exit"] },
     "tie": { "command": ["node", "--no-warnings", "samesecond/scenario.mjs", "tie"] },
     "cache": { "command": ["node", "--no-warnings", "samesecond/scenario.mjs", "cache"] },

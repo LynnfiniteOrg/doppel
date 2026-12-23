@@ -40,8 +40,8 @@ func TestCheckSeesBugsInsideOneSecond(t *testing.T) {
 			if scenario == "burst" {
 				return
 			}
-			if len(c.Diff.Responses) == 0 || c.StillClock == nil || c.StillClock.Runs != 3 || c.StillClock.Differences != len(c.Diff.Responses) {
-				t.Fatalf("want changed responses, confirmed by three runs: %+v %+v", c.Diff, c.StillClock)
+			if len(c.Diff.Responses) == 0 || c.StillClock == nil || c.StillClock.Runs != 5 || c.StillClock.Differences != len(c.Diff.Responses) {
+				t.Fatalf("want changed responses, confirmed by five runs: %+v %+v", c.Diff, c.StillClock)
 			}
 			for _, d := range c.Diff.Responses {
 				if d["clock"] != "still" {
@@ -94,6 +94,22 @@ func TestCheckSeesBugsInsideOneSecond(t *testing.T) {
 		c := e.check(0, "--code", sameSecondApp(t, "shuffle"), "--scenario", "list")
 		if len(c.Warnings) != 1 || !strings.Contains(c.Warnings[0], "results varied between runs of the same code") || c.StillClock.Differences != 0 {
 			t.Fatalf("where base differs from itself nothing can be confirmed: %v %+v", c.Warnings, c.StillClock)
+		}
+	})
+
+	t.Run("unchanged code whose runs differ by chance", func(t *testing.T) {
+		e := sameSecondEnv(t, sameSecondApp(t, "late"))
+		c := e.check(0, "--code", sameSecondApp(t, "early"), "--scenario", "latest")
+		if len(c.Warnings) != 1 || !strings.Contains(c.Warnings[0], "results varied between runs of the same code") || c.StillClock.Differences != 0 || c.StillClock.Runs != 5 {
+			t.Fatalf("three runs a side can agree by chance, so two more must look again: %v %+v", c.Warnings, c.StillClock)
+		}
+	})
+
+	t.Run("a bug beside a value that varies", func(t *testing.T) {
+		e := sameSecondEnv(t, sameSecondApp(t, "count"))
+		c := e.check(1, "--code", sameSecondApp(t, "count+tie"), "--scenario", "latest")
+		if c.StillClock.Differences != 1 {
+			t.Fatalf("a value that varies must not hide a bug in the same reply: %+v %+v", c.Diff, c.StillClock)
 		}
 	})
 

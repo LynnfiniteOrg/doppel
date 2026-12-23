@@ -5,6 +5,7 @@ import (
 	"strconv"
 	"strings"
 	"testing"
+	"time"
 )
 
 func TestStillClockFindings(t *testing.T) {
@@ -59,6 +60,7 @@ func TestStillClockFindings(t *testing.T) {
 
 func TestStillClockFindingsCompareValues(t *testing.T) {
 	t.Parallel()
+	clock := time.Date(2026, 1, 5, 9, 0, 0, 0, time.UTC)
 	call := func(fields ...Field) *Report {
 		side := map[string]any{"method": "GET", "path": "/total"}
 		r := &Report{}
@@ -66,7 +68,7 @@ func TestStillClockFindingsCompareValues(t *testing.T) {
 			r.Responses = []ItemDiff{{Change: "changed", A: side, B: side, Fields: fields}}
 		}
 		r.finish()
-		return r
+		return r.At(clock)
 	}
 	mail := func(to string) *Report {
 		r := &Report{Emails: []ItemDiff{{Change: "only_in_b", B: map[string]any{"to": []any{to}, "subject": "Hi"}}}}
@@ -119,11 +121,15 @@ func TestStillClockFindingsCompareValues(t *testing.T) {
 		"another numeric id":       {call(count(300000002, 400000001)), call(count(300000001, 400000001), count(300000002, 400000002)), 1, 0},
 		"another record's date":    {call(due("2026-02-15", "2026-02-06")), call(due("2026-02-05", "2026-02-06"), due("2026-02-15", "2026-02-16")), 1, 0},
 		"another zone":             {call(Field{Path: "response.at", A: 1, B: morning + "1+09:00"}), call(Field{Path: "response.at", A: 1, B: morning + "9+00:00"}), 1, 0},
+		"another order number":     {call(count(1000000001, 1000000009)), call(count(1000000001, 1000000002)), 1, 0},
+		"another phone number":     {call(count(2125550101, 2125550199)), call(count(2125550101, 2125550102)), 1, 0},
 		"another card":             {call(count(4242424242424242, 5105105105105100)), call(count(4242424242424242, 4000000000000002)), 1, 0},
 		"new id before a known":    {call(ids("c", "d"), ids("a", "b")), call(ids("a", "b")), 1, 0},
 
 		"later time":             {call(at("2025-04-01T00:00:01.000Z")), call(at("2025-04-01T00:00:09.000Z")), 0, 0},
 		"numeric times":          {call(count(1767603601, 1767603606), count(1767603601, 1767603606)), call(count(1767603601, 1767603606), count(1767603602, 1767603607)), 0, 0},
+		"times in milliseconds":  {call(count(1, 1767603606000)), call(count(1, 1767603601000)), 0, 0},
+		"a login's expiry":       {call(count(1, 1770195606)), call(count(1, 1770195601)), 0, 0},
 		"seeded time, then now":  {call(count(1767000000, 1767603601)), call(count(1767000000, 1767603605)), 0, 0},
 		"seeded, then US time":   {call(Field{Path: "response.at", A: "never", B: "1/5/2026, 9:00:01 AM"}), call(Field{Path: "response.at", A: "never", B: "1/5/2026, 9:00:07 AM"}), 0, 0},
 		"random ids":             {call(ids("a", "b")), call(ids("c", "d")), 0, 1},
@@ -139,6 +145,7 @@ func TestStillClockFindingsCompareValues(t *testing.T) {
 
 	flaky := Field{Path: "response.flaky", A: 1, B: 2}
 	list := func(i string) Field { return Field{Path: "response.items[" + i + "].name", A: "a", B: "b"} }
+	item := func(i string, a, b int) Field { return Field{Path: "response.items[" + i + "]", A: a, B: b} }
 	refused, allowed := Field{Path: "status", A: 429, B: 200}, Field{Path: "status", A: 200, B: 429}
 	one := func(r *Report) []*Report { return []*Report{r} }
 	for name, tc := range map[string]struct {
@@ -158,6 +165,7 @@ func TestStillClockFindingsCompareValues(t *testing.T) {
 		"base varies in another item of the list":               {[]*Report{call(list("0")), call(list("0"))}, one(call(list("3"))), nil, 0},
 		"base varies only in which request is refused":          {[]*Report{call(refused, refused), call(refused, refused)}, one(call(refused, allowed)), nil, 2},
 		"only which request is refused varies":                  {[]*Report{call(refused, allowed), call(refused, allowed)}, one(call(refused, allowed)), nil, 0},
+		"another ten-digit id in a list that varies in order":   {[]*Report{call(item("0", 1000000001, 1000000003)), call(item("0", 1000000001, 1000000003))}, one(call(item("0", 1000000001, 1000000002), item("1", 1000000002, 1000000001))), nil, 1},
 		"base sends another number of emails":                   {[]*Report{mails(1), mails(1)}, one(mails(1)), nil, 0},
 	} {
 		if got := Confirmed(tc.runs, tc.base, tc.known); size(got) != tc.want {

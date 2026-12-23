@@ -11,6 +11,10 @@ const scenarios = {
     for (const n of ["a", "b", "c", "d", "e", "f"]) await post("/notes", n);
     await post("/list");
   },
+  async latest() {
+    for (const n of ["a", "b"]) await post("/notes", n);
+    await post("/latest");
+  },
   async cache() {
     await post("/total", "ann");
     await post("/total", "bob");

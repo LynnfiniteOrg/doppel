@@ -12,10 +12,13 @@
 // - exit3: the scenario exits 3 whatever the clock does.
 // - exit4: the scenario exits 4 when the clock stands still.
 // - shuffle: notes with equal times are listed in an order doppel can't repeat, like a Go map's.
+// - late, early: which of eight tied notes counts as the latest changes from run to run, as in unseeded code. The first three
+//   runs of a checkout happen to pick only late notes, or only early ones.
+// - count: the latest note comes with a number that differs in every run.
 // - stamp: saving a note also answers with the time, in two formats doppel doesn't read as one.
 // - upper: the total shows the user in capitals whatever the clock does.
 import { createHash } from "node:crypto";
-import { existsSync, writeFileSync } from "node:fs";
+import { closeSync, existsSync, openSync, writeFileSync } from "node:fs";
 import { createServer } from "node:http";
 import { DatabaseSync } from "node:sqlite";
 
@@ -37,6 +40,17 @@ const firstRun = () => {
   if (a.created_at !== b.created_at || existsSync("samesecond/ran")) return false;
   writeFileSync("samesecond/ran", "");
   return true;
+};
+
+const stillRun = () => {
+  for (let n = 1; ; n++) {
+    try {
+      closeSync(openSync(`samesecond/ran-${n}`, "wx"));
+      return n;
+    } catch (err) {
+      if (err.code !== "EEXIST") throw err;
+    }
+  }
 };
 
 createServer(async (req, res) => {
@@ -62,6 +76,12 @@ createServer(async (req, res) => {
     case "/newest":
       if (planted("wait")) while (Date.now() <= Date.parse(db.prepare("SELECT created_at FROM notes").get().created_at)) await new Promise((r) => setTimeout(r, 20));
       return send(200, { newest: newest(planted("tie") || planted("reboot") || (planted("once") && firstRun()) ? "ASC" : "DESC") });
+    case "/latest": {
+      const picks = planted("late") ? [6, 8, 7, 2, 3] : planted("early") ? [2, 1, 2, 7, 5] : undefined;
+      const run = clockStands && (picks || planted("count")) ? stillRun() : 0;
+      const id = (run && picks?.[run - 1]) || 8;
+      return send(200, { run: planted("count") ? run : 0, id, early: id < 5, newest: newest(planted("tie") ? "ASC" : "DESC") });
+    }
     case "/total": {
       const key = planted("cache") ? "total" : body;
       const user = planted("upper") ? body.toUpperCase() : body;

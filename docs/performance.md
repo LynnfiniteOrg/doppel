@@ -196,7 +196,7 @@ See [reading saved state](cli.md#reading-saved-state) for cache eligibility and 
 
 ## The second clock
 
-By default `check` runs each scenario on both sides twice at once, with the clock moving and [standing still](config.md#requests-in-the-same-second). When only the second pair differs, it runs that pair twice more to be sure. Medians of 12 checks (8 threads) and 8 checks (4 threads) on a Ryzen 7 3800X under Linux, before and after this was added:
+By default `check` runs each scenario on both sides twice at once, with the clock moving and [standing still](config.md#requests-in-the-same-second). When only the second pair differs, it runs that pair twice more, and another two times before it reports a difference. Medians of 12 checks (8 threads) and 8 checks (4 threads) on a Ryzen 7 3800X under Linux, before and after this was added:
 
 | Check of unchanged code | 8 threads | 4 threads |
 |---|---|---|
@@ -207,8 +207,8 @@ By default `check` runs each scenario on both sides twice at once, with the cloc
 
 | Check that finds a same-second bug | 8 threads | 4 threads |
 |---|---|---|
-| Booking, SQLite | 316 → 798 ms | 378 → 1198 ms |
-| Booking, PostgreSQL | 471 → 1224 ms | 587 → 1901 ms |
+| Booking, SQLite | 333 → 1263 ms | 401 → 1922 ms |
+| Booking, PostgreSQL | 500 → 1937 ms | 629 → 3030 ms |
 | App that waits 3 s to start | not measured | 3258 → 6683 ms |
 
 An app that spends its time waiting costs little extra when nothing differs. On a machine whose processors are already busy, expect up to twice the time. Commands in `run.setup` take turns in a checkout, so they run twice as often too. To go back to one clock, set `clock_step`.

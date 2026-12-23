@@ -63,6 +63,7 @@ type Report struct {
 
 	Extra map[string][]ItemDiff `json:"-"`
 
+	clock    float64
 	matches  []match
 	overlaps []window
 }

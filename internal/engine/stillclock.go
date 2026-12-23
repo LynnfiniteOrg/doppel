@@ -13,7 +13,8 @@ import (
 )
 
 const (
-	stillRunsToConfirm = 3
+	stillPairsToAgree  = 3
+	stillPairsToReport = 5
 	stillRunMinimum    = 10 * time.Second
 )
 
@@ -61,6 +62,10 @@ type stillRuns struct {
 	waited                int
 	forkMS, runMS, diffMS int64
 	pairs                 []*stillPair
+
+	clock             time.Time
+	compared          int
+	found, baseVaries []*diff.Report
 }
 
 func OutcomeDifferences(base, branch *RunResult, still *StillClock) (outcome, stillOutcome *diff.Finding) {
@@ -221,7 +226,10 @@ func (r *stillRuns) compare(base, branch *stillSide, control *stillSide) (*diff.
 		dumps[control.name], learnFrom = control.dump, control.name
 	}
 	report, _, _, err := r.p.compareCheck(r.ctx, base.name, branch.name, learnFrom, r.cr.snapCache, dumps, r.cr.cache, false, false)
-	return report, err
+	if err != nil {
+		return nil, err
+	}
+	return report.At(r.clock), nil
 }
 
 func (r *stillRuns) newOutcome(s *ScenarioCheckResult) bool {
@@ -234,16 +242,35 @@ func (r *stillRuns) newOutcome(s *ScenarioCheckResult) bool {
 	})
 }
 
-func (r *stillRuns) baseVaries() ([]*diff.Report, error) {
-	var out []*diff.Report
-	for i := range r.pairs {
-		c, err := r.compare(&r.pairs[i].base, &r.pairs[(i+1)%len(r.pairs)].base, nil)
-		if err != nil {
-			return nil, err
+func (r *stillRuns) compareNewPairs(known []*diff.Report) error {
+	fresh := func(i int) bool { return i >= r.compared }
+	for i, a := range r.pairs {
+		other := r.pairs[max(i-1, 1-i)]
+		if i > 0 && fresh(i) {
+			c, err := r.compare(&other.base, &a.base, nil)
+			if err != nil {
+				return err
+			}
+			r.baseVaries = append(r.baseVaries, c)
 		}
-		out = append(out, c)
+		var control *stillSide
+		if r.cr.o.Control != ControlOff {
+			control = &other.base
+		}
+		for j, b := range r.pairs {
+			if !fresh(i) && !fresh(j) {
+				continue
+			}
+			c, err := r.compare(&a.base, &b.branch, control)
+			if err != nil {
+				return err
+			}
+			again, _ := c.Against(known...)
+			r.found = append(r.found, again)
+		}
 	}
-	return out, nil
+	r.compared = len(r.pairs)
+	return nil
 }
 
 func (r *stillRuns) settle(s *ScenarioCheckResult, known []*diff.Report, uncontrolled func() (*diff.Report, error)) (found *diff.Report, warnings []string, err error) {
@@ -276,6 +303,10 @@ func (r *stillRuns) settle(s *ScenarioCheckResult, known []*diff.Report, uncontr
 		return nil, []string{fmt.Sprintf("scenario %q: bugs that need two requests in the same second were not tested, because with the clock standing still the scenario fails in both checkouts (base: %s, branch: %s).", s.Name, outcomeText(first.base.run), outcomeText(first.branch.run))}, nil
 	}
 	s.StillClock.Compared = true
+	r.clock = r.p.Config.ClockTime()
+	for _, k := range known {
+		k.At(r.clock)
+	}
 	report, err := r.compare(&first.base, &first.branch, nil)
 	if err != nil {
 		return nil, nil, err
@@ -287,50 +318,39 @@ func (r *stillRuns) settle(s *ScenarioCheckResult, known []*diff.Report, uncontr
 		if err != nil {
 			return nil, nil, err
 		}
-		known = append(known, moving)
+		known = append(known, moving.At(r.clock))
 		fresh, unclear = report.Against(known...)
 	}
 	s.StillClock.Unclear = len(unclear.Findings())
 	if fresh.Equal && !outcome {
 		return nil, nil, nil
 	}
-	r.start(stillRunsToConfirm - 1)
-	r.wait()
-	s.StillClock.Runs = len(r.pairs)
-	if err := r.parent.Err(); err != nil {
-		return nil, nil, err
-	}
-	if stopped, crash = r.unfinished(); stopped != "" || crash != nil {
-		seen := topTexts(fresh, outcome)
-		s.StillClock.notTested("a difference could not be confirmed")
-		if crash != nil {
-			return nil, nil, &Error{Code: checkError(crash).Code, Message: fmt.Sprintf("%s (while confirming a difference seen with the clock standing still: %s)", crash.Error(), seen)}
+	for _, pairs := range []int{stillPairsToAgree, stillPairsToReport} {
+		r.start(pairs - len(r.pairs))
+		r.wait()
+		s.StillClock.Runs = len(r.pairs)
+		if err := r.parent.Err(); err != nil {
+			return nil, nil, err
 		}
-		return nil, []string{fmt.Sprintf("scenario %q: a difference seen with the clock standing still could not be confirmed, so it was not counted as a change: %s. A run that repeats it did not finish (%s).", s.Name, seen, stopped)}, nil
-	}
-	var all []*diff.Report
-	for i, a := range r.pairs {
-		var control *stillSide
-		if r.cr.o.Control != ControlOff {
-			control = &r.pairs[(i+1)%len(r.pairs)].base
-		}
-		for _, b := range r.pairs {
-			c, err := r.compare(&a.base, &b.branch, control)
-			if err != nil {
-				return nil, nil, err
+		if stopped, crash = r.unfinished(); stopped != "" || crash != nil {
+			seen := topTexts(fresh, outcome)
+			s.StillClock.notTested("a difference could not be confirmed")
+			if crash != nil {
+				return nil, nil, &Error{Code: checkError(crash).Code, Message: fmt.Sprintf("%s (while confirming a difference seen with the clock standing still: %s)", crash.Error(), seen)}
 			}
-			again, _ := c.Against(known...)
-			all = append(all, again)
+			return nil, []string{fmt.Sprintf("scenario %q: a difference seen with the clock standing still could not be confirmed, so it was not counted as a change: %s. A run that repeats it did not finish (%s).", s.Name, seen, stopped)}, nil
+		}
+		if err := r.compareNewPairs(known); err != nil {
+			return nil, nil, err
+		}
+		found = diff.Confirmed(r.found, r.baseVaries, known)
+		s.StillClock.OutcomeChanged = outcome && r.newOutcome(s)
+		if found.Equal && !s.StillClock.OutcomeChanged {
+			break
 		}
 	}
-	baseVaries, err := r.baseVaries()
-	if err != nil {
-		return nil, nil, err
-	}
-	found = diff.Confirmed(all, baseVaries, known)
-	s.StillClock.OutcomeChanged = outcome && r.newOutcome(s)
 	s.StillClock.Differences = len(found.Findings())
-	unsettled, unclear := fresh.Unsettled(found, baseVaries, known)
+	unsettled, unclear := fresh.Unsettled(found, r.baseVaries, known)
 	s.StillClock.Unclear += len(unclear.Findings())
 	s.StillClock.Unconfirmed = len(unsettled.Findings())
 	outcomeVaried := outcome && !s.StillClock.OutcomeChanged
