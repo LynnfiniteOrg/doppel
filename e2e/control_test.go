@@ -33,7 +33,7 @@ func TestCheckControl(t *testing.T) {
 
 		plain := e.check(1, "--code", same)
 		if !plain.Changed || plain.Diff.Equal || plain.Control != nil || plain.ControlMode != "off" || plain.ControlChangedOutcome ||
-			len(plain.Forks) != 2 || len(plain.Diff.Noise) != 0 || len(plain.Diff.Database) == 0 {
+			len(plain.Forks) != 4 || len(plain.Diff.Noise) != 0 || len(plain.Diff.Database) == 0 {
 			t.Fatalf("without a control the random user ids should differ: %+v", plain)
 		}
 
@@ -52,7 +52,7 @@ func TestCheckControl(t *testing.T) {
 				t.Fatal(err)
 			}
 			c := e.check(0, append([]string{"--code", same}, tc.args...)...)
-			if c.Changed || !c.Diff.Equal || c.ControlMode != tc.mode || !c.ControlChangedOutcome || len(c.Forks) != 3 || c.Kept {
+			if c.Changed || !c.Diff.Equal || c.ControlMode != tc.mode || !c.ControlChangedOutcome || len(c.Forks) != 5 || c.Kept {
 				t.Fatalf("%v: the control should explain every difference: %+v", tc.args, c)
 			}
 			if c.Control == nil || !c.Control.OK || c.Control.Fork != c.Forks[2] || c.Control.Run != 1 || c.Diff.Control != c.Forks[2] {
@@ -122,7 +122,7 @@ func TestCheckControl(t *testing.T) {
 				d.Emails[0]["change"] != "only_in_a" || email["subject"] != "Refund issued" {
 				t.Fatalf("unexpected differences: %+v", d)
 			}
-			if !c.Kept || len(c.Forks) != 3 || len(e.forks()) != 3 {
+			if !c.Kept || len(c.Forks) != 5 || len(e.forks()) != 5 {
 				t.Fatalf("--keep must retain the control fork too: %+v", c)
 			}
 			e.ok(nil, append([]string{"rm"}, c.Forks...)...)
@@ -195,7 +195,7 @@ for (let i = 0; !existsSync("run-release"); i++) {
 		}
 		<-finished
 		var c checkOut
-		if err := json.Unmarshal(out, &c); err != nil || exit != 0 || c.Changed || c.Control == nil || !c.ControlChangedOutcome || len(c.Forks) != 3 {
+		if err := json.Unmarshal(out, &c); err != nil || exit != 0 || c.Changed || c.Control == nil || !c.ControlChangedOutcome || len(c.Forks) != 5 {
 			t.Fatalf("the control should still explain the noise: exit %d: %s", exit, out)
 		}
 		for _, w := range c.Diff.Warnings {

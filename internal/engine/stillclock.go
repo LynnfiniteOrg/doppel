@@ -1,0 +1,311 @@
+package engine
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"slices"
+	"strings"
+	"sync"
+	"time"
+
+	"github.com/LynnfiniteOrg/doppel/internal/config"
+	"github.com/LynnfiniteOrg/doppel/internal/diff"
+)
+
+const (
+	stillRunsToConfirm = 3
+	stillRunMinimum    = 10 * time.Second
+)
+
+type StillClock struct {
+	Compared       bool       `json:"compared"`
+	Base           *RunResult `json:"base"`
+	Branch         *RunResult `json:"branch"`
+	Runs           int        `json:"runs"`
+	Differences    int        `json:"differences"`
+	OutcomeChanged bool       `json:"outcome_changed,omitempty"`
+	Unconfirmed    int        `json:"unconfirmed,omitempty"`
+}
+
+type stillSide struct {
+	name string
+	fork *ForkMeta
+	run  *RunResult
+	dump preparedFork
+	err  error
+}
+
+type stillPair struct{ base, branch stillSide }
+
+type stillRuns struct {
+	p       *Project
+	parent  context.Context
+	ctx     context.Context
+	cancel  context.CancelFunc
+	cr      *checkRun
+	request string
+	names   checkFork
+	hooks   *diskHooks
+	wg      sync.WaitGroup
+	mu      sync.Mutex
+	running map[string]time.Time
+	limit   time.Duration
+	cut     bool
+	settled bool
+	pairs   []*stillPair
+}
+
+func OutcomeDifference(base, branch *RunResult, still *StillClock) *diff.Finding {
+	if still != nil && still.OutcomeChanged {
+		return diff.StillClockDifference(still.Base.OK, still.Base.ExitCode, still.Branch.OK, still.Branch.ExitCode)
+	}
+	return diff.ScenarioDifference(base.OK, base.ExitCode, branch.OK, branch.ExitCode)
+}
+
+func stillClockApplies(base, branch *config.Config) bool {
+	return !base.ClockStepSet && !branch.ClockStepSet && base.ClockStep.Duration > 0 && branch.ClockStep.Duration > 0
+}
+
+func (p *Project) startStillRuns(parent context.Context, cr *checkRun, request string, names checkFork, hooks *diskHooks) *stillRuns {
+	ctx, cancel := context.WithCancel(parent)
+	r := &stillRuns{p: p, parent: parent, ctx: ctx, cancel: cancel, cr: cr, request: request, names: names, running: map[string]time.Time{}}
+	r.hooks = r.track(hooks)
+	r.start(1)
+	return r
+}
+
+func (r *stillRuns) start(pairs int) {
+	for range pairs {
+		n := len(r.pairs) + 1
+		suffix := "-still"
+		if n > 1 {
+			suffix += fmt.Sprint(n)
+		}
+		pair := &stillPair{stillSide{name: r.names.base + suffix}, stillSide{name: r.names.branch + suffix}}
+		r.pairs = append(r.pairs, pair)
+		execute := func(s *stillSide, code string, co *checkout) func() {
+			return func() {
+				s.dump.keep = r.cr.o.Keep
+				if s.fork, s.err = r.p.forkBuildOf(r.ctx, r.cr.snap, s.name); s.err != nil {
+					return
+				}
+				s.run, s.err = r.p.runCoordinatedCached(r.ctx, s.name, RunOptions{Scenario: r.request, Code: code, MaxConcurrentRuns: r.cr.o.MaxConcurrentRuns, holdClock: true}, co, &s.dump, r.hooks, r.cr.snapCache)
+			}
+		}
+		r.wg.Go(func() {
+			runScenarioExecutions(r.cr.same, r.cr.baseCheckout.setup, false, execute(&pair.base, r.cr.o.Base, r.cr.baseCheckout), execute(&pair.branch, r.cr.o.Code, r.cr.branchCheckout), nil, &pair.base.err, &pair.branch.err)
+		})
+	}
+}
+
+func (r *stillRuns) each(visit func(*stillSide)) {
+	for _, pair := range r.pairs {
+		visit(&pair.base)
+		visit(&pair.branch)
+	}
+}
+
+func (r *stillRuns) wait() {
+	done := make(chan struct{})
+	go func() { r.wg.Wait(); close(done) }()
+	for {
+		timer := time.NewTimer(r.untilCut())
+		select {
+		case <-done:
+			timer.Stop()
+			return
+		case <-timer.C:
+			if r.untilCut() == 0 {
+				r.cut = true
+				r.cancel()
+				<-done
+				return
+			}
+		}
+	}
+}
+
+func (r *stillRuns) untilCut() time.Duration {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	left := r.limit
+	for _, began := range r.running {
+		left = min(left, max(0, r.limit-time.Since(began)))
+	}
+	return left
+}
+
+func (r *stillRuns) track(hooks *diskHooks) *diskHooks {
+	return &diskHooks{
+		enterRun: func(fork, forkPath, tempDir string) {
+			r.mu.Lock()
+			r.running[fork] = time.Now()
+			r.mu.Unlock()
+			hooks.enterRun(fork, forkPath, tempDir)
+		},
+		leaveRun: func(fork string) {
+			r.mu.Lock()
+			delete(r.running, fork)
+			r.mu.Unlock()
+			hooks.leaveRun(fork)
+		},
+		sample: hooks.sample,
+	}
+}
+
+func (r *stillRuns) reason(side *stillSide) string {
+	if r.cut && errors.Is(side.err, context.Canceled) {
+		return fmt.Sprintf("it was stopped because a run had not finished after %s", r.limit.Round(time.Second))
+	}
+	return checkError(side.err).Message
+}
+
+func (r *stillRuns) failure(pairs []*stillPair) error {
+	for _, pair := range pairs {
+		for _, side := range []struct {
+			name string
+			run  *stillSide
+		}{{"base", &pair.base}, {"branch", &pair.branch}} {
+			if side.run.err != nil {
+				return &Error{Code: checkError(side.run.err).Code, Message: fmt.Sprintf("the %s run with the clock standing still failed: %s", side.name, r.reason(side.run))}
+			}
+		}
+	}
+	return nil
+}
+
+func (r *stillRuns) compare(base, branch *stillSide, control *stillSide) (*diff.Report, error) {
+	dumps, learnFrom := map[string]preparedFork{base.name: base.dump, branch.name: branch.dump}, ""
+	if control != nil {
+		dumps[control.name], learnFrom = control.dump, control.name
+	}
+	report, _, _, err := r.p.compareCheck(r.ctx, base.name, branch.name, learnFrom, r.cr.snapCache, dumps, r.cr.cache, false, false)
+	return report, err
+}
+
+func (r *stillRuns) outcomesDiffer() bool {
+	return !slices.ContainsFunc(r.pairs, func(a *stillPair) bool {
+		return slices.ContainsFunc(r.pairs, func(b *stillPair) bool { return sameOutcome(a.base.run, b.branch.run) })
+	})
+}
+
+func (r *stillRuns) settle(s *ScenarioCheckResult, known []*diff.Report, uncontrolled func() (*diff.Report, error)) (found *diff.Report, warnings []string, err error) {
+	r.settled = true
+	r.wait()
+	if err := r.parent.Err(); err != nil {
+		return nil, nil, err
+	}
+	first := r.pairs[0]
+	if first.base.err != nil && first.branch.err != nil {
+		s.StillClock = &StillClock{Runs: 1}
+		return nil, []string{fmt.Sprintf("scenario %q: bugs that need two requests in the same second were not tested, because neither checkout got through the scenario with the clock standing still (base: %s; branch: %s).", s.Name, r.reason(&first.base), r.reason(&first.branch))}, nil
+	}
+	if err := r.failure(r.pairs); err != nil {
+		return nil, nil, err
+	}
+	s.StillClock = &StillClock{Base: first.base.run, Branch: first.branch.run, Runs: 1}
+	if !first.base.run.OK && !first.branch.run.OK {
+		return nil, []string{fmt.Sprintf("scenario %q: bugs that need two requests in the same second were not tested, because with the clock standing still the scenario fails in both checkouts (base: %s, branch: %s).", s.Name, outcomeText(first.base.run), outcomeText(first.branch.run))}, nil
+	}
+	s.StillClock.Compared = true
+	report, err := r.compare(&first.base, &first.branch, nil)
+	if err != nil {
+		return nil, nil, err
+	}
+	outcome := sameOutcome(s.Base, s.Branch) && r.outcomesDiffer()
+	fresh := report.Beyond(known...)
+	if !fresh.Equal && uncontrolled != nil {
+		moving, err := uncontrolled()
+		if err != nil {
+			return nil, nil, err
+		}
+		known = append(known, moving)
+		fresh = report.Beyond(known...)
+	}
+	if fresh.Equal && !outcome {
+		return nil, nil, nil
+	}
+	r.start(stillRunsToConfirm - 1)
+	r.wait()
+	s.StillClock.Runs = len(r.pairs)
+	if err := r.failure(r.pairs); err != nil {
+		return nil, nil, err
+	}
+	var all []*diff.Report
+	for i, a := range r.pairs {
+		var control *stillSide
+		if r.cr.o.Control != ControlOff {
+			control = &r.pairs[(i+1)%len(r.pairs)].base
+		}
+		for _, b := range r.pairs {
+			c, err := r.compare(&a.base, &b.branch, control)
+			if err != nil {
+				return nil, nil, err
+			}
+			all = append(all, c.Beyond(known...))
+		}
+	}
+	found = all[0].InAll(all[1:])
+	s.StillClock.OutcomeChanged = outcome && r.outcomesDiffer()
+	s.StillClock.Differences = len(found.Findings())
+	unsettled := all[0].Elsewhere(append(known, found)...)
+	s.StillClock.Unconfirmed = len(unsettled.Findings())
+	var varied []string
+	if s.StillClock.Unconfirmed > 0 {
+		for _, item := range unsettled.Summary.Top {
+			varied = append(varied, item.Text)
+		}
+	}
+	if outcome && !s.StillClock.OutcomeChanged {
+		varied = append(varied, "how the scenario ended")
+		s.StillClock.Unconfirmed++
+	}
+	if len(varied) > 0 {
+		warnings = append(warnings, fmt.Sprintf("scenario %q: with the clock standing still, results varied between runs of the same code, so this was not counted as a change: %s. Requests that overlap can cause this, and so can a bug that shows only some of the time.", s.Name, strings.Join(varied, "; ")))
+	}
+	return found, warnings, nil
+}
+
+func (r *stillRuns) stop(s *ScenarioCheckResult, out *scenarioOutcome, disks *diskTracker) {
+	r.cancel()
+	r.wg.Wait()
+	r.each(func(side *stillSide) {
+		if side.fork == nil {
+			return
+		}
+		if r.settled || r.p.dropFork(side.name) != nil {
+			s.Forks = append(s.Forks, side.name)
+		}
+		out.recordFork(side.fork, disks)
+		out.stillRuns = append(out.stillRuns, side.run)
+		if side.run != nil && side.run.Cost != nil {
+			out.forkBytes[side.name] = side.run.Cost.DiskAfterBytes
+			disks.set(side.name, side.run.Cost.DiskAfterBytes)
+		}
+	})
+}
+
+func (p *Project) addStillClock(still *stillRuns, ran time.Duration, s *ScenarioCheckResult, out *scenarioOutcome, runMS *int64, uncontrolled func() (*diff.Report, error), known ...*diff.Report) error {
+	start := time.Now()
+	still.limit = max(stillRunMinimum, 3*ran)
+	found, warnings, err := still.settle(s, known, uncontrolled)
+	*runMS += time.Since(start).Milliseconds()
+	if err != nil {
+		return err
+	}
+	out.warnings = append(out.warnings, warnings...)
+	s.Diff.Warnings = append(s.Diff.Warnings, warnings...)
+	if found != nil && !found.Equal {
+		s.Diff.Add(found, diff.StillClock)
+		s.Changed = true
+	}
+	if s.StillClock.OutcomeChanged {
+		out.scenario = OutcomeDifference(s.Base, s.Branch, s.StillClock)
+		s.Changed = true
+	}
+	if s.Changed {
+		s.ControlChangedOutcome = false
+	}
+	return nil
+}

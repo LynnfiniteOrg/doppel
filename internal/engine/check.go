@@ -59,6 +59,8 @@ type CheckOptions struct {
 	Control string
 
 	MaxConcurrentRuns *int
+
+	StillClock bool
 }
 
 func DefaultCheckParallel() int { return min(4, max(1, runtime.GOMAXPROCS(0)/2)) }
@@ -89,6 +91,8 @@ type ScenarioCheckResult struct {
 
 	Control               *RunResult `json:"control"`
 	ControlChangedOutcome bool       `json:"control_changed_outcome"`
+
+	StillClock *StillClock `json:"still_clock,omitempty"`
 
 	Diff *diff.Report `json:"diff"`
 
@@ -122,6 +126,8 @@ type CheckResult struct {
 	ControlMode string `json:"control_mode"`
 
 	ControlChangedOutcome bool `json:"control_changed_outcome"`
+
+	StillClock *StillClock `json:"still_clock,omitempty"`
 
 	Diff *diff.Report `json:"diff"`
 
@@ -363,7 +369,7 @@ func (p *Project) Check(ctx context.Context, o CheckOptions) (*CheckResult, erro
 	}
 	same := sameCheckout(baseConfig.Dir, branchConfig.Dir)
 	shared := baseConfig.Run.NeedsCheckoutLock() || same && branchConfig.Run.NeedsCheckoutLock()
-	cr := &checkRun{o: o, snap: snap, cache: cache, same: same, baseCheckout: newCheckout(shared), keeper: &forkKeeper{toFork: len(runnable) - firstWave}, disks: disks, saves: &comparisonSaves{p: p, reports: make([]*savedComparison, len(picks))}}
+	cr := &checkRun{o: o, still: o.StillClock && stillClockApplies(baseConfig, branchConfig), snap: snap, cache: cache, same: same, baseCheckout: newCheckout(shared), keeper: &forkKeeper{toFork: len(runnable) - firstWave}, disks: disks, saves: &comparisonSaves{p: p, reports: make([]*savedComparison, len(picks))}}
 	for i := range picks {
 		if !slices.Contains(runnable, i) {
 			cr.saves.done(i, nil, 0)
@@ -563,6 +569,7 @@ func (p *Project) Check(ctx context.Context, o CheckOptions) (*CheckResult, erro
 	if len(res.Scenarios) == 1 {
 		s := res.Scenarios[0]
 		res.Base, res.Branch, res.Control, res.ControlChangedOutcome, res.Diff, res.Summary, res.Coverage = s.Base, s.Branch, s.Control, s.ControlChangedOutcome, s.Diff, s.Summary, s.Coverage
+		res.StillClock = s.StillClock
 		if firstFailed == 0 {
 			return res, errs[0]
 		}
@@ -743,6 +750,7 @@ type checkRun struct {
 	snapCache *preparedSnapshot
 	cache     *checkCache
 
+	still                        bool
 	same                         bool
 	baseCheckout, branchCheckout *checkout
 	keeper                       *forkKeeper
@@ -964,7 +972,9 @@ func (k *forkKeeper) drain() []heldForks {
 type scenarioOutcome struct {
 	scenario *diff.Finding
 	verdict  error
-	warnings []string
+
+	stillRuns []*RunResult
+	warnings  []string
 
 	took time.Duration
 
@@ -1018,7 +1028,8 @@ func (p *Project) checkScenario(ctx context.Context, cr *checkRun, i int, s *Sce
 		for _, b := range out.forkBytes {
 			totalDisk += b
 		}
-		for _, r := range []*RunResult{s.Base, s.Branch, s.Control} {
+		runs := append([]*RunResult{s.Base, s.Branch, s.Control}, out.stillRuns...)
+		for _, r := range runs {
 			if r == nil || r.Cost == nil {
 				continue
 			}
@@ -1099,9 +1110,15 @@ func (p *Project) checkScenario(ctx context.Context, cr *checkRun, i int, s *Sce
 		scenarioDisks.set(r.Fork, r.Cost.DiskAfterBytes)
 		cr.disks.set(r.Fork, r.Cost.DiskAfterBytes)
 	}
+	var still *stillRuns
+	if cr.still {
+		still = p.startStillRuns(ctx, cr, request, f, hooks)
+		defer still.stop(s, out, cr.disks)
+	}
 	runStart := time.Now()
 	runScenarioExecutions(same, baseCheckout.setup, always, baseRun, branchRun, controlRun, &baseErr, &branchErr)
-	runMS += time.Since(runStart).Milliseconds()
+	ran := time.Since(runStart)
+	runMS += ran.Milliseconds()
 	recordRunCost(s.Base)
 	recordRunCost(s.Branch)
 	recordRunCost(s.Control)
@@ -1133,9 +1150,9 @@ func (p *Project) checkScenario(ctx context.Context, cr *checkRun, i int, s *Sce
 		s.Diff, s.Changed = r, !r.Equal || exitsDiffer
 		return controlStopped(controlErr)
 	}
+	plain := r
 	baseBranchPeak := scenarioDisks.peakBytes()
 	if o.Control == ControlAuto && !r.Equal && (s.Base.OK || s.Branch.OK) {
-		plain := r
 		plainEqual = false
 		fail := func(err error) error {
 			s.Diff = plain
@@ -1193,6 +1210,16 @@ func (p *Project) checkScenario(ctx context.Context, cr *checkRun, i int, s *Sce
 	s.Changed = !r.Equal || exitsDiffer
 	if s.Control != nil && !s.controlUnusable() {
 		s.ControlChangedOutcome = (!plainEqual || exitsDiffer) && !s.Changed
+	}
+	if still != nil && out.verdict == nil {
+		var uncontrolled func() (*diff.Report, error)
+		if always {
+			uncontrolled = func() (*diff.Report, error) {
+				r, _, _, err := p.compareCheck(ctx, f.base, f.branch, "", prepared, preparedForks, cr.cache, false, false)
+				return r, err
+			}
+		}
+		return p.addStillClock(still, ran, s, out, &runMS, uncontrolled, plain, r)
 	}
 	return nil
 }

@@ -333,7 +333,7 @@ func (c *cmd) check(ctx context.Context, args []string) int {
 		return exit
 	}
 	growFDTable()
-	r, err := p.Check(ctx, engine.CheckOptions{Snapshot: *snapshot, Scenarios: scenarios, Parallel: *parallel, Code: *code, Base: *base, Keep: *keep, Expect: expect, AllowStale: *allowStale, Control: string(control), MaxConcurrentRuns: maxRuns})
+	r, err := p.Check(ctx, engine.CheckOptions{Snapshot: *snapshot, Scenarios: scenarios, Parallel: *parallel, Code: *code, Base: *base, Keep: *keep, Expect: expect, AllowStale: *allowStale, Control: string(control), MaxConcurrentRuns: maxRuns, StillClock: stillClockByDefault})
 	report := func(w io.Writer) {
 		if *format == "markdown" {
 			renderCheckMarkdown(w, r)

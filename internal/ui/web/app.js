@@ -1396,13 +1396,16 @@
     if (!chk) return null;
     let base = chk.base;
     let branch = chk.branch;
+    let still = chk.still_clock;
     if (chk.scenarios?.length) {
       const sc = chk.scenarios.find((s) => s.name === state.activeScenarioName) || chk.scenarios[0];
       if (sc) {
         base = sc.base;
         branch = sc.branch;
+        still = sc.still_clock;
       }
     }
+    if (still?.outcome_changed) return { base: still.base, branch: still.branch, clock: "still" };
     if (!base || !branch) return null;
     if (base.ok !== branch.ok || base.exit_code !== branch.exit_code) {
       return { base, branch };
@@ -1541,7 +1544,7 @@
           <div class="finding-top">
             <div class="finding-id">
               <span class="tag tag-crimson">Scenario</span>
-              <span>Exit outcome changed</span>
+              <span>Exit outcome changed${outcomeDiff.clock ? STILL_CLOCK_NOTE : ""}</span>
             </div>
           </div>
           <div class="ab-grid">
@@ -1922,7 +1925,7 @@
         <summary class="finding-top">
           <span class="finding-caret" aria-hidden="true"></span>
           <div class="finding-id">
-            ${approved ? `<span class="exp-check" title="Expected">✓</span>` : `<span class="exp-x" title="Unexpected: no rule covers this change">✕</span>`}<span class="finding-title">${esc(title)}</span>${occ ? `<span class="finding-occ">${sec === "calls" ? "call" : "#"} ${occ.n} of ${occ.of}</span>` : ""}${badge}
+            ${approved ? `<span class="exp-check" title="Expected">✓</span>` : `<span class="exp-x" title="Unexpected: no rule covers this change">✕</span>`}<span class="finding-title">${esc(title)}${item.clock === "still" ? STILL_CLOCK_NOTE : ""}</span>${occ ? `<span class="finding-occ">${sec === "calls" ? "call" : "#"} ${occ.n} of ${occ.of}</span>` : ""}${badge}
             ${gist ? `<span class="finding-gist">${gist}</span>` : ""}
           </div>
           ${actionBtn}
@@ -1978,6 +1981,8 @@
     const s = typeof v === "string" ? v : JSON.stringify(v);
     return /^[0-9a-f]{8}-[0-9a-f]{4}-/i.test(s) ? s.slice(0, 8) + "…" : s;
   }
+
+  const STILL_CLOCK_NOTE = " (only when requests share the same second)";
 
   function describeFinding(sec, item) {
     if (sec === "database") {

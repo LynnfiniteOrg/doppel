@@ -80,6 +80,7 @@ type RowDiff struct {
 	B          *ChangeView    `json:"b"`
 	Fields     []Field        `json:"fields,omitempty"`
 	References []Field        `json:"references,omitempty"`
+	Clock      string         `json:"clock,omitempty"`
 }
 
 type ChangeView struct {
@@ -98,6 +99,7 @@ type ItemDiff struct {
 	A      any     `json:"a,omitempty"`
 	B      any     `json:"b,omitempty"`
 	Fields []Field `json:"fields,omitempty"`
+	Clock  string  `json:"clock,omitempty"`
 }
 
 type Field struct {
@@ -128,8 +130,7 @@ func Compare(a, b, control *Side) *Report {
 	r.checkReorderedLists()
 	r.checkReferences()
 	sort.Strings(r.Noise)
-	r.Equal = len(r.Setup)+len(r.Database)+len(r.Files)+len(r.Calls)+len(r.Emails)+len(r.SMS)+r.extraCount()+len(r.Responses)+len(r.Blocked) == 0
-	r.Summary = r.BuildSummary()
+	r.finish()
 	return r
 }
 

@@ -200,6 +200,7 @@ type RunOptions struct {
 	Scenario          string
 	Code              string
 	MaxConcurrentRuns *int
+	holdClock         bool
 }
 
 func (p *Project) Run(ctx context.Context, forkName, scenarioName, codeDir string) (*RunResult, error) {
@@ -343,7 +344,7 @@ func (p *Project) runCoordinatedCached(ctx context.Context, forkName string, opt
 		res.Warnings = append(res.Warnings, "record active run marker: "+err.Error())
 	}
 	defer os.Remove(marker)
-	err = p.run(ctx, c, snap, fork, scenario, n, res, t, capture, hooks, cache, co.nodeFlush(scenarioName))
+	err = p.run(ctx, c, snap, fork, scenario, opts.holdClock, n, res, t, capture, hooks, cache, co.nodeFlush(scenarioName))
 	_ = os.Remove(marker)
 	res.DurationMS = time.Since(start).Milliseconds()
 	if p.isEphemeral(forkName) {
@@ -390,12 +391,12 @@ func (p *Project) runCoordinatedCached(ctx context.Context, forkName string, opt
 	return res, err
 }
 
-func (p *Project) run(ctx context.Context, c *config.Config, snap SnapshotMeta, fork *ForkMeta, scenario config.Scenario, n int, res *RunResult, t *ticket, capture *preparedFork, hooks *diskHooks, cache *preparedSnapshot, nodeFlush func() bool) (err error) {
+func (p *Project) run(ctx context.Context, c *config.Config, snap SnapshotMeta, fork *ForkMeta, scenario config.Scenario, holdClock bool, n int, res *RunResult, t *ticket, capture *preparedFork, hooks *diskHooks, cache *preparedSnapshot, nodeFlush func() bool) (err error) {
 	base, err := runClockBase(c, snap, fork)
 	if err != nil {
 		return err
 	}
-	clk, err := newClock(c, base, res.Dir)
+	clk, err := newClock(c, base, holdClock, res.Dir)
 	if err != nil {
 		return err
 	}
@@ -689,7 +690,7 @@ func (p *Project) runSession(ctx context.Context, c *config.Config, fork *ForkMe
 	}
 	defer mon.Close()
 	requests := record.NewRequests()
-	if clk.Steps() {
+	if clk.Numbered() {
 		requests.KeepPollsApart()
 		fk.BeforeInbound(func() { clk.At(int64(requests.Next())) })
 	}
@@ -750,7 +751,7 @@ func (p *Project) runSession(ctx context.Context, c *config.Config, fork *ForkMe
 	res.AppPID = a.process.Pid()
 
 	px := recordingProxy(c, prefix, a.url, clk.Transport(transport), rec, act, gate, requests, mon)
-	if clk.Steps() {
+	if clk.Numbered() {
 		px.SetClock(clk.Reach)
 	}
 	px.SetInbox(in)

@@ -28,6 +28,7 @@ const Layout = "2006-01-02T15:04:05.000Z07:00"
 type Clock struct {
 	base time.Time
 	step time.Duration
+	held bool
 	tick atomic.Int64
 	mu   sync.Mutex
 	file *file
@@ -35,6 +36,8 @@ type Clock struct {
 }
 
 func Fixed(t time.Time) *Clock { return &Clock{base: t} }
+
+func Held(t time.Time) *Clock { return &Clock{base: t.Truncate(time.Millisecond), held: true} }
 
 func Stepped(base time.Time, step time.Duration, path string) (*Clock, error) {
 	if step <= 0 {
@@ -49,6 +52,8 @@ func Stepped(base time.Time, step time.Duration, path string) (*Clock, error) {
 }
 
 func (c *Clock) Steps() bool { return c.step > 0 }
+
+func (c *Clock) Numbered() bool { return c.step > 0 || c.held }
 
 func (c *Clock) Base() time.Time { return c.base }
 
@@ -86,6 +91,9 @@ func (c *Clock) Reach(number string) time.Time {
 }
 
 func (c *Clock) Env() map[string]string {
+	if c.held {
+		return map[string]string{envvars.Clock: c.base.Format(Layout)}
+	}
 	if c.step == 0 {
 		return nil
 	}

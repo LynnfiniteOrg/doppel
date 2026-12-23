@@ -175,7 +175,7 @@ func TestForkPoolWarmClaimAndInvalidate(t *testing.T) {
 	if err := json.Unmarshal(out, &chk); err != nil {
 		t.Fatal(err)
 	}
-	if chk.Changed || chk.Cost == nil || chk.Cost.ForksCreated != 2 || chk.Cost.PooledForks != 2 {
+	if chk.Changed || chk.Cost == nil || chk.Cost.ForksCreated != 4 || chk.Cost.PooledForks != 2 {
 		t.Fatalf("pooled check result = %+v", chk)
 	}
 
@@ -263,7 +263,7 @@ func TestResourceCostAccountingAndDashboard(t *testing.T) {
 	if err := json.Unmarshal(out, &chk); err != nil {
 		t.Fatal(err)
 	}
-	if chk.Cost == nil || chk.Cost.ForksCreated != 2 || chk.Cost.PooledForks != 1 || chk.Cost.TotalDiskBytes <= 0 || chk.Cost.PeakDiskBytes <= 0 {
+	if chk.Cost == nil || chk.Cost.ForksCreated != 4 || chk.Cost.PooledForks != 1 || chk.Cost.TotalDiskBytes <= 0 || chk.Cost.PeakDiskBytes <= 0 {
 		t.Fatalf("check cost = %+v", chk.Cost)
 	}
 	e.ok(nil, "pool", "warm", "--size", "1")
@@ -345,7 +345,7 @@ func TestPostgresNonCoWCopyAndPool(t *testing.T) {
 	if err := json.Unmarshal(out, &chk); err != nil {
 		t.Fatal(err)
 	}
-	if chk.Changed || chk.Cost == nil || chk.Cost.ForksCreated != 2 || chk.Cost.PooledForks != 2 || chk.Cost.CloneMethod != clone.Copy {
+	if chk.Changed || chk.Cost == nil || chk.Cost.ForksCreated != 4 || chk.Cost.PooledForks != 2 || chk.Cost.CloneMethod != clone.Copy {
 		t.Fatalf("postgres check cost = %+v (changed=%v)", chk.Cost, chk.Changed)
 	}
 }

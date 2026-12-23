@@ -18,6 +18,8 @@ type FileDiff struct {
 	A    *FileView `json:"a"`
 	B    *FileView `json:"b"`
 	Text string    `json:"text,omitempty"`
+
+	Clock string `json:"clock,omitempty"`
 }
 
 type FileView struct {

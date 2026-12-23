@@ -41,6 +41,7 @@ type SummaryItem struct {
 	Count    int    `json:"count"`
 	Text     string `json:"text"`
 	Scenario string `json:"scenario,omitempty"`
+	Clock    string `json:"clock,omitempty"`
 }
 
 type ScenarioSummaryInput struct {
@@ -142,14 +143,16 @@ func scenarioSummaryItems(tag, name string, r *Report, outcome *Finding, errCode
 			kind = "outcome_changed"
 			text = fmt.Sprintf("scenario outcome changed (ok %v -> %v, exit %v)", aSide["ok"], bSide["ok"], bExit)
 		}
+		clock, _ := outcome.Difference["clock"].(string)
 		items = append(items, SummaryItem{
 			Priority: "critical",
 			Section:  "scenario",
 			Kind:     kind,
 			Target:   target,
 			Count:    1,
-			Text:     text,
+			Text:     text + ClockNote(clock),
 			Scenario: tag,
+			Clock:    clock,
 		})
 	}
 	if r != nil {
@@ -305,6 +308,34 @@ func kindOrder(k string) int {
 }
 
 func (r *Report) summaryItems(scenario string) []SummaryItem {
+	still := func(clock string) bool { return clock == StillClock }
+	only := func(list []ItemDiff, want bool) []ItemDiff {
+		return slices.DeleteFunc(slices.Clone(list), func(d ItemDiff) bool { return still(d.Clock) != want })
+	}
+	part := func(want bool) *Report {
+		out := &Report{Calls: only(r.Calls, want), Emails: only(r.Emails, want), SMS: only(r.SMS, want), Responses: only(r.Responses, want), Blocked: only(r.Blocked, want), Extra: map[string][]ItemDiff{}}
+		out.Database = slices.DeleteFunc(slices.Clone(r.Database), func(d RowDiff) bool { return still(d.Clock) != want })
+		out.Files = slices.DeleteFunc(slices.Clone(r.Files), func(d FileDiff) bool { return still(d.Clock) != want })
+		for name, list := range r.Extra {
+			out.Extra[name] = only(list, want)
+		}
+		return out
+	}
+	stills := part(true)
+	if totalCount(stills.counts()) == 0 {
+		return r.clockItems(scenario)
+	}
+	moving := part(false)
+	moving.Setup = r.Setup
+	items := stills.clockItems(scenario)
+	for i := range items {
+		items[i].Clock = StillClock
+		items[i].Text += stillClockNote
+	}
+	return append(moving.clockItems(scenario), items...)
+}
+
+func (r *Report) clockItems(scenario string) []SummaryItem {
 	var items []SummaryItem
 	items = append(items, summarizeBlocked(r.Blocked, scenario)...)
 	items = append(items, summarizeSetup(r.Setup, scenario)...)

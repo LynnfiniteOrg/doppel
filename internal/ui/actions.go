@@ -638,11 +638,11 @@ func (a *app) loadStoredComparisonReport(id string) *diff.Report {
 }
 
 func scenarioReportsFromCheck(chk *engine.CheckResult) []diff.ScenarioReport {
-	outcome := func(base, branch *engine.RunResult) *diff.Finding {
+	outcome := func(base, branch *engine.RunResult, still *engine.StillClock) *diff.Finding {
 		if base == nil || branch == nil {
 			return nil
 		}
-		return diff.ScenarioDifference(base.OK, base.ExitCode, branch.OK, branch.ExitCode)
+		return engine.OutcomeDifference(base, branch, still)
 	}
 	switch {
 	case chk == nil:
@@ -651,12 +651,12 @@ func scenarioReportsFromCheck(chk *engine.CheckResult) []diff.ScenarioReport {
 		out := make([]diff.ScenarioReport, 0, len(chk.Scenarios))
 		for _, s := range chk.Scenarios {
 			if s.Diff != nil {
-				out = append(out, diff.ScenarioReport{Name: s.Name, Report: s.Diff, Outcome: outcome(s.Base, s.Branch)})
+				out = append(out, diff.ScenarioReport{Name: s.Name, Report: s.Diff, Outcome: outcome(s.Base, s.Branch, s.StillClock)})
 			}
 		}
 		return out
 	case chk.Diff != nil:
-		return []diff.ScenarioReport{{Report: chk.Diff, Outcome: outcome(chk.Base, chk.Branch)}}
+		return []diff.ScenarioReport{{Report: chk.Diff, Outcome: outcome(chk.Base, chk.Branch, chk.StillClock)}}
 	}
 	return nil
 }

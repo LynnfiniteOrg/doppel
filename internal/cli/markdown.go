@@ -143,7 +143,7 @@ func renderCheckMarkdown(w io.Writer, r *engine.CheckResult) {
 	} else if r.Changed {
 		fmt.Fprintln(w, "**Behavior changed.**")
 	} else {
-		fmt.Fprintln(w, "**Same behavior.**")
+		fmt.Fprintf(w, "**Same behavior%s.**\n", stillClockCaveat(r.Scenarios))
 	}
 	markdownCheckWarnings(w, r.Warnings)
 	if v := singleView(r); v.showDiff() {
@@ -181,7 +181,7 @@ func renderChecksMarkdown(w io.Writer, r *engine.CheckResult) {
 	case r.Changed:
 		fmt.Fprintln(w, "**Behavior changed.**")
 	default:
-		fmt.Fprintln(w, "**Same behavior.**")
+		fmt.Fprintf(w, "**Same behavior%s.**\n", stillClockCaveat(r.Scenarios))
 	}
 	fmt.Fprintf(w, "\n%s: %d changed, %d failed.\n\n", plural(len(r.Scenarios), "scenario"), changed, failed)
 	fmt.Fprint(w, "| Scenario | Result | Scenario exits |\n|---|---|---|\n")
@@ -225,7 +225,7 @@ func renderChecksMarkdown(w io.Writer, r *engine.CheckResult) {
 		case s.Changed:
 			fmt.Fprintln(w, "**Behavior changed.**")
 		default:
-			fmt.Fprintln(w, "**Same behavior.**")
+			fmt.Fprintf(w, "**Same behavior%s.**\n", stillClockCaveat([]engine.ScenarioCheckResult{s}))
 		}
 		if v := scenarioView(r, s); v.showDiff() {
 			v.diff = withoutShown(v.diff, r.Warnings)
@@ -247,7 +247,7 @@ func markdownScenarioResult(s engine.ScenarioCheckResult) string {
 	case s.Changed:
 		return "Behavior changed"
 	}
-	return "Same behavior"
+	return "Same behavior" + stillClockCaveat([]engine.ScenarioCheckResult{s})
 }
 
 func markdownExits(v checkView, bold bool) string {
@@ -275,6 +275,9 @@ func markdownCheckBody(w io.Writer, v checkView, level int) {
 	fmt.Fprintf(w, "\nScenario exits: %s.\n", markdownExits(v, true))
 	if s := controlMarkdown(v); s != "" {
 		fmt.Fprintf(w, "\n%s\n", s)
+	}
+	if s := stillClockSummary(v); s != "" {
+		fmt.Fprintf(w, "\nS%s.\n", s[1:])
 	}
 	report := *v.diff
 	report.Warnings = make([]string, len(v.diff.Warnings))
@@ -415,7 +418,7 @@ func markdownSectionsAtWithExtras(w io.Writer, r *diff.Report, summary *diff.Sum
 			if it.Change == "only_in_b" {
 				label = "Added in branch: " + s.label(it.B)
 			}
-			markdownDetailsWithDiffs(w, label, it)
+			markdownDetailsWithDiffs(w, label+diff.ClockNote(it.Clock), it)
 		}
 	}
 	if coverage != nil && !coverage.Empty() {
