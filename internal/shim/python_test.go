@@ -185,6 +185,34 @@ sys.modules.pop("_datetime", None)` + start
 	}
 }
 
+func TestPythonShimAcceptsRealDatesThroughTheClass(t *testing.T) {
+	t.Parallel()
+	const script = `
+import datetime, json
+D, T, day = datetime.date, datetime.datetime, datetime.timedelta(1)
+paris = datetime.timezone(datetime.timedelta(hours=1))
+def real(cls):
+    # The C class that database drivers use to make their values.
+    return next(c for c in cls.__mro__ if type(c) is type)
+date = real(D)(2026, 1, 5)
+time = real(T)(2026, 1, 5, 9, tzinfo=datetime.timezone.utc)
+calls = [(T, time, "astimezone", paris), (T, time, "date")]
+for cls, value in (D, date), (T, time):
+    calls += [(cls, value, "__add__", day), (cls, value, "__radd__", day), (cls, value, "__sub__", day), (cls, value, "__sub__", value), (cls, value, "replace", 2027)]
+wrong = {}
+for cls, value, name, *args in calls:
+    want = getattr(value, name)(*args)
+    try: got = getattr(cls, name)(value, *args)
+    except TypeError as e: got = e
+    if got != want or str(got) != str(want): wrong["%s.%s(%s)" % (real(cls).__name__, name, ", ".join(map(str, args)))] = str(got)
+print(json.dumps(wrong))
+`
+	env := pythonEnv(t, "DOPPEL_CLOCK=2026-01-05T09:00:00Z")
+	for call, got := range runPythonJSON(t, findPython(t), env, t.TempDir(), script) {
+		t.Errorf("%s: %v", call, got)
+	}
+}
+
 func TestPythonShimClockAndStep(t *testing.T) {
 	python := findPython(t)
 	dir := t.TempDir()
