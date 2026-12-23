@@ -97,8 +97,39 @@ var money = spec{"currency_code": nil, "value": nil}
 
 var zeroDecimal = map[string]bool{"HUF": true, "JPY": true, "TWD": true}
 
+var currencies = map[string]bool{"AUD": true, "BRL": true, "CAD": true, "CHF": true, "CNY": true, "CZK": true, "DKK": true, "EUR": true,
+	"GBP": true, "HKD": true, "HUF": true, "ILS": true, "JPY": true, "MXN": true, "MYR": true, "NOK": true, "NZD": true, "PHP": true,
+	"PLN": true, "SEK": true, "SGD": true, "THB": true, "TWD": true, "USD": true}
+
 var valuePattern = regexp.MustCompile(`^((-?[0-9]+)|(-?([0-9]+)?[.][0-9]+))$`)
 var currencyPattern = regexp.MustCompile(`^[A-Z]{3}$`)
+
+func requestedAmount(v any, at string, zero bool) (string, int64, *apiError) {
+	refuse := func(field, issue, description string) (string, int64, *apiError) {
+		return "", 0, failure(422, "UNPROCESSABLE_ENTITY", detail(at+"/"+field, "body", issue, description))
+	}
+	if cur := str(obj(v), "currency_code"); currencyPattern.MatchString(cur) && !currencies[cur] {
+		return refuse("currency_code", "INVALID_CURRENCY_CODE", "Currency code is invalid or is not currently supported. Please refer https://developer.paypal.com/api/rest/reference/currency-codes/ for list of supported currency codes.")
+	}
+	cur, n, err := amount(v, at)
+	switch {
+	case err != nil:
+		return "", 0, err
+	case zero && n < 0:
+		return refuse("value", "CANNOT_BE_NEGATIVE", "Must be greater than or equal to 0. If the currency supports decimals, only two decimal place precision is supported.")
+	case !zero && n <= 0:
+		return refuse("value", "CANNOT_BE_ZERO_OR_NEGATIVE", "Must be greater than zero. If the currency supports decimals, only two decimal place precision is supported.")
+	}
+	return cur, n, nil
+}
+
+func paymentAmount(v any) (string, int64, *apiError) {
+	m := obj(v)
+	if value := str(m, "value"); zeroDecimal[str(m, "currency_code")] && valuePattern.MatchString(value) && strings.Contains(value, ".") {
+		return "", 0, failure(422, "UNPROCESSABLE_ENTITY", detail("/amount/value", "body", "DECIMALS_NOT_SUPPORTED", "Currency does not support decimals."))
+	}
+	return requestedAmount(v, "/amount", false)
+}
 
 func amount(v any, at string) (string, int64, *apiError) {
 	m := obj(v)
