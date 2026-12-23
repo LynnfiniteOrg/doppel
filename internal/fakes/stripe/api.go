@@ -290,6 +290,7 @@ func notExpandable(path string) *apiError {
 
 func (f *Fake) expand(obj object, parts []string, path string) *apiError {
 	field := parts[0]
+	f.keepDeletedCoupon(obj, parts)
 	v, ok := obj[field]
 	if !ok {
 		if v, ok = f.virtual(obj, field); !ok {
@@ -302,9 +303,6 @@ func (f *Fake) expand(obj object, parts []string, path string) *apiError {
 		return nil
 	case string:
 		target, ok := f.lookup(x)
-		if !ok && field == "coupon" {
-			target, ok = f.deletedCoupon(x)
-		}
 		if !ok {
 			return notExpandable(path)
 		}
