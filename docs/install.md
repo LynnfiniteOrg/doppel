@@ -88,7 +88,12 @@ directory for the retry.
 
 **The fake Stripe follows Stripe's [test cards, holds and API versions](fakes/stripe.md#test-cards) more closely.**
 Snapshots and forks from before still open, and payments already in them don't
-change. New requests can give different results on both sides:
+change. **Rebuild a snapshot with `doppel snapshot base --replace`** if its seed
+attaches a failing or 3D Secure test card, or creates a payment with
+`capture_method=manual`. Older versions didn't save either, so such a card keeps
+paying and such a payment is charged at once.
+
+New requests can give different results on both sides:
 
 - Cards that Stripe declines, blocks or sends to 3D Secure used to pay. They no
   longer do, and a payment method that doesn't exist is refused. If your seed

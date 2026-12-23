@@ -166,7 +166,7 @@ func TestVersionAnswers(t *testing.T) {
 		{"2027-03-31.fern", "", "", 400},
 		{"yesterday", "", "", 400},
 	} {
-		h.f.data.APIVersion, h.f.data.APIVersions = "", nil
+		h.f.data.APIVersion, h.f.data.APIVersions, h.f.versions.seen = "", nil, nil
 		status, body := h.callAs(c.header, "GET", "/v1/customers")
 		calls := h.recorded(record.Request)
 		call := calls[len(calls)-1]
@@ -208,6 +208,55 @@ func TestTwoVersionsWarn(t *testing.T) {
 	}
 	if warned(h, "2025-03-31.basil") || warned(h, "") {
 		t.Fatal("warned although the version is set")
+	}
+}
+
+func TestTwoProgramsWithASavedVersion(t *testing.T) {
+	dir := t.TempDir()
+	h := newHarness(t, dir)
+	h.callAs("2024-06-20", "GET", "/v1/customers")
+	h.close()
+	h = newHarness(t, dir)
+	warnings := func(version string) string {
+		h.callAs(version, "GET", "/v1/customers")
+		calls := h.recorded(record.Request)
+		return strings.Join(calls[len(calls)-1].APIVersionWarnings, "\n")
+	}
+	if w := warnings("2025-03-31.basil"); w != "" {
+		t.Fatalf("an upgrade isn't a mix: %q", w)
+	}
+	if w := warnings("2026-10-28.endive"); !strings.Contains(w, "2025-03-31.basil and 2026-10-28.endive") || !strings.Contains(w, "took 2024-06-20") {
+		t.Fatalf("two programs: %q", w)
+	}
+}
+
+func TestSavedVersionIgnoresTheOrder(t *testing.T) {
+	for _, order := range [][]string{{"2024-06-20", "2025-03-31.basil"}, {"2025-03-31.basil", "2024-06-20"}} {
+		dir := t.TempDir()
+		h := newHarness(t, dir)
+		for _, v := range append(order, order[0]) {
+			if got := eventVersionOf(h.payAs(v)); got != v {
+				t.Errorf("a request with %s caused an event with %s", v, got)
+			}
+		}
+		h.close()
+		h = newHarness(t, dir)
+		if got := eventVersionOf(h.payAs("")); got != "2025-03-31.basil" {
+			t.Errorf("seeded with %v, a request without a version gives %s", order, got)
+		}
+		h.close()
+	}
+}
+
+func TestBankPageUsesTheConfirmingVersion(t *testing.T) {
+	h := newHarness(t, t.TempDir())
+	_, pi := h.callAs("2026-10-28.endive", "POST", "/v1/payment_intents", "amount", "5", "currency", "usd")
+	_, pi = h.callAs("2024-06-20", "POST", "/v1/payment_intents/"+pi["id"].(string)+"/confirm", "payment_method", "pm_card_authenticationRequired")
+	h.callAs("2026-10-28.endive", "GET", "/v1/customers")
+	h.visit(field(pi, "next_action", "use_stripe_sdk", "stripe_js").(string))
+	hooks := h.recorded(record.Webhook)
+	if last := hooks[len(hooks)-1]; last.Request.(map[string]any)["type"] != "payment_intent.succeeded" || eventVersionOf(last) != "2024-06-20" {
+		t.Fatalf("finishing 3D Secure: %s, want the version that started it", eventVersionOf(last))
 	}
 }
 
