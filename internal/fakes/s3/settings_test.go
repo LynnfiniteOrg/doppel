@@ -13,8 +13,6 @@ import (
 	"testing"
 )
 
-// everySetting has a value other than the default for each header that S3's API model lists on
-// PutObject and CreateMultipartUpload and that S3 keeps with the object.
 var everySetting = map[string]string{
 	"Cache-Control":                                   "private, max-age=60",
 	"Content-Disposition":                             `attachment; filename="invoice.csv"`,
@@ -57,7 +55,6 @@ var everySettingCompared = map[string]string{
 	"who":                             "me",
 }
 
-// multipart uploads body to path in one part and returns the answers to the three requests.
 func (h *harness) multipart(path, body string, header map[string]string) [3]*http.Response {
 	h.t.Helper()
 	created := h.do("POST", path+"?uploads", nil, header)
@@ -311,7 +308,6 @@ func TestNewerChecksums(t *testing.T) {
 	}
 }
 
-// A store written before settings were kept has no "settings".
 func TestStoreWithoutSettings(t *testing.T) {
 	dir := t.TempDir()
 	h := start(t, dir, "b")

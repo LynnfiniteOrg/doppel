@@ -301,7 +301,6 @@ console.log(JSON.stringify({ ok: true, a, v }));
 	}
 }
 
-// A change to how a file is uploaded shows beside the file in every report, and nothing else does.
 func TestS3UploadSettingsInReports(t *testing.T) {
 	t.Parallel()
 	b := backends[0]

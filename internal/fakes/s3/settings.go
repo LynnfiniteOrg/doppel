@@ -32,22 +32,18 @@ const (
 	defaultAlgorithm = "AES256"
 )
 
-// Where S3 sends a setting back, besides GET and HEAD of the object.
 const (
-	onRead   = 1 << iota // GET and HEAD
-	onUpload             // PutObject and CreateMultipartUpload
-	onPart               // UploadPart
-	onFinish             // CompleteMultipartUpload
+	onRead = 1 << iota
+	onUpload
+	onPart
+	onFinish
 )
 
-// setting is an upload header that S3 keeps with the object. The report shows it under name, its
-// name in Amazon's API model. That has capitals, which the app's own metadata names never have.
 type setting struct {
 	header, name string
 	returned     int
-	// standard is what S3 uses when the header isn't sent, so sending it is not a difference.
-	standard string
-	check    func(string) (string, *apiError)
+	s3Default    string
+	check        func(string) (string, *apiError)
 }
 
 var settings = []setting{
@@ -57,24 +53,23 @@ var settings = []setting{
 	{header: "Content-Language", name: "ContentLanguage", returned: onRead},
 	{header: "Expires", name: "Expires", returned: onRead},
 	{header: "X-Amz-Website-Redirect-Location", name: "WebsiteRedirectLocation", returned: onRead},
-	{header: storageClass, name: "StorageClass", returned: onRead, standard: defaultClass, check: checkStorageClass},
+	{header: storageClass, name: "StorageClass", returned: onRead, s3Default: defaultClass, check: checkStorageClass},
 	{header: tagging, name: "Tagging", check: checkTags},
-	{header: encryption, name: "ServerSideEncryption", returned: onRead | onUpload | onPart | onFinish, standard: defaultAlgorithm,
+	{header: encryption, name: "ServerSideEncryption", returned: onRead | onUpload | onPart | onFinish, s3Default: defaultAlgorithm,
 		check: oneOf("InvalidEncryptionAlgorithmError", defaultAlgorithm, "aws:kms", "aws:kms:dsse")},
-	{header: kmsKey, name: "SSEKMSKeyId", returned: onRead | onUpload | onPart | onFinish, standard: "alias/aws/s3"},
+	{header: kmsKey, name: "SSEKMSKeyId", returned: onRead | onUpload | onPart | onFinish, s3Default: "alias/aws/s3"},
 	{header: kmsContext, name: "SSEKMSEncryptionContext", returned: onUpload, check: checkContext},
-	{header: bucketKey, name: "BucketKeyEnabled", returned: onRead | onUpload | onPart | onFinish, standard: "false", check: oneOf("InvalidArgument", "true", "false")},
+	{header: bucketKey, name: "BucketKeyEnabled", returned: onRead | onUpload | onPart | onFinish, s3Default: "false", check: oneOf("InvalidArgument", "true", "false")},
 	{header: customerAlg, name: "SSECustomerAlgorithm", returned: onRead | onUpload | onPart, check: oneOf("InvalidEncryptionAlgorithmError", defaultAlgorithm)},
 	{header: customerKeyMD5, name: "SSECustomerKeyMD5", returned: onRead | onUpload | onPart},
 	{header: "X-Amz-Object-Lock-Mode", name: "ObjectLockMode", returned: onRead, check: oneOf("InvalidArgument", "GOVERNANCE", "COMPLIANCE")},
 	{header: "X-Amz-Object-Lock-Retain-Until-Date", name: "ObjectLockRetainUntilDate", returned: onRead, check: checkDate},
-	{header: "X-Amz-Object-Lock-Legal-Hold", name: "ObjectLockLegalHoldStatus", returned: onRead, standard: "OFF", check: oneOf("InvalidArgument", "ON", "OFF")},
-	{header: "X-Amz-Object-Lock-Event-Hold", name: "ObjectLockEventHold", returned: onRead, standard: "OFF", check: oneOf("InvalidArgument", "ON", "OFF")},
+	{header: "X-Amz-Object-Lock-Legal-Hold", name: "ObjectLockLegalHoldStatus", returned: onRead, s3Default: "OFF", check: oneOf("InvalidArgument", "ON", "OFF")},
+	{header: "X-Amz-Object-Lock-Event-Hold", name: "ObjectLockEventHold", returned: onRead, s3Default: "OFF", check: oneOf("InvalidArgument", "ON", "OFF")},
 	{header: eventHoldDays, name: "ObjectLockEventHoldDurationDays", returned: onRead, check: checkCount},
 	{header: eventHoldYears, name: "ObjectLockEventHoldDurationYears", returned: onRead, check: checkCount},
 }
 
-// readSettings returns what the upload asked S3 to keep, by header name.
 func readSettings(h http.Header) (map[string]string, *apiError) {
 	if h.Get("X-Amz-Write-Offset-Bytes") != "" {
 		return nil, notImplemented("appending to an object (the x-amz-write-offset-bytes header)")
@@ -108,14 +103,12 @@ func readSettings(h http.Header) (map[string]string, *apiError) {
 	return out, nil
 }
 
-// returnSettings adds the headers S3 answers with at one of the places above.
 func returnSettings(h http.Header, stored map[string]string, where int) {
 	for _, s := range settings {
 		if v := stored[s.header]; v != "" && s.returned&where != 0 {
 			h.Set(s.header, v)
 		}
 	}
-	// S3 encrypts every object, with its own keys unless told otherwise, and says so.
 	if stored[encryption] == "" && stored[customerAlg] == "" {
 		h.Set(encryption, defaultAlgorithm)
 	}
@@ -130,8 +123,6 @@ func returnSettings(h http.Header, stored map[string]string, where int) {
 	}
 }
 
-// comparedMetadata is an object's own metadata and its settings, as the report shows them. A
-// setting sent with S3's default value is left out, like one that wasn't sent.
 func comparedMetadata(own, stored map[string]string) map[string]string {
 	if len(stored) == 0 {
 		return own
@@ -143,7 +134,7 @@ func comparedMetadata(own, stored map[string]string) map[string]string {
 	for _, s := range settings {
 		v := stored[s.header]
 		switch {
-		case v == "" || v == s.standard:
+		case v == "" || v == s.s3Default:
 		case s.header == tagging:
 			for _, t := range tagsOf(stored) {
 				out[s.name+" "+t.Key] = t.Value
@@ -183,7 +174,6 @@ func checkStorageClass(v string) (string, *apiError) {
 	return "", failure(400, "InvalidStorageClass", "The storage class you specified is not valid")
 }
 
-// storedEncoding drops aws-chunked, which describes the request and is not kept with the object.
 func storedEncoding(v string) (string, *apiError) {
 	if !strings.Contains(v, "aws-chunked") {
 		return v, nil
@@ -222,7 +212,6 @@ func checkContext(v string) (string, *apiError) {
 	return v, nil
 }
 
-// contextText is the context as JSON with sorted keys, since their order has no meaning.
 func contextText(v string) string {
 	var context map[string]string
 	b, err := base64.StdEncoding.DecodeString(v)
