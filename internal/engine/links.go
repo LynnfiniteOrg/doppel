@@ -14,18 +14,16 @@ import (
 
 const tablespaceDir = "state/pg_tblspc/"
 
-// settleSnapshot checks the folder a snapshot is being built in. It runs after
-// the setup, before the app starts, and again after the seed.
 func settleSnapshot(dir string, st config.State, when string) error {
-	links, files, err := clone.FindLinksAndFiles(dir)
-	if err != nil {
+	found := clone.Look(dir)
+	if err := unlistedProblem(found.Unlisted, "after the "+when, "Change snapshot.setup so that doppel can list that folder, then take the snapshot again."); err != nil {
 		return err
 	}
-	if err := settleLinks(dir, links, st, when); err != nil {
+	if err := settleLinks(dir, found.Links, st, when); err != nil {
 		return err
 	}
+	files := found.Files
 	if st.Type == "postgres" {
-		// The server is running, and nobody hard-links into its folder.
 		files = slices.DeleteFunc(files, func(file string) bool { return strings.HasPrefix(filepath.ToSlash(file), "state/") })
 	}
 	if err := clone.SeparateHardLinks(dir, files); err != nil {
@@ -63,13 +61,14 @@ func describeLink(dir, link string) string {
 	return filepath.ToSlash(link) + " is a link"
 }
 
-// checkForkLinks looks at the links of a fork that is about to run.
-func checkForkLinks(dir string, links []string, st config.State, what, remedy string) error {
-	links = appLinks(links)
-	if len(links) == 0 {
+func checkForkLinks(dir string, found clone.Contents, st config.State, what, remedy string) error {
+	if err := unlistedProblem(found.Unlisted, what, remedy); err != nil {
+		return err
+	}
+	if len(found.Links) == 0 {
 		return nil
 	}
-	if out, err := outsideLinks(dir, links); err != nil {
+	if out, err := outsideLinks(dir, found.Links); err != nil {
 		return err
 	} else if len(out) > 0 {
 		return linkProblem(out[0], what, remedy)
@@ -80,7 +79,7 @@ func checkForkLinks(dir string, links []string, st config.State, what, remedy st
 func outsideLinks(dir string, links []string) ([]*clone.LinkError, error) {
 	var out []*clone.LinkError
 	l := clone.NewLinks(dir)
-	for _, link := range appLinks(links) {
+	for _, link := range links {
 		_, err := l.Text(link)
 		if e, ok := errors.AsType[*clone.LinkError](err); ok {
 			if !e.Inside {
@@ -93,21 +92,6 @@ func outsideLinks(dir string, links []string) ([]*clone.LinkError, error) {
 	return out, nil
 }
 
-// appLinks leaves out runs/, which holds doppel's own logs and the temporary
-// files of a run, and is never copied for another run.
-func appLinks(links []string) []string {
-	var kept []string
-	for _, link := range links {
-		if !strings.HasPrefix(filepath.ToSlash(link), "runs/") {
-			kept = append(kept, link)
-		}
-	}
-	return kept
-}
-
-// checkDatabaseLinks refuses a SQLite database that is a link to another part
-// of the folder. Doppel reads databases from the state folder alone, so it
-// would find no rows there and see no changes.
 func checkDatabaseLinks(dir string, st config.State) error {
 	if st.Type != "sqlite" {
 		return nil
@@ -128,12 +112,15 @@ func checkDatabaseLinks(dir string, st config.State) error {
 	return nil
 }
 
-// checkStateLinks keeps doppel from reading a database through a link that
-// leads out of the snapshot or fork, whose state folder is dir.
 func checkStateLinks(dir string) error {
-	links, err := clone.FindLinks(dir)
-	if err != nil || len(links) == 0 {
+	found := clone.Look(dir)
+	const what, remedy = "the database can't be read without leaving doppel's data folder", "Check what made that. Doppel left it as it is."
+	if err := unlistedProblem(found.Unlisted, "the state folder can't be checked for links", remedy); err != nil {
 		return err
+	}
+	links := found.Links
+	if len(links) == 0 {
+		return nil
 	}
 	for i := range links {
 		links[i] = filepath.Join(filepath.Base(dir), links[i])
@@ -142,7 +129,7 @@ func checkStateLinks(dir string) error {
 	if err != nil || len(out) == 0 {
 		return err
 	}
-	return linkProblem(out[0], "the database can't be read without leaving doppel's data folder", "Check what made that link. Doppel left it as it is.")
+	return linkProblem(out[0], what, remedy)
 }
 
 func snapshotLinkProblem(name string, err error) error {
@@ -150,7 +137,6 @@ func snapshotLinkProblem(name string, err error) error {
 		fmt.Sprintf("Change snapshot.setup to copy the data instead of linking to it, then take a new snapshot with: doppel snapshot %s --replace", name))
 }
 
-// linkProblem explains a link error, and returns any other error unchanged.
 func linkProblem(err error, what, remedy string) error {
 	if e, ok := errors.AsType[*clone.LinkError](err); ok {
 		if e.Inside {
@@ -164,10 +150,34 @@ func linkProblem(err error, what, remedy string) error {
 	return err
 }
 
-func outsideLinkWarnings(run int, out []string) []string {
-	var warnings []string
+func unlistedProblem(folders []string, what, remedy string) error {
+	if len(folders) == 0 {
+		return nil
+	}
+	return errorf(ErrOutsideLink, "%s: doppel can't list the folder %s, so it can't tell whether a link in it leads to your original data. %s", what, filepath.ToSlash(folders[0]), remedy)
+}
+
+func (r *RunResult) noteLinks(dir string, found clone.Contents) {
+	out, err := outsideLinks(dir, found.Links)
+	if err != nil {
+		r.Warnings = append(r.Warnings, "look for links that lead out of the fork: "+err.Error())
+	}
 	for _, link := range out {
-		warnings = append(warnings, fmt.Sprintf("run %d left a link that leads out of its fork: %s. Anything written there went to that place, not to the fork, and isn't compared. Doppel left the link as it is.", run, link))
+		r.OutsideLinks = append(r.OutsideLinks, link.Describe())
+	}
+	for _, folder := range found.Unlisted {
+		r.UnlistedFolders = append(r.UnlistedFolders, filepath.ToSlash(folder))
+	}
+	r.Warnings = append(r.Warnings, r.linkWarnings()...)
+}
+
+func (r *RunResult) linkWarnings() []string {
+	var warnings []string
+	for _, link := range r.OutsideLinks {
+		warnings = append(warnings, fmt.Sprintf("run %d left a link that leads out of its fork: %s. Anything written there went to that place, not to the fork, and isn't compared. Doppel left the link as it is.", r.Run, link))
+	}
+	for _, folder := range r.UnlistedFolders {
+		warnings = append(warnings, fmt.Sprintf("run %d left a folder that doppel can't list: %s. A link in it may lead out of the fork.", r.Run, folder))
 	}
 	return warnings
 }

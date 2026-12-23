@@ -11,12 +11,8 @@ import (
 	"sync/atomic"
 )
 
-// fileID tells whether two names are hard links to one file.
 type fileID struct{ volume, index uint64 }
 
-// SeparateHardLinks gives root its own copy of each file that also has a name
-// somewhere else, so that a write on one side can't reach the other. files are
-// relative to root. The other names and what they hold stay as they are.
 func SeparateHardLinks(root string, files []string) error {
 	type found struct {
 		names uint64
@@ -61,7 +57,6 @@ func SeparateHardLinks(root string, files []string) error {
 	return nil
 }
 
-// ownCopy puts a copy of the file in its place, under a new identity.
 func ownCopy(path string) (err error) {
 	in, err := os.Open(path)
 	if err != nil {

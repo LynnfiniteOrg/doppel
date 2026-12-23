@@ -9,7 +9,6 @@ import (
 	"golang.org/x/sys/windows"
 )
 
-// Junction makes a junction, which needs no privilege.
 func Junction(target, link string) error {
 	if err := os.Mkdir(link, 0o755); err != nil {
 		return err

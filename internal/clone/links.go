@@ -14,12 +14,11 @@ import (
 
 const maxLinkHops = 255
 
-// LinkError reports a link that would make a copy share data with something else.
 type LinkError struct {
-	Link   string // slash-separated, relative to the folder being copied
-	Target string // as stored in the link
-	Final  string // where it ends up after following every link on the way
-	Inside bool   // it ends up inside the folder, but can't be moved along with it
+	Link   string
+	Target string
+	Final  string
+	Inside bool
 }
 
 func (e *LinkError) Error() string {
@@ -29,7 +28,6 @@ func (e *LinkError) Error() string {
 	return e.Describe() + ", outside the folder being copied"
 }
 
-// Describe names the link and where it leads.
 func (e *LinkError) Describe() string {
 	if filepath.Clean(e.Target) == e.Final {
 		return fmt.Sprintf("%s links to %s", e.Link, e.Final)
@@ -37,12 +35,10 @@ func (e *LinkError) Describe() string {
 	return fmt.Sprintf("%s links to %s, which leads to %s", e.Link, e.Target, e.Final)
 }
 
-// IsLink reports a symbolic link or, on Windows, a junction.
 func IsLink(t fs.FileMode) bool {
 	return t&fs.ModeSymlink != 0 || runtime.GOOS == "windows" && t&fs.ModeIrregular != 0
 }
 
-// Links resolves the links inside one folder.
 type Links struct {
 	root string
 	real func() (string, os.FileInfo, error)
@@ -67,9 +63,6 @@ func NewLinks(root string) *Links {
 	return l
 }
 
-// Text returns what the link at rel has to say in a copy of the folder, so
-// that it leads to the same place inside that copy. It is empty for something
-// that turns out not to be a link. A link that leads out is a *LinkError.
 func (l *Links) Text(rel string) (string, error) {
 	path := filepath.Join(l.root, rel)
 	target, err := os.Readlink(path)
@@ -98,8 +91,6 @@ func (l *Links) Text(rel string) (string, error) {
 	return filepath.Rel(filepath.Dir(rel), final)
 }
 
-// Resolve returns where the path rel ends up, relative to the folder, or a
-// *LinkError when that is outside it.
 func (l *Links) Resolve(rel string) (string, error) {
 	final, inside, stayed, err := l.resolve(".", rel)
 	if err != nil {
@@ -118,9 +109,6 @@ func (l *Links) Resolve(rel string) (string, error) {
 	return final, nil
 }
 
-// resolve follows target, as stored in the link at rel. stayed means no step
-// left the folder. Otherwise inside says whether it came back, and then final
-// is relative to the folder.
 func (l *Links) resolve(rel, target string) (final string, inside, stayed bool, err error) {
 	root, rootInfo, err := l.real()
 	if err != nil {
@@ -168,8 +156,6 @@ func (l *Links) resolve(rel, target string) (final string, inside, stayed bool, 
 	return cur, false, false, nil
 }
 
-// within also recognises the folder under another spelling: a different case, a
-// short Windows name, or a second mount.
 func within(root string, rootInfo os.FileInfo, path string) (string, bool) {
 	if rel, err := filepath.Rel(root, path); err == nil && filepath.IsLocal(rel) {
 		return rel, true
@@ -188,8 +174,6 @@ func within(root string, rootInfo os.FileInfo, path string) (string, bool) {
 	}
 }
 
-// linkStart splits a target into the folder it starts from, empty when that is
-// the folder of the link, and the rest.
 func linkStart(cur, target string) (start, rest string) {
 	if runtime.GOOS != "windows" {
 		if strings.HasPrefix(target, "/") {
@@ -197,7 +181,7 @@ func linkStart(cur, target string) (start, rest string) {
 		}
 		return "", target
 	}
-	target = filepath.Clean(target) // Windows drops ".." before it follows links
+	target = filepath.Clean(target)
 	if after, ok := strings.CutPrefix(target, `\\?\`); ok && len(after) > 1 && after[1] == ':' {
 		target = after
 	}
@@ -216,57 +200,46 @@ func splitPath(path string) []string {
 	return strings.FieldsFunc(path, func(r rune) bool { return r < 0x80 && os.IsPathSeparator(uint8(r)) })
 }
 
-// FindLinks lists the links in a folder without following any. What disappears
-// while it looks is left out, so a running database is fine.
-func FindLinks(root string) ([]string, error) {
-	links, _, err := look(root, false)
-	return links, err
+type Contents struct {
+	Links, Files, Unlisted []string
 }
 
-// FindLinksAndFiles also lists the regular files.
-func FindLinksAndFiles(root string) (links, files []string, err error) { return look(root, true) }
+func (c *Contents) CantList(root, rel string, err error) {
+	if !errors.Is(err, fs.ErrNotExist) && reachable(filepath.Join(root, rel)) {
+		c.Unlisted = append(c.Unlisted, rel)
+	}
+}
 
-func look(root string, wantFiles bool) (links, files []string, err error) {
-	var visit func(rel string) error
-	visit = func(rel string) error {
+func Look(root string) Contents {
+	var c Contents
+	var visit func(rel string)
+	visit = func(rel string) {
 		dir, err := os.Open(filepath.Join(root, rel))
-		if err != nil {
-			return ignoreMissing(err)
+		var entries []fs.DirEntry
+		if err == nil {
+			entries, err = dir.ReadDir(-1)
+			dir.Close()
 		}
-		entries, err := dir.ReadDir(-1)
-		dir.Close()
-		if err := ignoreMissing(err); err != nil {
-			return err
+		if err != nil {
+			c.CantList(root, rel, err)
 		}
 		for _, d := range entries {
 			child := filepath.Join(rel, d.Name())
-			if IsLink(d.Type()) {
-				links = append(links, child)
-			} else if d.IsDir() {
-				if err := visit(child); err != nil {
-					return err
-				}
-			} else if wantFiles && d.Type().IsRegular() {
-				files = append(files, child)
+			switch {
+			case IsLink(d.Type()):
+				c.Links = append(c.Links, child)
+			case d.IsDir():
+				visit(child)
+			case d.Type().IsRegular():
+				c.Files = append(c.Files, child)
 			}
 		}
-		return nil
 	}
-	err = visit(".")
-	slices.Sort(links)
-	return links, files, err
+	visit(".")
+	slices.Sort(c.Links)
+	return c
 }
 
-func ignoreMissing(err error) error {
-	if errors.Is(err, fs.ErrNotExist) {
-		return nil
-	}
-	return err
-}
-
-// SettleLinks makes a folder ready to be moved and copied: a link that names a
-// place inside the folder by its full path becomes a relative one. It fails on
-// a link that leads out, before changing anything.
 func SettleLinks(root string, links []string) error {
 	l := NewLinks(root)
 	type change struct{ path, text string }

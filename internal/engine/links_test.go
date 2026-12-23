@@ -6,8 +6,11 @@ import (
 	"net"
 	"net/http"
 	"os"
+	"os/exec"
 	"path/filepath"
+	"runtime"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -17,11 +20,8 @@ import (
 	"github.com/LynnfiniteOrg/doppel/internal/state/postgres"
 	"github.com/LynnfiniteOrg/doppel/internal/testutil/pgslot"
 	"github.com/LynnfiniteOrg/doppel/internal/testutil/symlink"
-	"github.com/jackc/pgx/v5"
 )
 
-// TestLinkHelper is the setup, app and scenario of the projects below. Each
-// argument is one step, with its parts separated by "|" and $VARS expanded.
 func TestLinkHelper(t *testing.T) {
 	if os.Getenv("LINK_TEST_HELPER") == "" {
 		return
@@ -45,10 +45,9 @@ func TestLinkHelper(t *testing.T) {
 				}
 			}
 		case "postgres":
-			var conn *pgx.Conn
-			if conn, err = pgx.Connect(t.Context(), os.Getenv(envvars.DatabaseURL)); err == nil {
-				_, err = conn.Exec(t.Context(), part[1])
-				conn.Close(t.Context())
+			var bin string
+			if bin, err = postgres.BinDir(); err == nil {
+				err = exec.Command(filepath.Join(bin, "psql"), os.Getenv(envvars.DatabaseURL), "-X", "-v", "ON_ERROR_STOP=1", "-c", part[1]).Run()
 			}
 		case "write":
 			err = os.WriteFile(part[1], []byte(part[2]), 0o644)
@@ -57,9 +56,18 @@ func TestLinkHelper(t *testing.T) {
 		case "remove":
 			err = os.Remove(part[1])
 		case "symlink":
-			err = os.Symlink(filepath.FromSlash(part[1]), part[2])
+			symlink.Make(t, filepath.FromSlash(part[1]), part[2])
 		case "junction":
 			err = makeJunction(part[1], part[2])
+		case "chmod":
+			var mode uint64
+			if mode, err = strconv.ParseUint(part[1], 8, 32); err == nil {
+				err = os.Chmod(part[2], os.FileMode(mode))
+			}
+		case "write-if":
+			if _, serr := os.Stat(part[1]); serr == nil {
+				err = os.WriteFile(part[2], []byte(part[3]), 0o644)
+			}
 		case "hardlink":
 			err = os.Link(part[1], part[2])
 		case "serve":
@@ -83,8 +91,6 @@ type linkProject struct {
 
 const makeDatabase = "sql|$DOPPEL_SQLITE_PATH|CREATE TABLE t(v)"
 
-// newLinkProject has data of its own: a database and a folder of uploads. The
-// app runs its steps and then serves.
 func newLinkProject(t *testing.T, setup, app, scenario []string) *linkProject {
 	t.Helper()
 	for _, step := range slices.Concat(setup, app, scenario) {
@@ -213,7 +219,6 @@ func TestSnapshotRefusesADatabaseLinkedOutOfTheStateFolder(t *testing.T) {
 	wantLinkError(t, err, "state/app.db leads to files/real.db")
 }
 
-// An older doppel saved such links, and made forks ready from them.
 func TestOldSnapshotWithALinkIsRefused(t *testing.T) {
 	write := "write|$DOPPEL_FILES_DIR/uploads/photo.txt|changed"
 	lp := newLinkProject(t, []string{makeDatabase, "mkdir|$DOPPEL_FILES_DIR/uploads"}, nil, []string{write})
@@ -401,6 +406,81 @@ func TestRunReportsALinkItMade(t *testing.T) {
 	lp.wantUntouched(t)
 }
 
+func startedFork(t *testing.T, scenario ...string) (*linkProject, *ForkMeta, *RunResult) {
+	t.Helper()
+	lp := newLinkProject(t, []string{makeDatabase}, nil, scenario)
+	if _, err := lp.Snapshot(t.Context(), "base", SnapshotOptions{}); err != nil {
+		t.Fatal(err)
+	}
+	f, err := lp.Fork(t.Context(), "base", "f")
+	if err != nil {
+		t.Fatal(err)
+	}
+	r, err := lp.Run(t.Context(), "f", "", "")
+	if err != nil || !r.OK {
+		t.Fatalf("run: %+v, %v", r, err)
+	}
+	return lp, f, r
+}
+
+func TestFolderThatCantBeListedStopsTheNextRun(t *testing.T) {
+	if runtime.GOOS == "windows" || os.Geteuid() == 0 {
+		t.Skip("needs a folder that this user can enter but not list")
+	}
+	drop := "$DOPPEL_FILES_DIR/drop"
+	lp, f, r := startedFork(t, "write-if|"+drop+"/u|"+drop+"/u/photo.txt|changed", "mkdir|"+drop, "symlink|$PROJECT/uploads|"+drop+"/u", "chmod|311|"+drop)
+	t.Cleanup(func() { os.Chmod(filepath.Join(f.Path, "files", "drop"), 0o755) })
+	if len(r.UnlistedFolders) != 1 || !strings.Contains(strings.Join(r.Warnings, "\n"), "can't list: files/drop") {
+		t.Errorf("the folder wasn't reported: %q, %q", r.UnlistedFolders, r.Warnings)
+	}
+	_, err := lp.Run(t.Context(), "f", "", "")
+	wantLinkError(t, err, "can't list the folder files/drop")
+	lp.wantUntouched(t)
+}
+
+func TestDoppelDoesntWriteItsOwnFilesThroughALink(t *testing.T) {
+	outside := t.TempDir()
+	report := filepath.Join(outside, "run.json")
+	if err := os.WriteFile(report, []byte("original"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	check := func(t *testing.T) {
+		t.Helper()
+		entries, err := os.ReadDir(outside)
+		if err != nil || len(entries) != 1 || readFile(t, report) != "original" {
+			t.Errorf("doppel wrote to the original: %v, %v", entries, err)
+		}
+	}
+	link := func(target, path string) string { return "symlink|" + target + "|$DOPPEL_FILES_DIR/../" + path }
+	t.Run("folder of the next run", func(t *testing.T) {
+		lp, _, _ := startedFork(t, link(outside, "runs/0002"))
+		_, err := lp.Run(t.Context(), "f", "", "")
+		wantLinkError(t, err, "runs/0002")
+		check(t)
+	})
+	t.Run("folder of the next run, inside the fork", func(t *testing.T) {
+		lp, f, _ := startedFork(t, link("../files", "runs/0002"))
+		_, err := lp.Run(t.Context(), "f", "", "")
+		wantLinkError(t, err, "is a link")
+		if entries, _ := os.ReadDir(filepath.Join(f.Path, "files")); len(entries) != 0 {
+			t.Errorf("doppel wrote its logs into the app's files: %v", entries)
+		}
+	})
+	t.Run("report of this run", func(t *testing.T) {
+		lp := newLinkProject(t, []string{makeDatabase}, nil, []string{link(report, "runs/0001/run.json")})
+		if _, err := lp.Snapshot(t.Context(), "base", SnapshotOptions{}); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := lp.Fork(t.Context(), "base", "f"); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := lp.Run(t.Context(), "f", "", ""); err == nil || !strings.Contains(err.Error(), "run.json is a link") {
+			t.Errorf("run: %v", err)
+		}
+		check(t)
+	})
+}
+
 func TestRunThatLinksItsDatabaseOutFails(t *testing.T) {
 	lp := newLinkProject(t, []string{makeDatabase}, nil, []string{"remove|$DOPPEL_SQLITE_PATH", "symlink|$PROJECT/dev.db|$DOPPEL_SQLITE_PATH"})
 	if _, err := lp.Snapshot(t.Context(), "base", SnapshotOptions{}); err != nil {
@@ -450,12 +530,9 @@ func TestDirBytesAndLinksFindsEveryLink(t *testing.T) {
 	}
 	symlink.Make(t, "file", filepath.Join(root, "a", "one"))
 	symlink.Make(t, "nowhere", filepath.Join(root, "a", "b", "two"))
-	size, links := dirBytesAndLinks(root)
-	found, err := clone.FindLinks(root)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if size != 5 || len(links) != 2 || len(found) != 2 {
-		t.Fatalf("size %d, links %q, found %q", size, links, found)
+	size, sized := dirBytesAndLinks(root)
+	looked := clone.Look(root)
+	if size != 5 || len(sized.Links) != 2 || len(looked.Links) != 2 || len(sized.Unlisted)+len(looked.Unlisted) != 0 {
+		t.Fatalf("size %d, %q, %q", size, sized, looked)
 	}
 }

@@ -27,8 +27,6 @@ func cowDir(src, dst string, opts Options) (Method, error) {
 	}
 }
 
-// settleClone goes over a whole-folder clone: it takes out what was to be
-// skipped, and checks the links, which the clone holds exactly as they were.
 func settleClone(dst string, opts Options) error {
 	return filepath.WalkDir(dst, func(path string, d fs.DirEntry, err error) error {
 		if err != nil {

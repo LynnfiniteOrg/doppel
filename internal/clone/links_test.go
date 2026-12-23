@@ -12,11 +12,9 @@ import (
 
 type linkCase struct {
 	name, link, target string
-	want               string // the link in the copy; empty means refused
+	want               string
 }
 
-// newLinkTree makes root/src with real/file and sub/deep/, next to
-// root/outside/file. root/alias is another name for src.
 func newLinkTree(t *testing.T) (root, src string) {
 	t.Helper()
 	root = t.TempDir()
@@ -146,9 +144,7 @@ func TestRelativeLinkThroughAFolderLink(t *testing.T) {
 	if got, err := links.Text("fine"); err != nil || got != "hop/../../real/file" {
 		t.Fatalf("inside: %q, %v", got, err)
 	}
-	if err := os.Symlink("hop/../../../outside/file", filepath.Join(src, "out")); err != nil {
-		t.Fatal(err)
-	}
+	symlink.Make(t, "hop/../../../outside/file", filepath.Join(src, "out"))
 	var out *LinkError
 	if _, err := links.Text("out"); !errors.As(err, &out) {
 		t.Fatalf("err = %v, want %s refused", err, filepath.Join(root, "outside"))

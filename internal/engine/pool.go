@@ -34,8 +34,7 @@ type poolEntryMeta struct {
 	CreatedAt         time.Time    `json:"created_at"`
 	DiskBytes         int64        `json:"disk_bytes"`
 	ConfigPath        string       `json:"config_path,omitempty"`
-	// LinksChecked is missing from forks that an older doppel made ready.
-	LinksChecked bool `json:"links_checked,omitempty"`
+	LinksChecked      bool         `json:"links_checked,omitempty"`
 }
 
 type PoolStatus struct {

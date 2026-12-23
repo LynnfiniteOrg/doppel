@@ -26,6 +26,7 @@ import (
 	"github.com/LynnfiniteOrg/doppel/internal/files"
 	"github.com/LynnfiniteOrg/doppel/internal/inputs"
 	"github.com/LynnfiniteOrg/doppel/internal/outbound"
+	"github.com/LynnfiniteOrg/doppel/internal/ownfile"
 	"github.com/LynnfiniteOrg/doppel/internal/proxy"
 	"github.com/LynnfiniteOrg/doppel/internal/record"
 	"github.com/LynnfiniteOrg/doppel/internal/state"
@@ -174,8 +175,8 @@ type RunResult struct {
 
 	Warnings []string `json:"warnings,omitempty"`
 
-	// OutsideLinks are the links the run left that lead out of the fork.
-	OutsideLinks []string `json:"outside_links,omitempty"`
+	OutsideLinks    []string `json:"outside_links,omitempty"`
+	UnlistedFolders []string `json:"unlisted_folders,omitempty"`
 
 	ticks     int64
 	step      time.Duration
@@ -321,8 +322,14 @@ func (p *Project) runCoordinatedCached(ctx context.Context, forkName string, opt
 	}
 	n := len(runs) + 1
 	dir := filepath.Join(fork.Path, "runs", fmt.Sprintf("%04d", n))
-	if err := os.MkdirAll(dir, 0o755); err != nil {
+	if err := os.MkdirAll(filepath.Dir(dir), 0o755); err != nil {
 		return nil, err
+	}
+	if err := ownfile.Check(dir); err != nil {
+		return nil, errorf(ErrOutsideLink, "fork %q can't run: %v. Delete the fork and make a new one.", forkName, err)
+	}
+	if err := os.Mkdir(dir, 0o755); err != nil {
+		return nil, fmt.Errorf("make a folder for the run: %w", err)
 	}
 	res := &RunResult{
 		Fork:         forkName,
@@ -359,14 +366,7 @@ func (p *Project) runCoordinatedCached(ctx context.Context, forkName string, opt
 		res.Dir = filepath.Join(p.forksRoot(), forkName, "runs", filepath.Base(dir))
 	}
 	afterBytes, links := dirBytesAndLinks(fork.Path)
-	if out, lerr := outsideLinks(fork.Path, links); lerr != nil {
-		res.Warnings = append(res.Warnings, "look for links that lead out of the fork: "+lerr.Error())
-	} else {
-		for _, link := range out {
-			res.OutsideLinks = append(res.OutsideLinks, link.Describe())
-		}
-		res.Warnings = append(res.Warnings, outsideLinkWarnings(n, res.OutsideLinks)...)
-	}
+	res.noteLinks(fork.Path, links)
 	res.Cost.DiskAfterBytes = afterBytes
 	res.Cost.DiskDeltaBytes = afterBytes - beforeBytes
 	res.Cost.PeakDiskBytes = max(res.Cost.PeakDiskBytes, beforeBytes, afterBytes)
@@ -427,7 +427,7 @@ func (p *Project) run(ctx context.Context, c *config.Config, snap SnapshotMeta, 
 	if err != nil {
 		return err
 	}
-	stateLog, err := os.Create(filepath.Join(res.Dir, "state.log"))
+	stateLog, err := ownfile.Create(filepath.Join(res.Dir, "state.log"))
 	if err != nil {
 		return err
 	}
@@ -672,11 +672,7 @@ func (p *Project) runSession(ctx context.Context, c *config.Config, fork *ForkMe
 		if err != nil {
 			return err
 		}
-		links, err := clone.FindLinks(fork.Path)
-		if err != nil {
-			return err
-		}
-		if err := checkForkLinks(fork.Path, links, c.State, "run.setup left a link in the fork's data", "Change run.setup to copy the data instead of linking to it."); err != nil {
+		if err := checkForkLinks(fork.Path, clone.Look(fork.Path), c.State, "after run.setup, the fork can't run", "Change run.setup to copy the data instead of linking to it."); err != nil {
 			return err
 		}
 	}

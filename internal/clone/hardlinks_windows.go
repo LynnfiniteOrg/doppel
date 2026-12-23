@@ -40,8 +40,6 @@ func hardLinks(path string) (uint64, fileID, error) {
 	return uint64(info.NumberOfLinks), fileID{uint64(info.VolumeSerialNumber), uint64(info.FileIndexHigh)<<32 | uint64(info.FileIndexLow)}, nil
 }
 
-// replaceFile removes the name to first. os.Remove and os.Rename would clear
-// or trip over a read-only mark, which every hard link of the file shares.
 func replaceFile(from, to string) error {
 	h, err := openPath(to, windows.DELETE)
 	if err != nil {

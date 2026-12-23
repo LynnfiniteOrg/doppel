@@ -9,15 +9,20 @@ import (
 	"github.com/LynnfiniteOrg/doppel/internal/clone"
 )
 
-// dirBytesAndLinks also lists the links in root, relative to it.
-func dirBytesAndLinks(root string) (int64, []string) {
-	var links []string
-	total := dirContentsBytes(root, func(path string) {
-		if rel, err := filepath.Rel(root, path); err == nil {
-			links = append(links, rel)
+func dirBytesAndLinks(root string) (int64, clone.Contents) {
+	var found clone.Contents
+	total := dirContentsBytes(root, func(path string, err error) {
+		rel, rerr := filepath.Rel(root, path)
+		if rerr != nil {
+			rel = "."
+		}
+		if err != nil {
+			found.CantList(root, rel, err)
+		} else {
+			found.Links = append(found.Links, rel)
 		}
 	})
-	return total, links
+	return total, found
 }
 
 func dirBytes(root string) int64 {
@@ -34,14 +39,20 @@ func dirBytes(root string) int64 {
 	return dirContentsBytes(root, nil)
 }
 
-func dirContentsBytes(path string, link func(string)) int64 {
+func dirContentsBytes(path string, note func(string, error)) int64 {
 	dir, err := os.Open(path)
 	if err != nil {
+		if note != nil {
+			note(path, err)
+		}
 		return 0
 	}
 	entries, err := dir.ReadDir(-1)
 	dir.Close()
 	if err != nil {
+		if note != nil {
+			note(path, err)
+		}
 		return walkDirBytes(path)
 	}
 	var total int64
@@ -52,9 +63,9 @@ func dirContentsBytes(path string, link func(string)) int64 {
 				total += info.Size()
 			}
 		} else if typ.IsDir() {
-			total += dirContentsBytes(filepath.Join(path, entry.Name()), link)
-		} else if link != nil && clone.IsLink(typ) {
-			link(filepath.Join(path, entry.Name()))
+			total += dirContentsBytes(filepath.Join(path, entry.Name()), note)
+		} else if note != nil && clone.IsLink(typ) {
+			note(filepath.Join(path, entry.Name()), nil)
 		}
 	}
 	return total

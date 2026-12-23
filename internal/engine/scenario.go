@@ -3,19 +3,19 @@ package engine
 import (
 	"context"
 	"fmt"
-	"os"
 	"path/filepath"
 	"time"
 
 	"github.com/LynnfiniteOrg/doppel/internal/config"
 	"github.com/LynnfiniteOrg/doppel/internal/envvars"
+	"github.com/LynnfiniteOrg/doppel/internal/ownfile"
 	"github.com/LynnfiniteOrg/doppel/internal/proc"
 	replay "github.com/LynnfiniteOrg/doppel/internal/scenario"
 )
 
 func (p *Project) runScenario(ctx context.Context, c *config.Config, s config.Scenario, role string, vars map[string]string, res *RunResult) error {
 	path := filepath.Join(res.Dir, "scenario.log")
-	log, err := os.Create(path)
+	log, err := ownfile.Create(path)
 	if err != nil {
 		return err
 	}

@@ -63,7 +63,7 @@ func outcomeWarnings(s *ScenarioCheckResult) []string {
 		run  *RunResult
 	}{{"base", s.Base}, {"branch", s.Branch}, {"control", s.Control}} {
 		if side.run != nil {
-			for _, w := range outsideLinkWarnings(side.run.Run, side.run.OutsideLinks) {
+			for _, w := range side.run.linkWarnings() {
 				out = append(out, side.name+": "+w)
 			}
 		}
@@ -262,7 +262,7 @@ func (p *Project) failedRunWarnings(forks ...string) []string {
 			if !r.OK && !r.AppExited {
 				failed++
 			}
-			for _, w := range outsideLinkWarnings(r.Run, r.OutsideLinks) {
+			for _, w := range r.linkWarnings() {
 				out = append(out, fmt.Sprintf("fork %s: %s", name, w))
 			}
 		}

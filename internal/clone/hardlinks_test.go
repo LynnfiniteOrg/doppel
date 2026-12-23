@@ -31,9 +31,9 @@ func TestSeparateHardLinks(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	_, files, err := FindLinksAndFiles(src)
-	if err != nil || len(files) != 4 {
-		t.Fatalf("files %q, %v", files, err)
+	files := Look(src).Files
+	if len(files) != 4 {
+		t.Fatalf("files %q", files)
 	}
 	if err := SeparateHardLinks(src, files); err != nil {
 		t.Fatal(err)

@@ -25,11 +25,9 @@ type Options struct {
 	ParallelCopyReserve bool
 	PerDirectory        bool
 	Skip                func(rel string, d fs.DirEntry) bool
-	// AllowOutsideLinks copies a link that leads out of src as it is. Whatever
-	// uses the copy must not write through it.
-	AllowOutsideLinks bool
-	regularBytes      *int64
-	links             *Links
+	AllowOutsideLinks   bool
+	regularBytes        *int64
+	links               *Links
 }
 
 func Dir(src, dst string) (Method, error) {
