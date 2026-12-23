@@ -14,7 +14,7 @@ import (
 
 const (
 	stillPairsToAgree  = 3
-	stillPairsToReport = 5
+	stillPairsToReport = 6
 	stillRunMinimum    = 10 * time.Second
 )
 

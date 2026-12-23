@@ -77,7 +77,7 @@ createServer(async (req, res) => {
       if (planted("wait")) while (Date.now() <= Date.parse(db.prepare("SELECT created_at FROM notes").get().created_at)) await new Promise((r) => setTimeout(r, 20));
       return send(200, { newest: newest(planted("tie") || planted("reboot") || (planted("once") && firstRun()) ? "ASC" : "DESC") });
     case "/latest": {
-      const picks = planted("late") ? [6, 8, 7, 2, 3] : planted("early") ? [2, 1, 2, 7, 5] : undefined;
+      const picks = planted("late") ? [6, 8, 7, 2, 3, 6] : planted("early") ? [2, 1, 2, 7, 5, 3] : undefined;
       const run = clockStands && (picks || planted("count")) ? stillRun() : 0;
       const id = (run && picks?.[run - 1]) || 8;
       return send(200, { run: planted("count") ? run : 0, id, early: id < 5, newest: newest(planted("tie") ? "ASC" : "DESC") });
