@@ -86,6 +86,8 @@ If the app sends two versions and `api_version` isn't set, a warning names both,
 | `2026-05-27.dahlia` | Invoices get `amount_paid_off_stripe`, subscriptions get `billing_schedules` |
 | `2026-10-28.endive` | Portal configurations get `features.subscription_pause` again, with a `duration` |
 
+From `2025-03-31.basil`, find a payment's invoice through the invoice's `payments`: `GET /v1/invoice_payments` isn't supported.
+
 Tests check the answers of all 35 versions against [Stripe's OpenAPI files](https://github.com/stripe/openapi). [`schema-gaps.txt`](../../internal/fakes/stripe/testdata/schema-gaps.txt) lists the fields that still don't match.
 
 ### What works differently by version

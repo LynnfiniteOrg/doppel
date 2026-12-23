@@ -439,12 +439,7 @@ func (f *Fake) listChildren(parentKind, parent, prefix, kind, field, suffix stri
 }
 
 func (f *Fake) children(prefix, kind, field, parent, url string) object {
-	var items []object
-	for _, o := range f.allOfKind(prefix, kind) {
-		if o[field] == parent {
-			items = append(items, o)
-		}
-	}
+	items := f.byField(prefix, kind, field)[parent]
 	l, _ := list(url, items, map[string]any{"limit": "10"})
 	l["total_count"] = int64(len(items))
 	return f.render(l)

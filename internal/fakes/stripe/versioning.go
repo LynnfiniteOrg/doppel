@@ -251,6 +251,7 @@ func (f *Fake) reshape(out, stored object) {
 
 func (f *Fake) newest(obj object, p map[string]any) object {
 	defer f.as(latestVersion().shape)()
+	defer f.onlyReading()()
 	out := f.render(obj)
 	for _, path := range strings_(p["expand"]) {
 		f.expand(out, strings.Split(path, "."), path)

@@ -30,8 +30,9 @@ Some requests are refused, as on real Stripe:
 
 **What to do**
 
-- If your app uses an official SDK, nothing. The SDK sends its version.
+- If your app uses an official SDK, you don't have to set a version: the SDK sends its own. Change the code that reads a field from the table above. SDKs for Node, Python, Ruby and PHP from before mid-2023 send no version, so do the next step.
 - If your app calls Stripe without a `Stripe-Version`, set `fakes.stripe.api_version` in `doppel.json` to your Stripe account's default version. Until then doppel guesses and warns.
+- Save your `--expect` files again. They hold whole Stripe answers, so the old ones no longer match.
 - Rebuild your snapshots, so that they save the version your webhooks use.
 
 **Webhooks keep their version.** Upgrading the SDK doesn't upgrade your webhook endpoint, on real Stripe or in doppel. To test upgrading both, set `api_version` in the branch's `doppel.json`. See [API versions](fakes/stripe.md#api-versions).

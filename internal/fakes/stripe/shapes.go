@@ -226,23 +226,50 @@ func oldInvoice(f *Fake, out, stored object) {
 	out["tax"], out["total_tax_amounts"], out["application_fee_amount"], out["transfer_data"] = nil, []any{}, nil, nil
 }
 
-func (f *Fake) invoiceOf(field string, paid object) any {
-	for _, inv := range f.ofKindOwned("in", "invoice", paid) {
-		if id := str(paid, "id"); id != "" && inv[field] == id {
-			return inv["id"]
+type readIndex struct {
+	groups map[[3]string]map[string][]object
+}
+
+func (f *Fake) onlyReading() func() {
+	if f.index != nil {
+		return func() {}
+	}
+	f.index = &readIndex{groups: map[[3]string]map[string][]object{}}
+	return func() { f.index = nil }
+}
+
+func (f *Fake) byField(prefix, kind, field string) map[string][]object {
+	key := [3]string{prefix, kind, field}
+	if f.index != nil && f.index.groups[key] != nil {
+		return f.index.groups[key]
+	}
+	groups := map[string][]object{}
+	for _, o := range f.allOfKind(prefix, kind) {
+		if id := str(o, field); id != "" {
+			groups[id] = append(groups[id], o)
 		}
+	}
+	if f.index != nil {
+		f.index.groups[key] = groups
+	}
+	return groups
+}
+
+func (f *Fake) invoiceOf(field string, paid object) any {
+	if invoices := f.byField("in", "invoice", field)[str(paid, "id")]; len(invoices) > 0 {
+		return invoices[0]["id"]
 	}
 	return nil
 }
 
-func (f *Fake) ofKindOwned(prefix, kind string, like object) []object {
-	var out []object
-	for _, o := range f.allOfKind(prefix, kind) {
-		if f.ownerOf(o) == f.ownerOf(like) {
-			out = append(out, o)
+func (f *Fake) deletedCoupon(id string) (object, bool) {
+	for _, obj := range f.data.Objects {
+		discount, _ := obj["discount"].(object)
+		if coupon, ok := discount["coupon"].(object); ok && coupon["id"] == id && f.visible(obj) {
+			return coupon, true
 		}
 	}
-	return out
+	return nil, false
 }
 
 func (f *Fake) chargesOf(intent string) object {
