@@ -471,11 +471,14 @@ var v1Lists = map[string][]string{
 	"SendTemplatedEmail": {"Destination.ToAddresses", "Destination.CcAddresses", "Destination.BccAddresses", "ReplyToAddresses", "Tags"},
 }
 
-func knownV1(action, key string) bool {
+func knownV1(action, key string, value any) bool {
 	if key == "Action" || key == "Version" || v1Actions[action][key] {
 		return true
 	}
 	for _, l := range v1Lists[action] {
+		if key == l {
+			return value == ""
+		}
 		rest, ok := strings.CutPrefix(key, l+".member.")
 		if !ok {
 			continue
@@ -510,13 +513,17 @@ func (f *Fake) sendV1(r *http.Request) (any, string, string, *apiError) {
 		return form, action, "", invalidParam(fmt.Sprintf("doppel's fake SES speaks Version 2010-12-01, not %q", v))
 	}
 	for _, k := range sortedKeys(form) {
-		if !knownV1(action, k) {
+		if !knownV1(action, k, form[k]) {
 			return form, action, "", invalidParam(fmt.Sprintf("doppel's fake SES does not support the parameter %q for %s", k, action))
 		}
 	}
 	for _, l := range v1Lists[action] {
+		_, empty := form[l]
 		for _, k := range sortedKeys(form) {
 			if rest, ok := strings.CutPrefix(k, l+".member."); ok {
+				if empty {
+					return form, action, "", invalidParam(l + " is sent both empty and with members")
+				}
 				index, _, _ := strings.Cut(rest, ".")
 				i, _ := strconv.Atoi(index)
 				if i > 1 {

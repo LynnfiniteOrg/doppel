@@ -31,7 +31,7 @@ Requests require AWS SigV4 (`Authorization` header or presigned query, shared wi
   - `SendEmail`: `Source`, `Destination.{To,Cc,Bcc}Addresses.member.N`, `ReplyToAddresses.member.N`, `Message.Subject.{Data,Charset}`, `Message.Body.{Text,Html}.{Data,Charset}`, `ReturnPath`, `Tags.member.N.{Name,Value}`, `ConfigurationSetName`, ARNs.
   - `SendRawEmail`: base64 `RawMessage.Data`, `Destinations.member.N`, `Source`, `Tags`, `ConfigurationSetName`, ARNs.
   - `SendTemplatedEmail`: `Source`, `Destination`, `ReplyToAddresses`, `Template`/`TemplateArn`, `TemplateData`, `ReturnPath`, `Tags`, `ConfigurationSetName`.
-- **Limits & fields**: max 50 recipients; v1 lists contiguous from `member.1`. Templates aren't rendered (`template: {"name", "arn", "content", "variables"}`, `subject: null`). `Message-ID` and `Date` go to `sent_headers` only.
+- **Limits & fields**: max 50 recipients; v1 lists contiguous from `member.1`, and an empty v1 list is its bare name with no value (`Destination.CcAddresses=`), as the SDKs send it. Templates aren't rendered (`template: {"name", "arn", "content", "variables"}`, `subject: null`). `Message-ID` and `Date` go to `sent_headers` only.
 
 ## Errors
 
