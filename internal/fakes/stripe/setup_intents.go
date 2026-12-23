@@ -1,7 +1,5 @@
 package stripe
 
-import "strings"
-
 func (f *Fake) getSetupIntent(id string, p map[string]any) (object, *apiError) {
 	if err := check(p, retrieveParams); err != nil {
 		return nil, err
@@ -22,7 +20,7 @@ func (f *Fake) attachPaymentMethod(id string, p map[string]any) (object, *apiErr
 	}
 	pm, ok := f.data.Objects[id]
 	if !ok || pm["object"] != "payment_method" {
-		if !strings.HasPrefix(id, "pm_card_") {
+		if _, known := testCards[id]; !known && !contains(unsupportedCards, id) {
 			return nil, missing("payment_method", id)
 		}
 		created, err := f.paymentMethod(id, customer, "payment_method")

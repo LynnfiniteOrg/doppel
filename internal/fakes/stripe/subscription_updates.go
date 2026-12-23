@@ -25,11 +25,11 @@ func (f *Fake) checkPayer(sub object, due int64) *apiError {
 		return fail(400, "invalid_request_error", "resource_missing", "",
 			"This customer has no attached payment source or default payment method. Please consider adding a default payment method.")
 	}
-	if code, declined := declines[pm]; declined {
-		return &apiError{status: 402, body: object{"error": object{"type": "card_error", "code": "card_declined",
-			"decline_code": code, "message": "Your card was declined."}}}
+	unpaid, err := f.firstPayment(pm, false)
+	if err != nil {
+		return err
 	}
-	return nil
+	return unpaid
 }
 
 func (f *Fake) payInvoice(sub, inv object, due int64) (func(), *apiError) {

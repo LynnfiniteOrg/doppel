@@ -61,8 +61,8 @@ func endpointParams(p object, create bool) (object, *apiError) {
 	} else if set {
 		out[hidden+"connect"] = connect
 	}
-	if version := str(p, "api_version"); version != "" && version != "2020-08-27" {
-		return nil, unsupportedValue("api_version", version)
+	if version := str(p, "api_version"); version != "" && !validAPIVersion(version) {
+		return nil, fail(400, "invalid_request_error", "", "api_version", fmt.Sprintf("Invalid Stripe API version: %s", version))
 	}
 	if d, ok := p["description"].(string); ok {
 		out["description"] = nullable(d)
@@ -142,7 +142,7 @@ func (f *Fake) eventRecipients(typ, account string) []endpointDelivery {
 	}
 	f.webhookMu.Unlock()
 	if len(endpoints) == 0 {
-		return []endpointDelivery{{url: fallback, secret: WebhookSecret, version: "doppel-fake"}}
+		return []endpointDelivery{{url: fallback, secret: WebhookSecret}}
 	}
 	var out []endpointDelivery
 	for i := len(endpoints) - 1; i >= 0; i-- {
@@ -155,11 +155,7 @@ func (f *Fake) eventRecipients(typ, account string) []endpointDelivery {
 			continue
 		}
 		u, _ := url.Parse(str(e, "url"))
-		version := str(e, "api_version")
-		if version == "" {
-			version = "2020-08-27"
-		}
-		out = append(out, endpointDelivery{url: base + u.RequestURI(), secret: str(e, hidden+"secret"), version: version})
+		out = append(out, endpointDelivery{url: base + u.RequestURI(), secret: str(e, hidden+"secret"), version: str(e, "api_version")})
 	}
 	return out
 }

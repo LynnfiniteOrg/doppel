@@ -96,7 +96,7 @@ var retrievable = map[string]string{
 func (f *Fake) getKind(kind, id string) (object, *apiError) {
 	obj, ok := f.data.Objects[id]
 	if !ok || obj["object"] != kind || !f.visible(obj) {
-		if kind == "payment_method" && strings.HasPrefix(id, "pm_card_") {
+		if _, known := testCards[id]; known && kind == "payment_method" {
 			return f.testPaymentMethod(id, nil), nil
 		}
 		return nil, missing(kind, id)
@@ -294,22 +294,17 @@ func (f *Fake) updateCustomer(id string, p map[string]any) (object, *apiError) {
 	return c, nil
 }
 
-var cards = map[string][2]string{
-	"pm_card_visa": {"visa", "4242"}, "pm_card_visa_debit": {"visa", "5556"},
-	"pm_card_mastercard": {"mastercard", "4444"}, "pm_card_amex": {"amex", "8431"},
-}
-
 func (f *Fake) testPaymentMethod(token string, customer any) object {
-	card, ok := cards[token]
+	card, ok := testCards[token]
 	if !ok {
-		card = [2]string{"visa", "0002"}
+		card = testCards["pm_card_visa_chargeDeclined"]
 	}
 	return object{
 		"id": token, "object": "payment_method", "type": "card", "created": f.now(), "livemode": false,
 		"customer": customer, "metadata": object{}, "allow_redisplay": "unspecified",
 		"billing_details": object{"address": nil, "email": nil, "name": nil, "phone": nil},
-		"card": object{"brand": card[0], "last4": card[1], "exp_month": int64(12), "exp_year": int64(f.clock().UTC().Year() + 3),
-			"funding": "credit", "country": "US", "fingerprint": "doppel" + card[1], "wallet": nil},
+		"card": object{"brand": card.brand, "last4": card.last4, "exp_month": int64(12), "exp_year": int64(f.clock().UTC().Year() + 3),
+			"funding": card.funding, "country": card.country, "fingerprint": "doppel" + card.last4, "wallet": nil},
 	}
 }
 
@@ -317,15 +312,18 @@ func (f *Fake) paymentMethod(pm, customer, param string) (object, *apiError) {
 	if obj, ok := f.data.Objects[pm]; ok && obj["object"] == "payment_method" {
 		return obj, nil
 	}
-	if !strings.HasPrefix(pm, "pm_card_") {
-		return nil, fail(400, "invalid_request_error", "resource_missing", param, fmt.Sprintf("No such PaymentMethod: '%s'", pm))
+	card, known := testCards[pm]
+	if !known {
+		return nil, unknownPaymentMethod(pm, param)
 	}
-	if code, declined := declines[pm]; declined {
-		return nil, &apiError{status: 402, body: object{"error": object{"type": "card_error", "code": "card_declined",
-			"decline_code": code, "message": "Your card was declined.", "param": param}}}
+	if card.declines() && !card.attachable {
+		failure := card.failure()
+		failure["param"] = param
+		return nil, &apiError{status: 402, body: object{"error": failure}}
 	}
 	obj := f.testPaymentMethod(pm, nullable(customer))
 	obj["id"] = f.newID("pm")
+	obj[cardToken] = pm
 	f.data.Objects[obj["id"].(string)] = obj
 	return obj, nil
 }
@@ -1020,6 +1018,8 @@ type subOptions struct {
 	metadata          object
 	description       string
 	cancelAtPeriodEnd bool
+	offSession        bool
+	mustPay           bool
 }
 
 func addInterval(t time.Time, interval string, count int64) time.Time {
@@ -1052,9 +1052,11 @@ func (f *Fake) createSubscription(p map[string]any) (object, *apiError) {
 	if err != nil {
 		return nil, err
 	}
-	if b, err := oneOf(p, "payment_behavior", "allow_incomplete", "default_incomplete", "error_if_incomplete", "pending_if_incomplete"); err != nil {
+	behavior, err := oneOf(p, "payment_behavior", "allow_incomplete", "default_incomplete", "error_if_incomplete", "pending_if_incomplete")
+	if err != nil {
 		return nil, err
-	} else if b == "default_incomplete" || b == "pending_if_incomplete" {
+	}
+	if b := behavior; b == "default_incomplete" || b == "pending_if_incomplete" {
 		return nil, unsupportedValue("payment_behavior", b)
 	}
 	if c, err := oneOf(p, "collection_method", "charge_automatically", "send_invoice"); err != nil {
@@ -1108,7 +1110,7 @@ func (f *Fake) createSubscription(p map[string]any) (object, *apiError) {
 		pm, defaultPM = obj["id"].(string), obj["id"].(string)
 	}
 	sub, _, err := f.newSubscription(customer, items, subOptions{trialDays: trial, pm: pm, defaultPM: defaultPM, metadata: metadata(p),
-		description: str(p, "description"), cancelAtPeriodEnd: cape})
+		description: str(p, "description"), cancelAtPeriodEnd: cape, offSession: offSession(p), mustPay: behavior == "error_if_incomplete"})
 	return sub, err
 }
 
@@ -1143,6 +1145,16 @@ func (f *Fake) newSubscription(customer string, items []subItem, o subOptions) (
 	if due > 0 && o.pm == "" {
 		return nil, nil, fail(400, "invalid_request_error", "resource_missing", "",
 			"This customer has no attached payment source or default payment method. Please consider adding a default payment method.")
+	}
+	var unpaid *apiError
+	if due > 0 {
+		var err *apiError
+		if unpaid, err = f.firstPayment(o.pm, o.offSession); err != nil {
+			return nil, nil, err
+		}
+		if unpaid != nil && o.mustPay {
+			return nil, nil, unpaid
+		}
 	}
 	start := f.clock().UTC()
 	end := addInterval(start, interval, count)
@@ -1187,16 +1199,23 @@ func (f *Fake) newSubscription(customer string, items []subItem, o subOptions) (
 	var pi object
 	if due > 0 {
 		created, err := f.createIntent(map[string]any{"amount": due, "currency": currency, "customer": customer,
-			"description": "Subscription creation"})
+			"description": "Subscription creation", "setup_future_usage": "off_session"})
 		if err != nil {
 			return nil, nil, err
 		}
 		pi = created
+		if unpaid != nil {
+			holdInvoice(sub, inv, pi)
+		}
 		inv["payment_intent"] = pi["id"]
 	}
 	f.emit("customer.subscription.created", sub)
 	if pi != nil {
-		if _, err := f.confirmIntent(pi["id"].(string), map[string]any{"payment_method": o.pm}); err != nil {
+		_, err := f.confirmIntent(pi["id"].(string), map[string]any{"payment_method": o.pm, "off_session": o.offSession})
+		if unpaid != nil {
+			return sub, inv, nil
+		}
+		if err != nil {
 			return nil, nil, err
 		}
 		inv["charge"] = f.data.Objects[pi["id"].(string)]["latest_charge"]
@@ -1668,6 +1687,13 @@ func (f *Fake) serveHosted(w http.ResponseWriter, r *http.Request, recorded chan
 		body := writeJSON(w, apiErr.status, apiErr.body)
 		call.Status = apiErr.status
 		call.Response = record.Body("application/json", body)
+	} else if location == "" {
+		body := "<!DOCTYPE html><html><head><title>3D Secure</title></head><body><p>Authentication finished. This payment has no return_url to go back to.</p></body></html>"
+		w.Header().Set("Content-Type", "text/html; charset=utf-8")
+		w.Header().Set("Doppel-Service", "fake stripe")
+		w.Write([]byte(body))
+		call.Status = http.StatusOK
+		call.Response = body
 	} else {
 		w.Header().Set("Location", location)
 		w.Header().Set("Doppel-Service", "fake stripe")
@@ -1686,6 +1712,8 @@ func hostedPage(path string) (page, id string, ok bool) {
 		return "pay", parts[1], true
 	case len(parts) == 3 && parts[0] == "checkout" && strings.HasPrefix(parts[1], "cs_") && parts[2] == "cancel":
 		return "cancel", parts[1], true
+	case len(parts) == 2 && parts[0] == "3d_secure" && strings.HasPrefix(parts[1], "pi_"):
+		return "3ds", parts[1], true
 	case len(parts) == 2 && parts[0] == "billing_portal" && strings.HasPrefix(parts[1], "bps_"):
 		return "portal", parts[1], true
 	}
@@ -1695,6 +1723,9 @@ func hostedPage(path string) (page, id string, ok bool) {
 func (f *Fake) hosted(method, page, id string, q url.Values) (string, *apiError) {
 	if method != "GET" {
 		return "", fail(405, "invalid_request_error", "", "", "doppel's fake Stripe hosted pages answer GET only")
+	}
+	if page == "3ds" {
+		return f.authenticate(id, q)
 	}
 	if page == "portal" {
 		s, err := f.getKind("billing_portal.session", id)
