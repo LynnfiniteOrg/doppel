@@ -1,6 +1,7 @@
 package e2e
 
 import (
+	"encoding/json"
 	"os"
 	"path/filepath"
 	"strings"
@@ -110,8 +111,51 @@ func TestCheckSaysWhenOneSecondIsNotTested(t *testing.T) {
 			}
 			return dir
 		}
-		if c := sameSecondEnv(t, stepped("")).check(0, "--code", stepped("tie"), "--scenario", "tie"); c.StillClock != nil || len(c.Forks) != 2 {
-			t.Fatalf("a clock_step in doppel.json must be the only clock: %+v %v", c.StillClock, c.Forks)
+		if c := sameSecondEnv(t, stepped("")).check(0, "--code", stepped("tie"), "--scenario", "tie"); c.StillClock == nil || c.StillClock.Compared || c.StillClock.Reason != "clock_step is set" || len(c.Forks) != 2 || len(c.Warnings) != 0 {
+			t.Fatalf("a clock_step in doppel.json must be the only clock, and the check must say so: %+v %v", c.StillClock, c.Forks)
+		}
+		if got, code := sameSecondEnv(t, stepped("")).checkText("--code", stepped(""), "--scenario", "tie"); code != 0 || !strings.Contains(got, "same-second check: not run, because doppel.json sets clock_step") {
+			t.Fatalf("exit %d: %s", code, got)
 		}
 	})
+}
+
+func TestCheckKeepsItsVerdictWhenAStillRunFails(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		bug, warning, failure string
+		exit                  int
+	}{
+		{bug: "wait", exit: 0, warning: "(branch: it was stopped because a run had not finished after"},
+		{bug: "wait+changed", exit: 1, warning: "(branch: it was stopped because a run had not finished after"},
+		{bug: "boot", exit: 2, failure: "the branch run with the clock standing still failed"},
+		{bug: "boot+changed", exit: 1, warning: "not tested, because the branch run with the clock standing still failed"},
+		{bug: "reboot", exit: 2, failure: "while confirming a difference seen with the clock standing still"},
+		{bug: "reboot+changed", exit: 1},
+	} {
+		t.Run(tc.bug, func(t *testing.T) {
+			e := sameSecondEnv(t, sameSecondApp(t, ""))
+			out, code := e.doppel("check", "--code", sameSecondApp(t, tc.bug), "--scenario", "tie")
+			if code != tc.exit {
+				t.Fatalf("exit %d, want %d: %s", code, tc.exit, out)
+			}
+			var c checkOut
+			if code == 2 {
+				var failed failedCheckOut
+				if err := json.Unmarshal(out, &failed); err != nil || !strings.Contains(failed.Error.Message, tc.failure) {
+					t.Fatalf("want %q in the error: %s", tc.failure, out)
+				}
+				return
+			}
+			if err := json.Unmarshal(out, &c); err != nil {
+				t.Fatal(err)
+			}
+			if c.Changed != (tc.exit == 1) || len(c.Diff.Responses) != tc.exit || !strings.Contains(strings.Join(c.Warnings, "\n"), tc.warning) {
+				t.Fatalf("want the normal runs' verdict and %q: %v %+v", tc.warning, c.Warnings, c.Diff)
+			}
+			if tc.warning != "" && (c.StillClock == nil || c.StillClock.Compared || c.StillClock.Reason == "") {
+				t.Fatalf("the JSON must say same-second bugs were not tested: %+v", c.StillClock)
+			}
+		})
+	}
 }

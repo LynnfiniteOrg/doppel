@@ -2,7 +2,6 @@ package engine
 
 import (
 	"context"
-	"errors"
 	"fmt"
 	"slices"
 	"strings"
@@ -22,6 +21,7 @@ type StillClock struct {
 	Compared       bool       `json:"compared"`
 	Base           *RunResult `json:"base"`
 	Branch         *RunResult `json:"branch"`
+	Reason         string     `json:"reason,omitempty"`
 	Runs           int        `json:"runs"`
 	Differences    int        `json:"differences"`
 	OutcomeChanged bool       `json:"outcome_changed,omitempty"`
@@ -34,6 +34,8 @@ type stillSide struct {
 	run  *RunResult
 	dump preparedFork
 	err  error
+
+	stopped bool
 }
 
 type stillPair struct{ base, branch stillSide }
@@ -63,8 +65,12 @@ func OutcomeDifference(base, branch *RunResult, still *StillClock) *diff.Finding
 	return diff.ScenarioDifference(base.OK, base.ExitCode, branch.OK, branch.ExitCode)
 }
 
-func stillClockApplies(base, branch *config.Config) bool {
-	return !base.ClockStepSet && !branch.ClockStepSet && base.ClockStep.Duration > 0 && branch.ClockStep.Duration > 0
+const ClockStepSet = "clock_step is set"
+
+func stillClockApplies(base, branch *config.Config) (run, skipped bool) {
+	steps := base.ClockStep.Duration > 0 || branch.ClockStep.Duration > 0
+	set := base.ClockStepSet || branch.ClockStepSet
+	return steps && !set, steps && set
 }
 
 func (p *Project) startStillRuns(parent context.Context, cr *checkRun, request string, names checkFork, hooks *diskHooks) *stillRuns {
@@ -86,6 +92,7 @@ func (r *stillRuns) start(pairs int) {
 		r.pairs = append(r.pairs, pair)
 		execute := func(s *stillSide, code string, co *checkout) func() {
 			return func() {
+				defer func() { s.stopped = s.err != nil && r.ctx.Err() != nil }()
 				s.dump.keep = r.cr.o.Keep
 				if s.fork, s.err = r.p.forkBuildOf(r.ctx, r.cr.snap, s.name); s.err != nil {
 					return
@@ -138,11 +145,11 @@ func (r *stillRuns) untilCut() time.Duration {
 
 func (r *stillRuns) track(hooks *diskHooks) *diskHooks {
 	return &diskHooks{
-		enterRun: func(fork, forkPath, tempDir string) {
+		enterRun: hooks.enterRun,
+		appTurn: func(fork string) {
 			r.mu.Lock()
 			r.running[fork] = time.Now()
 			r.mu.Unlock()
-			hooks.enterRun(fork, forkPath, tempDir)
 		},
 		leaveRun: func(fork string) {
 			r.mu.Lock()
@@ -155,25 +162,33 @@ func (r *stillRuns) track(hooks *diskHooks) *diskHooks {
 }
 
 func (r *stillRuns) reason(side *stillSide) string {
-	if r.cut && errors.Is(side.err, context.Canceled) {
+	if side.stopped {
 		return fmt.Sprintf("it was stopped because a run had not finished after %s", r.limit.Round(time.Second))
 	}
 	return checkError(side.err).Message
 }
 
-func (r *stillRuns) failure(pairs []*stillPair) error {
-	for _, pair := range pairs {
+func (r *stillRuns) unfinished() (stopped string, crash error) {
+	for _, pair := range r.pairs {
 		for _, side := range []struct {
 			name string
 			run  *stillSide
 		}{{"base", &pair.base}, {"branch", &pair.branch}} {
-			if side.run.err != nil {
-				return &Error{Code: checkError(side.run.err).Code, Message: fmt.Sprintf("the %s run with the clock standing still failed: %s", side.name, r.reason(side.run))}
+			switch {
+			case side.run.err == nil:
+			case side.run.stopped:
+				if stopped == "" {
+					stopped = side.name + ": " + r.reason(side.run)
+				}
+			case crash == nil:
+				crash = &Error{Code: checkError(side.run.err).Code, Message: fmt.Sprintf("the %s run with the clock standing still failed: %s", side.name, r.reason(side.run))}
 			}
 		}
 	}
-	return nil
+	return stopped, crash
 }
+
+func (c *StillClock) notTested(reason string) { c.Compared, c.Reason = false, reason }
 
 func (r *stillRuns) compare(base, branch *stillSide, control *stillSide) (*diff.Report, error) {
 	dumps, learnFrom := map[string]preparedFork{base.name: base.dump, branch.name: branch.dump}, ""
@@ -199,13 +214,21 @@ func (r *stillRuns) settle(s *ScenarioCheckResult, known []*diff.Report, uncontr
 	first := r.pairs[0]
 	if first.base.err != nil && first.branch.err != nil {
 		s.StillClock = &StillClock{Runs: 1}
+		s.StillClock.notTested("neither run finished")
 		return nil, []string{fmt.Sprintf("scenario %q: bugs that need two requests in the same second were not tested, because neither checkout got through the scenario with the clock standing still (base: %s; branch: %s).", s.Name, r.reason(&first.base), r.reason(&first.branch))}, nil
 	}
-	if err := r.failure(r.pairs); err != nil {
-		return nil, nil, err
-	}
 	s.StillClock = &StillClock{Base: first.base.run, Branch: first.branch.run, Runs: 1}
+	stopped, crash := r.unfinished()
+	if crash != nil {
+		s.StillClock.notTested("a run failed")
+		return nil, nil, crash
+	}
+	if stopped != "" {
+		s.StillClock.notTested("a run did not finish")
+		return nil, []string{fmt.Sprintf("scenario %q: bugs that need two requests in the same second were not tested, because one checkout did not get through the scenario with the clock standing still (%s).", s.Name, stopped)}, nil
+	}
 	if !first.base.run.OK && !first.branch.run.OK {
+		s.StillClock.notTested("the scenario failed in both checkouts")
 		return nil, []string{fmt.Sprintf("scenario %q: bugs that need two requests in the same second were not tested, because with the clock standing still the scenario fails in both checkouts (base: %s, branch: %s).", s.Name, outcomeText(first.base.run), outcomeText(first.branch.run))}, nil
 	}
 	s.StillClock.Compared = true
@@ -229,8 +252,16 @@ func (r *stillRuns) settle(s *ScenarioCheckResult, known []*diff.Report, uncontr
 	r.start(stillRunsToConfirm - 1)
 	r.wait()
 	s.StillClock.Runs = len(r.pairs)
-	if err := r.failure(r.pairs); err != nil {
+	if err := r.parent.Err(); err != nil {
 		return nil, nil, err
+	}
+	if stopped, crash = r.unfinished(); stopped != "" || crash != nil {
+		seen := topTexts(fresh, outcome)
+		s.StillClock.notTested("a difference could not be confirmed")
+		if crash != nil {
+			return nil, nil, &Error{Code: checkError(crash).Code, Message: fmt.Sprintf("%s (while confirming a difference seen with the clock standing still: %s)", crash.Error(), seen)}
+		}
+		return nil, []string{fmt.Sprintf("scenario %q: a difference seen with the clock standing still could not be confirmed, so it was not counted as a change: %s. A run that repeats it did not finish (%s).", s.Name, seen, stopped)}, nil
 	}
 	var all []*diff.Report
 	for i, a := range r.pairs {
@@ -251,20 +282,28 @@ func (r *stillRuns) settle(s *ScenarioCheckResult, known []*diff.Report, uncontr
 	s.StillClock.Differences = len(found.Findings())
 	unsettled := all[0].Elsewhere(append(known, found)...)
 	s.StillClock.Unconfirmed = len(unsettled.Findings())
-	var varied []string
-	if s.StillClock.Unconfirmed > 0 {
-		for _, item := range unsettled.Summary.Top {
-			varied = append(varied, item.Text)
-		}
-	}
-	if outcome && !s.StillClock.OutcomeChanged {
-		varied = append(varied, "how the scenario ended")
+	outcomeVaried := outcome && !s.StillClock.OutcomeChanged
+	varied := topTexts(unsettled, outcomeVaried)
+	if outcomeVaried {
 		s.StillClock.Unconfirmed++
 	}
-	if len(varied) > 0 {
-		warnings = append(warnings, fmt.Sprintf("scenario %q: with the clock standing still, results varied between runs of the same code, so this was not counted as a change: %s. Requests that overlap can cause this, and so can a bug that shows only some of the time.", s.Name, strings.Join(varied, "; ")))
+	if varied != "" {
+		warnings = append(warnings, fmt.Sprintf("scenario %q: with the clock standing still, results varied between runs of the same code, so this was not counted as a change: %s. Requests that overlap can cause this, and so can a bug that shows only some of the time.", s.Name, varied))
 	}
 	return found, warnings, nil
+}
+
+func topTexts(r *diff.Report, outcome bool) string {
+	var texts []string
+	if !r.Equal {
+		for _, item := range r.Summary.Top {
+			texts = append(texts, item.Text)
+		}
+	}
+	if outcome {
+		texts = append(texts, "how the scenario ended")
+	}
+	return strings.Join(texts, "; ")
 }
 
 func (r *stillRuns) stop(s *ScenarioCheckResult, out *scenarioOutcome, disks *diskTracker) {
@@ -292,7 +331,11 @@ func (p *Project) addStillClock(still *stillRuns, ran time.Duration, s *Scenario
 	found, warnings, err := still.settle(s, known, uncontrolled)
 	*runMS += time.Since(start).Milliseconds()
 	if err != nil {
-		return err
+		if still.parent.Err() != nil {
+			return err
+		}
+		out.stillErr = err
+		return nil
 	}
 	out.warnings = append(out.warnings, warnings...)
 	s.Diff.Warnings = append(s.Diff.Warnings, warnings...)

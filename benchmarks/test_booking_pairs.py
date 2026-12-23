@@ -28,6 +28,7 @@ class BookingPairsTests(unittest.TestCase):
         self.assertEqual(pairs.refund_trial("bin", "app", "app", "store", set()), {"wall_ms": 3, "saved_ms": 1})
         self.assertEqual(cli.call_args_list[1].args[3:], (["diff", "a", "b"], 0))
         self.assertEqual(cli.call_args_list[2].args[3], ["rm", "a", "b"])
+        self.assertEqual(pairs.fork_count({"still_clock": {"compared": True}}), 4)
         # A saved comparison that loses a change must fail even if check found it.
         with self.assertRaisesRegex(ValueError, "saved"):
             pairs.refund_trial("bin", "app", "altered", "store", set())

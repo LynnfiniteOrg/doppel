@@ -245,7 +245,7 @@ when `--config` selects a custom name. Copy the config and referenced scripts in
 both directories and install dependencies in both. Inspect `summary` and `diff` for
 changes. With `--expect`, inspect `expectations.unexpected` and `expectations.unmet`.
 
-`doppel check --code dir [--base dir] [--snapshot name] [--scenario s|all]... [--parallel N] [--max-concurrent-runs N] [--keep] [--expect file.json] [--allow-stale] [--control[=auto|always|off]] [--format text|markdown] [--json]`. Auto-rebuilds stale snapshots unless `--allow-stale` is set (fails on stale `--record` HTTP cassettes without `--allow-stale`), creates/claims isolated forks, runs base and branch code, and diffs them (reporting top-level & per-scenario `summary`, `coverage`, and `cost`). With `DOPPEL_EPHEMERAL_DIR` set, SQLite forks of a check without `--keep` can live in that directory instead of the store ([RAM-backed check forks](performance.md#ram-backed-check-forks)). Exit `0` unchanged/as expected, `1` behavior changed/unexpected, `2` failure.
+`doppel check --code dir [--base dir] [--snapshot name] [--scenario s|all]... [--parallel N] [--max-concurrent-runs N] [--keep] [--expect file.json] [--allow-stale] [--control[=auto|always|off]] [--format text|markdown] [--json]`. Auto-rebuilds stale snapshots unless `--allow-stale` is set (fails on stale `--record` HTTP cassettes without `--allow-stale`), creates/claims isolated forks, runs base and branch code, runs both again [with the clock standing still](config.md#requests-in-the-same-second) unless `clock_step` is set, and diffs them (reporting top-level & per-scenario `summary`, `coverage`, and `cost`). With `DOPPEL_EPHEMERAL_DIR` set, SQLite forks of a check without `--keep` can live in that directory instead of the store ([RAM-backed check forks](performance.md#ram-backed-check-forks)). Exit `0` unchanged/as expected, `1` behavior changed/unexpected, `2` failure.
 
 **When a scenario fails.** A run fails when the scenario's exit code isn't the expected one (0, or [`exit_code`](config.md#a-scenario-that-should-fail)) or the app dies during it.
 
@@ -258,6 +258,8 @@ changes. With `--expect`, inspect `expectations.unexpected` and `expectations.un
 | Base and control ended differently, but base and branch match | `0` | A warning |
 | Every response from the app was an error (400 or above) on both sides | `0` | A warning with the first request, because a script can test errors on purpose. A `replay` lists the statuses it expects, so it gets none. |
 | Requests were sent, but none reached the app on either side | `0` | A warning that their URLs left out the path in `DOPPEL_APP_URL` |
+| Neither side got through [with the clock standing still](config.md#requests-in-the-same-second), or a run there took too long | unchanged | A warning that same-second bugs were not tested |
+| The app or setup broke on one side only, with the clock standing still | `2`, or `1` if the normal runs differ | The error, or a warning beside the difference |
 | Requests with one login worked, then got `401` on both sides | `0` | A warning that the [login may have expired](config.md#a-clock-that-steps) |
 
 `--expect` can approve a `scenario` difference, but never `scenario_failed` or `control_failed`. With several scenarios, one that couldn't be compared makes the whole check exit `2`, and the others keep their own results. `doppel diff` compares whatever the saved forks hold, so it only warns when a fork's scenario failed.

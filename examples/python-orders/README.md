@@ -5,7 +5,7 @@ A small pure-stdlib Python 3 order-processing app used to exercise doppel's Pyth
 | Feature | Layer it tests |
 |---|---|
 | SQLite database (`orders.db`) | Snapshot and fork |
-| `clock` + `clock_step` | Deterministic advancing timestamps in Python and Stripe webhooks |
+| `clock` and its default one-second step | Deterministic advancing timestamps in Python and Stripe webhooks |
 | Seeded `uuid4`, `secrets`, `PYTHONHASHSEED`, fixed `os.getpid()` | Deterministic IDs, hashes, signer child process, and `email.utils.make_msgid()` without `--control` |
 | Request streams & per-file streams | Isolating extra random draws to their request/file |
 | Child subprocess (`app/sign.py`) | Separate deterministic child seed and fixed PPID/PID |

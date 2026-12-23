@@ -32,7 +32,7 @@ doppel --config "$BASE/doppel.json" check --code ../agent-1 --scenario all --jso
 When many coding agents share one host, pre-warm forks and cap machine-wide concurrency so checks
 don't contend on CPU, ports or Postgres shared memory:
 
-- Set `pool.size` (or `DOPPEL_POOL_SIZE`) or run `doppel pool warm --size N` after snapshotting so
+- Set `pool.size` (or `DOPPEL_POOL_SIZE`; a check of one scenario uses four forks) or run `doppel pool warm --size N` after snapshotting so
   each `check` claims ready forks atomically instead of copying snapshot state on demand.
 - Set `limits.max_concurrent_runs` (or `DOPPEL_MAX_CONCURRENT_RUNS` / `--max-concurrent-runs`) so
   concurrent `run` and `check` invocations queue cleanly without thrashing the machine.

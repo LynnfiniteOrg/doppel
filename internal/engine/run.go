@@ -671,6 +671,9 @@ func (p *Project) runSession(ctx context.Context, c *config.Config, fork *ForkMe
 		return err
 	}
 	defer appDone()
+	if hooks != nil && hooks.appTurn != nil {
+		hooks.appTurn(fork.Name)
+	}
 
 	port, url, release, err := appURL()
 	if err != nil {

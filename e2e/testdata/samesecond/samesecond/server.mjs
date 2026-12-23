@@ -5,14 +5,24 @@
 // - limit: the limit is 4 a second instead of 2.
 // - strict: the limit is 1 a second instead of 2, which fails the scenario that needs 2.
 // - once: like tie, but only in the first run of this checkout that hits it.
+// - wait: a request waits for the clock to pass the first note's time.
+// - boot: the app doesn't start when the clock stands still.
+// - reboot: like tie, and the app starts only once when the clock stands still.
+//
+// Adding "+changed" also picks the wrong note whatever the clock does.
 import { existsSync, writeFileSync } from "node:fs";
 import { createServer } from "node:http";
 import { DatabaseSync } from "node:sqlite";
 
 const bug = "";
+const changed = bug.endsWith("+changed");
+const planted = bug.replace("+changed", "");
+const clockStands = !process.env.DOPPEL_CLOCK_STEP_MS;
+if (clockStands && (planted === "boot" || (planted === "reboot" && existsSync("samesecond/ran")))) process.exit(9);
+if (clockStands && planted === "reboot") writeFileSync("samesecond/ran", "");
 const db = new DatabaseSync(process.env.DATABASE_PATH);
 db.exec("CREATE TABLE IF NOT EXISTS notes (id INTEGER PRIMARY KEY, body TEXT, created_at TEXT)");
-const allowed = { limit: 4, strict: 1 }[bug] ?? 2;
+const allowed = { limit: 4, strict: 1 }[planted] ?? 2;
 const cache = new Map();
 let window = { start: 0, n: 0 };
 let expires = 0;
@@ -40,9 +50,11 @@ createServer(async (req, res) => {
       db.prepare("INSERT INTO notes (body, created_at) VALUES (?, ?)").run(body, new Date(now).toISOString());
       return send(201, {});
     case "/newest":
-      return send(200, { newest: newest(bug === "tie" || (bug === "once" && firstRun()) ? "ASC" : "DESC") });
+      if (planted === "wait") while (Date.now() <= Date.parse(db.prepare("SELECT created_at FROM notes").get().created_at)) await new Promise((r) => setTimeout(r, 20));
+      if (changed) return send(200, { newest: "none" });
+      return send(200, { newest: newest(planted === "tie" || planted === "reboot" || (planted === "once" && firstRun()) ? "ASC" : "DESC") });
     case "/total": {
-      const key = bug === "cache" ? "total" : body;
+      const key = planted === "cache" ? "total" : body;
       const hit = cache.get(key);
       if (hit && now - hit.at < 1000) return send(200, hit.value);
       cache.set(key, { at: now, value: { user: body } });

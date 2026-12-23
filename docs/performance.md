@@ -45,8 +45,8 @@ Allow several GiB of free memory and disk for the large release build. It seeds 
 Each pair runs both binaries in turn, reversing their order each time. Both use the same Booking app, prepared provider bundle, default scenario and `--control=off`. Early scenario startup is disabled for release compatibility. Each build gets its own empty store per pair and runs three full CLI checks.
 
 1. **Cold** builds the snapshot as part of the check. This measures a fresh store with normal OS caching.
-2. **Warm** reuses that snapshot and creates two fresh forks.
-3. **Pooled** prepares two forks with `pool warm` and consumes both. The report shows the check alone, pool preparation and their sum for each sample.
+2. **Warm** reuses that snapshot and creates fresh forks.
+3. **Pooled** prepares two forks with `pool warm` and consumes both. A build that also checks with the [second clock](#the-second-clock) copies its other two forks. The report shows the check alone, pool preparation and their sum for each sample.
 
 The runner checks table counts, snapshot hashes, fresh forks, unchanged output, calls and coverage. Both builds must detect a missing refund during the excluded warmup pair. Each JSON report keeps that pair separately and gives the median, minimum and maximum of five measured pairs. Speedup is the release median divided by the candidate median. The 10× target is one tenth of the release median for the same workload and mode.
 
@@ -193,6 +193,25 @@ Keep the app version, dependency lockfile, database, seed, runtime and scenario 
 When a single check fingerprints large inputs several times, doppel keeps up to 40 MiB of input data in memory. It rereads the file and compares every byte before reusing a digest. Changed inputs, files smaller than 1 MiB, files beyond that memory limit and operations with a scanning budget use the ordinary streaming hash. No digest is shared between commands.
 
 See [reading saved state](cli.md#reading-saved-state) for cache eligibility and fallback behavior. The benchmark scripts use synthetic data. The timings are workload specific.
+
+## The second clock
+
+By default `check` runs each scenario on both sides twice at once, with the clock moving and [standing still](config.md#requests-in-the-same-second). When only the second pair differs, it runs that pair twice more to be sure. Medians of 12 checks (8 threads) and 8 checks (4 threads) on a Ryzen 7 3800X under Linux, before and after this was added:
+
+| Check of unchanged code | 8 threads | 4 threads |
+|---|---|---|
+| Small Node app, SQLite | 319 → 386 ms | 253 → 356 ms |
+| Booking, SQLite | 321 → 426 ms | 366 → 605 ms |
+| Booking, two scenarios | 411 → 672 ms | 603 → 1192 ms |
+| Booking, PostgreSQL | 469 → 630 ms | 594 → 983 ms |
+
+| Check that finds a same-second bug | 8 threads | 4 threads |
+|---|---|---|
+| Booking, SQLite | 316 → 798 ms | 378 → 1198 ms |
+| Booking, PostgreSQL | 471 → 1224 ms | 587 → 1901 ms |
+| App that waits 3 s to start | not measured | 3258 → 6683 ms |
+
+An app that spends its time waiting costs little extra when nothing differs. On a machine whose processors are already busy, expect up to twice the time. Commands in `run.setup` take turns in a checkout, so they run twice as often too. To go back to one clock, set `clock_step`.
 
 ## RAM-backed check forks
 

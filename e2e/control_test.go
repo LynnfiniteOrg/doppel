@@ -279,6 +279,7 @@ func TestCheckKeepsForksWhenControlFails(t *testing.T) {
 		t.Fatal(err)
 	}
 	cfg["run"] = map[string]any{"setup": [][]string{{"node", "-e", `require("node:fs").writeFileSync("ran-once", "", { flag: "wx" })`}}}
+	cfg["clock_step"] = "1s"
 	if data, err = json.Marshal(cfg); err != nil {
 		t.Fatal(err)
 	}

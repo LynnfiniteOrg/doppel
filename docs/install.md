@@ -86,6 +86,17 @@ directory for the retry.
 
 ### When upgrading changes results
 
+**`check` now also tests requests that land in the same second**, unless
+`doppel.json` sets `clock_step`. It runs each scenario a second time on both
+sides [with the clock standing still](config.md#requests-in-the-same-second), so:
+
+- A check can report a bug that it used to miss. Those are marked "only when
+  requests share the same second".
+- A check takes longer and makes four forks per scenario instead of two. If you
+  warm a pool, double its size.
+- If your `doppel.json` sets `clock_step` to `"1s"` only because that is the
+  default, remove it to get these runs.
+
 **The clock now moves one second per request by default.** It used to stay
 fixed unless `clock_step` was set, which could hide a change to code that
 reads the newest row. In a project without `clock_step`, setting only

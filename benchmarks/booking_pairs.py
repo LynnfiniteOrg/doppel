@@ -15,6 +15,10 @@ import bench
 MODES = ("cold", "warm", "pooled")
 
 
+def fork_count(check):
+    return 4 if (check.get("still_clock") or {}).get("compared") else 2
+
+
 def trial(binary, app, store, mode, forks):
     prep = 0
     if mode == "pooled":
@@ -25,7 +29,7 @@ def trial(binary, app, store, mode, forks):
                                                  "--control=off"], timeout=900)
     apps.validate(result, False, "default", cold=mode == "cold")
     cost = result["cost"]
-    if (cost["forks_created"] != 2 or cost.get("pooled_forks", 0) != (2 if mode == "pooled" else 0)
+    if (cost["forks_created"] != fork_count(result) or cost.get("pooled_forks", 0) != (2 if mode == "pooled" else 0)
             or result["kept"] or not result["diff"]["equal"]):
         raise ValueError(f"Unexpected {mode} comparison or fork count")
     observed = {}
@@ -113,8 +117,8 @@ def refund_trial(binary, app, code, store, forks):
     wall, check = bench.cli(binary, app, store, ["check", "--code", code, "--scenario", "default",
                                                "--control=off", "--keep"], int(changed), timeout=900)
     apps.validate(check, False, "default", changed)
-    if not check["kept"] or check["cost"]["forks_created"] != 2 or check["cost"].get("pooled_forks"):
-        raise ValueError("Expected two fresh, retained forks")
+    if not check["kept"] or check["cost"]["forks_created"] != fork_count(check) or check["cost"].get("pooled_forks"):
+        raise ValueError("Expected fresh, retained forks")
     names = []
     for side in ("base", "branch"):
         arm = check[side]
@@ -125,8 +129,8 @@ def refund_trial(binary, app, code, store, forks):
     saved_ms, saved = bench.cli(binary, app, store, ["diff", *names], int(changed), timeout=900)
     if [saved["a"], saved["b"]] != names or not apps.booking_diff_ok(saved, changed):
         raise ValueError("Unexpected saved Booking comparison")
-    # Bound disk use to one pair of forks in this disposable store.
-    bench.cli(binary, app, store, ["rm", *names])
+    # Bound disk use to one check's forks in this disposable store.
+    bench.cli(binary, app, store, ["rm", *check.get("forks", names)])
     return {"wall_ms": wall, "saved_ms": saved_ms}
 
 

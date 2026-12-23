@@ -312,7 +312,7 @@ func scenarioVerdict(s engine.ScenarioCheckResult) string {
 func stillClockCaveat(scenarios []engine.ScenarioCheckResult) string {
 	varied := false
 	for _, s := range scenarios {
-		if s.StillClock != nil && !s.StillClock.Compared {
+		if s.StillClock != nil && !s.StillClock.Compared && s.StillClock.Reason != engine.ClockStepSet {
 			return ", but same-second bugs were NOT tested"
 		}
 		varied = varied || s.StillClock != nil && s.StillClock.Unconfirmed > 0
@@ -394,8 +394,10 @@ func stillClockSummary(v checkView) string {
 		n++
 	}
 	switch {
+	case v.still.Reason == engine.ClockStepSet:
+		return "same-second check: not run, because doppel.json sets clock_step, so same-second bugs were not tested"
 	case !v.still.Compared:
-		return ran + ", but the scenario did not get through on either; same-second bugs were not tested"
+		return ran + ", but " + v.still.Reason + "; same-second bugs were not tested"
 	case n > 0:
 		return fmt.Sprintf("%s; %d more %s (marked below)", ran, n, pluralForm(n, "difference", "differences"))
 	case v.still.Unconfirmed > 0:

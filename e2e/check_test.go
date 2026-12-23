@@ -30,10 +30,11 @@ type checkOut struct {
 }
 
 type stillClockOut struct {
-	Compared    bool `json:"compared"`
-	Runs        int  `json:"runs"`
-	Differences int  `json:"differences"`
-	Unconfirmed int  `json:"unconfirmed"`
+	Compared    bool   `json:"compared"`
+	Runs        int    `json:"runs"`
+	Differences int    `json:"differences"`
+	Unconfirmed int    `json:"unconfirmed"`
+	Reason      string `json:"reason"`
 }
 
 type scenarioCheckOut struct {
