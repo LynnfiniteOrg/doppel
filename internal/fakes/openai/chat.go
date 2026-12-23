@@ -133,6 +133,9 @@ func chatRequest(m object) (*llm.Request, int, *apiError) {
 			if name == "" {
 				return nil, 0, invalid(fmt.Sprintf("tools[%d].function.name", i), "Missing required parameter: 'tools[%d].function.name'.", i)
 			}
+			if e := checkStrict(model, fn["strict"], fn["parameters"], fmt.Sprintf("function '%s'", name), fmt.Sprintf("tools[%d].function.parameters", i)); e != nil {
+				return nil, 0, e
+			}
 			req.Tools = append(req.Tools, llm.Tool{Name: name, Schema: schemaOf(fn["parameters"])})
 		}
 	}
@@ -165,8 +168,12 @@ func chatRequest(m object) (*llm.Request, int, *apiError) {
 			req.Format.Kind = "json_object"
 		case "json_schema":
 			js, _ := rf["json_schema"].(map[string]any)
-			if name, _ := js["name"].(string); name == "" {
+			name, _ := js["name"].(string)
+			if name == "" {
 				return nil, 0, invalid("response_format.json_schema.name", "Missing required parameter: 'response_format.json_schema.name'.")
+			}
+			if e := checkStrict(model, js["strict"], js["schema"], fmt.Sprintf("response_format '%s'", name), "response_format"); e != nil {
+				return nil, 0, e
 			}
 			req.Format = llm.Format{Kind: "json_schema", Schema: schemaOf(js["schema"])}
 		default:

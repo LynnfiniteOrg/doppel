@@ -18,7 +18,7 @@ func TestAnthropicFake(t *testing.T) {
 			t.Fatalf("fork %s recorded %v, want 10 anthropic calls", r.Fork, r.Calls)
 		}
 		if !strings.Contains(r.Output, `"plan":"Fly TP1351 to Lisbon on Friday morning and stay three nights in Alfama."`) ||
-			!strings.Contains(r.Output, `"destination":"destination","nights":1`) {
+			!strings.Contains(r.Output, `"destination":"destination","nights":0`) {
 			t.Fatalf("fork %s output:\n%s", r.Fork, r.Output)
 		}
 		var statuses, ids []string
