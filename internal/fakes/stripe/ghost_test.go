@@ -19,7 +19,7 @@ func (h *harness) ghostCheckout(price string, extra ...string) map[string]any {
 }
 
 func TestGhostCustomerSubscriptions(t *testing.T) {
-	h := newHarness(t, t.TempDir())
+	h := ghostHarness(t, t.TempDir())
 	_, plus := h.seedPlans()
 	s := h.ok("POST", "/v1/checkout/sessions", "mode", "subscription", "line_items[0][price]", plus["id"].(string),
 		"line_items[0][quantity]", "1", "success_url", "http://ghost.test/ok", "customer_email", "ada@example.com")
@@ -91,7 +91,7 @@ func TestGhostCustomerSubscriptions(t *testing.T) {
 }
 
 func TestGhostPortalConfiguration(t *testing.T) {
-	h := newHarness(t, t.TempDir())
+	h := ghostHarness(t, t.TempDir())
 	ghostFeatures := []string{"features[invoice_history][enabled]", "true", "features[payment_method_update][enabled]", "true",
 		"features[subscription_cancel][enabled]", "false", "default_return_url", "http://ghost.test/"}
 	created := h.ok("POST", "/v1/billing_portal/configurations",

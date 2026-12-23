@@ -208,6 +208,7 @@ func TestThreeDSecureWithNobodyThere(t *testing.T) {
 
 func TestSubscriptionWaitsForItsFirstPayment(t *testing.T) {
 	h := newHarness(t, t.TempDir())
+	h.version = "2024-06-20"
 	base, plus := h.seedPlans()
 	_ = base
 	h.takeEvents()

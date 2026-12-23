@@ -115,18 +115,35 @@ func TestStripeVersionUpgrade(t *testing.T) {
 	if out, code := e.checkText("--code", upgraded(""), "--format=text"); code != 0 || strings.Contains(out, note) {
 		t.Fatalf("the same version: exit %d\n%s", code, out)
 	}
-	bug := fixtureApp(t, "billing", "billing/server.mjs", `plus: "plus_monthly"`, `plus: "base_monthly"`)
-	server := filepath.Join(bug, "billing", "server.mjs")
-	b, err := os.ReadFile(server)
-	if err != nil {
-		t.Fatal(err)
+	edited := func(edits ...string) string {
+		app := upgraded("")
+		server := filepath.Join(app, "billing", "server.mjs")
+		b, err := os.ReadFile(server)
+		if err != nil {
+			t.Fatal(err)
+		}
+		text := string(b)
+		for i := 0; i < len(edits); i += 2 {
+			if !strings.Contains(text, edits[i]) {
+				t.Fatalf("server.mjs no longer contains %q", edits[i])
+			}
+			text = strings.Replace(text, edits[i], edits[i+1], 1)
+		}
+		if err := os.WriteFile(server, []byte(text), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		return app
 	}
-	b = []byte(strings.Replace(string(b), "const stripe = stripeClient();", `const stripe = stripeClient({ apiVersion: "2024-06-20" });`, 1))
-	if err := os.WriteFile(server, b, 0o644); err != nil {
-		t.Fatal(err)
-	}
+	old := []string{"stripeClient();", `stripeClient({ apiVersion: "2024-06-20" });`}
+	bug := edited(append(old, `plus: "plus_monthly"`, `plus: "base_monthly"`)...)
 	if out, code := e.checkText("--code", bug, "--format=text"); code != 1 || !strings.Contains(out, note) {
 		t.Fatalf("an upgrade with a bug: exit %d\n%s", code, out)
+	}
+	reads := []string{"return { plan: price.product.name,", "return { ends: subscription.current_period_end ?? null, plan: price.product.name,"}
+	e.app = edited(append(old, reads...)...)
+	out, code := e.checkText("--code", edited(reads...), "--format=text", "--allow-stale")
+	if code != 1 || !strings.Contains(out, "ends") || !strings.Contains(out, "2024-06-20 before") {
+		t.Fatalf("an upgrade that loses the end of the period: exit %d\n%s", code, out)
 	}
 }
 

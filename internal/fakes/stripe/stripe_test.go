@@ -20,15 +20,22 @@ import (
 var clock = time.Date(2026, 1, 5, 9, 0, 0, 0, time.UTC)
 
 type harness struct {
-	t      *testing.T
-	dir    string
-	f      *Fake
-	srv    *httptest.Server
-	act    *record.Activity
-	hooks  *webhook.Queue
-	mu     sync.Mutex
-	events []map[string]any
-	app    *httptest.Server
+	t       *testing.T
+	dir     string
+	f       *Fake
+	srv     *httptest.Server
+	act     *record.Activity
+	hooks   *webhook.Queue
+	mu      sync.Mutex
+	events  []map[string]any
+	app     *httptest.Server
+	version string
+}
+
+func ghostHarness(t *testing.T, dir string) *harness {
+	h := newHarness(t, dir)
+	h.version = "2020-08-27"
+	return h
 }
 
 func newHarness(t *testing.T, dir string) *harness {
@@ -91,6 +98,9 @@ func (h *harness) call(method, path string, params ...string) (int, map[string]a
 	}
 	req, _ := http.NewRequest(method, target, body)
 	req.Header.Set("Authorization", "Bearer sk_test_doppel")
+	if h.version != "" {
+		req.Header.Set("Stripe-Version", h.version)
+	}
 	if body != nil {
 		req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
 	}
@@ -322,6 +332,7 @@ func TestUnsupportedFailsLoudly(t *testing.T) {
 
 func TestCheckoutSubscription(t *testing.T) {
 	h := newHarness(t, t.TempDir())
+	h.version = "2024-06-20"
 	base, plus := h.seedPlans()
 	s := h.ok("POST", "/v1/checkout/sessions", "mode", "subscription", "payment_method_types[0]", "card",
 		"line_items[0][price]", plus["id"].(string), "line_items[0][quantity]", "1",
@@ -415,6 +426,7 @@ func TestCheckoutSubscription(t *testing.T) {
 
 func TestCheckoutPaymentCancelAndExpire(t *testing.T) {
 	h := newHarness(t, t.TempDir())
+	h.version = "2024-06-20"
 	s := h.ok("POST", "/v1/checkout/sessions", "mode", "payment",
 		"line_items[0][price_data][currency]", "usd", "line_items[0][price_data][unit_amount]", "2500",
 		"line_items[0][price_data][product_data][name]", "Room", "line_items[0][quantity]", "2",
@@ -475,6 +487,7 @@ func TestCheckoutPaymentCancelAndExpire(t *testing.T) {
 
 func TestSubscriptionLifecycle(t *testing.T) {
 	h := newHarness(t, t.TempDir())
+	h.version = "2024-06-20"
 	base, plus := h.seedPlans()
 	cus := h.ok("POST", "/v1/customers", "email", "ada@example.com")
 	cusID := cus["id"].(string)

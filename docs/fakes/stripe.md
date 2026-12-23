@@ -37,12 +37,12 @@ Any `Bearer` or `Basic` key works (`Authorization` missing/invalid returns `401`
 | Connect | `accounts`, `capabilities`, `account_links`, `account_sessions`, `login_links`, `transfers`+`reversals`, `application_fees`+`refunds`, `balance`, `GET /v1/account`, OAuth, `Stripe-Account` |
 | Customer portal | `configurations` (`create`, `retrieve`, `update`, `list`; defaults populated), `sessions` (`create`) |
 
-- **Lists & expand:** Lists return newest first (`limit` 1–100 default 10, `starting_after`, `ending_before`). `expand[]` resolves IDs up to 4 levels (incl. session `line_items` and non-canceled customer `subscriptions` with `total_count`). Subscription items and invoice lines embed `price` and legacy `plan`; invoices carry both `subscription` and `parent.subscription_details.subscription`.
+- **Lists & expand:** Lists return newest first (`limit` 1–100 default 10, `starting_after`, `ending_before`). `expand[]` resolves IDs up to 4 levels (incl. session `line_items` and non-canceled customer `subscriptions` with `total_count`). Subscription items and invoice lines embed `price` and legacy `plan`; `discounts` can be expanded, and so can an invoice's `payments` and `confirmation_secret` from `2025-03-31.basil`.
 - **Errors & idempotency:** Unimplemented routes return `404`; unknown/unsupported params return `400`, except legacy payment endpoints (`customers` create, `payment_intents`, `refunds` create) which ignore unknown params. `Idempotency-Key` on `POST` replays matching `(method, path, params)` with `Idempotent-Replayed: true` within the current run only (`400 idempotency_error` on mismatch; 4xx validation errors except `402` are not cached).
 
 ## API versions
 
-The fake supports the 35 versions that Stripe's official SDKs have sent since 2020: `2020-08-27`, and every version from `2022-08-01` to `2026-12-16.endive`, without previews. Answers don't change shape by version yet: every version gets the newest one.
+The fake supports the 35 versions that Stripe's official SDKs have sent since 2020: `2020-08-27`, and every version from `2022-08-01` to `2026-12-16.endive`, without previews. Answers and events have the shape Stripe documents for the version, for the fields listed in [what changes by version](#what-changes-by-version).
 
 | `Stripe-Version` | Answered as |
 |---|---|
@@ -69,6 +69,24 @@ As on real Stripe, upgrading the SDK doesn't upgrade the webhook endpoint, and s
 If the app sends two versions and `api_version` isn't set, a warning names both, because on real Stripe all webhooks without a version of their own use your account's.
 
 **Comparing versions:** if the two sides use different versions, `check` and `diff` compare the fake's answers and events in the newest shape, so an upgrade alone counts as the same behavior. The report's `notes` name both versions. The app's own requests, responses and data are always compared as they are.
+
+### What changes by version
+
+| From | Change |
+|---|---|
+| `2022-08-01` | Checkout Session `shipping` becomes `shipping_details` and `shipping_cost`; customers lose `default_currency` |
+| `2022-11-15` | Payment intents lose `charges` (use `latest_charge`); a charge's `refunds` need `expand`; invoices get `amount_shipping` |
+| `2024-04-10` | Product `features` (sent from `2023-08-16`) becomes `marketing_features`; invoice `rendering_options` becomes `rendering`; portal configurations lose `features.subscription_pause`; invoices get `issuer`, subscriptions get `invoice_settings` |
+| `2025-03-31.basil` | `current_period_start` and `current_period_end` move from the subscription to its items; `discount` goes, use `discounts`; an invoice's `subscription` moves to `parent.subscription_details`, and its `payment_intent`, `charge` and `paid` to `payments`; invoice lines replace `price`, `plan`, `type`, `proration` and `subscription_item` with `pricing` and `parent`; `taxes` and `total_taxes` replace the older tax fields; payment intents and charges lose `invoice`; prices lose `recurring.aggregate_usage`; Checkout Session `shipping_details` moves to `collected_information` |
+| `2025-06-30.basil` | Subscriptions get `billing_mode` |
+| `2025-07-30.basil` | Portal products get `adjustable_quantity` |
+| `2025-09-30.clover` | A discount's `coupon` becomes `source.coupon`; portal configurations get `trial_update_behavior` |
+| `2026-01-28.clover` | Invoice lines get `subtotal` |
+| `2026-03-25.dahlia` | Checkout Session `ui_mode` `hosted` becomes `hosted_page` |
+| `2026-05-27.dahlia` | Invoices get `amount_paid_off_stripe`, subscriptions get `billing_schedules` |
+| `2026-10-28.endive` | Portal configurations get `features.subscription_pause` again, with a `duration` |
+
+Tests check the answers of all 35 versions against [Stripe's OpenAPI files](https://github.com/stripe/openapi). [`schema-gaps.txt`](../../internal/fakes/stripe/testdata/schema-gaps.txt) lists the fields that still don't match.
 
 ## Test cards
 
