@@ -1,6 +1,7 @@
 package stripe
 
 import (
+	"encoding/json"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -90,13 +91,11 @@ func TestStripeGoAcceptsOurWebhooks(t *testing.T) {
 	}
 }
 
-func TestWebhookVersionFollowsTheApp(t *testing.T) {
-	dir := t.TempDir()
+func TestWebhookVersionIsTheRequests(t *testing.T) {
 	var h *harness
-	send := func(version string) string {
+	post := func(version, path, form string) map[string]any {
 		t.Helper()
-		req, _ := http.NewRequest("POST", h.srv.URL+"/v1/payment_intents",
-			strings.NewReader("amount=5&currency=usd&confirm=true&payment_method=pm_card_visa"))
+		req, _ := http.NewRequest("POST", h.srv.URL+path, strings.NewReader(form))
 		req.Header.Set("Authorization", "Bearer sk_test_doppel")
 		req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
 		if version != "" {
@@ -106,24 +105,55 @@ func TestWebhookVersionFollowsTheApp(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		resp.Body.Close()
-		return h.takeEvents()[0]["api_version"].(string)
-	}
-	for _, c := range [][2]string{{"2024-06-20", "2024-06-20"}, {"", "2024-06-20"}, {"2026-10-28.endive", "2026-10-28.endive"},
-		{"2026-10-28.preview; some_beta=v1", "2026-10-28.preview"}, {"nonsense", "2026-10-28.preview"}, {"2026-13-28", "2026-10-28.preview"}} {
-		h = newHarness(t, dir)
-		if got := send(c[0]); got != c[1] {
-			t.Errorf("a run that starts with Stripe-Version %q gives %q, want %q", c[0], got, c[1])
+		defer resp.Body.Close()
+		var out map[string]any
+		if err := json.NewDecoder(resp.Body).Decode(&out); err != nil || resp.StatusCode != 200 {
+			t.Fatalf("%s: %d %v %v", path, resp.StatusCode, out, err)
 		}
-		if got := send(""); got != c[1] {
-			t.Errorf("a program that sends no version changed it to %q, want %q", got, c[1])
+		return out
+	}
+	version := func() any { t.Helper(); return h.takeEvents()[0]["api_version"] }
+	send := func(v string) any {
+		t.Helper()
+		post(v, "/v1/payment_intents", "amount=5&currency=usd&confirm=true&payment_method=pm_card_visa")
+		return version()
+	}
+	for _, order := range [][]string{{"2024-06-20", "2025-03-31.basil"}, {"2025-03-31.basil", "2024-06-20"}} {
+		dir := t.TempDir()
+		h = newHarness(t, dir)
+		for _, v := range append(order, order[0]) {
+			if got := send(v); got != v {
+				t.Errorf("a request with %q caused an event with %q", v, got)
+			}
+		}
+		for _, v := range []string{"", "nonsense", "2026-13-28"} {
+			if got := send(v); got != newestAPIVersion {
+				t.Errorf("Stripe-Version %q: %q, want the newest", v, got)
+			}
+		}
+		h.close()
+		h = newHarness(t, dir)
+		if got := send("2026-10-28.preview; some_beta=v1"); got != "2026-10-28.preview" {
+			t.Errorf("a preview: %q", got)
+		}
+		if got := send(""); got != "2025-03-31.basil" {
+			t.Errorf("seeded with %v, a request without a version gives %q", order, got)
 		}
 		h.close()
 	}
-	h = newHarness(t, dir)
-	send("2024-06-20")
-	if got := send("2026-10-28.endive"); got != "2024-06-20" {
-		t.Errorf("a second program changed the run's version to %q", got)
+
+	h = newHarness(t, t.TempDir())
+	pi := post("2024-06-20", "/v1/payment_intents", "amount=5&currency=usd&confirm=true&payment_method=pm_card_authenticationRequired")
+	price := h.ok("POST", "/v1/prices", "product_data[name]", "Pen", "currency", "usd", "unit_amount", "300")["id"].(string)
+	session := post("2025-03-31.basil", "/v1/checkout/sessions", "mode=payment&success_url=http://x/&line_items[0][quantity]=1&line_items[0][price]="+price)
+	send("2026-10-28.endive")
+	h.visit(field(pi, "next_action", "use_stripe_sdk", "stripe_js").(string))
+	if got := version(); got != "2024-06-20" {
+		t.Errorf("finishing 3D Secure: %q, want the version that started it", got)
+	}
+	h.visit(session["url"].(string))
+	if got := version(); got != "2025-03-31.basil" {
+		t.Errorf("paying a Checkout Session: %q, want the version that created it", got)
 	}
 	for _, version := range []string{"2020-08-27", "2024-06-20", stripego.APIVersion} {
 		if e := h.ok("POST", "/v1/webhook_endpoints", "url", "http://x/", "enabled_events[0]", "*", "api_version", version); e["api_version"] != version {

@@ -92,7 +92,8 @@ func TestBlockedCardSaysSoOnItsCharge(t *testing.T) {
 func TestSucceedingCards(t *testing.T) {
 	h := newHarness(t, t.TempDir())
 	for card, brand := range map[string]string{"pm_card_visa": "visa", "pm_card_discover": "discover", "pm_card_jcb": "jcb", "pm_card_gb_mastercard": "mastercard",
-		"pm_card_threeDSecureOptional": "visa", "pm_card_amex_threeDSecureNotSupported": "amex", "pm_card_riskLevelElevated": "visa"} {
+		"pm_card_threeDSecureOptional": "visa", "pm_card_amex_threeDSecureNotSupported": "amex", "pm_card_riskLevelElevated": "visa",
+		"pm_card_avsLine1Fail": "visa", "pm_card_avsUnchecked": "visa"} {
 		if pi := h.paid(card); pi["status"] != "succeeded" {
 			t.Errorf("%s: %v", card, pi)
 		}
@@ -111,7 +112,7 @@ func TestUnknownPaymentMethodIsRefused(t *testing.T) {
 		}
 	}
 	h.fails(404, "resource_missing", "GET", "/v1/payment_methods/pm_card_made_up")
-	if e := h.fails(400, "", "POST", "/v1/payment_intents", "amount", "5", "currency", "usd", "payment_method", "pm_card_createDispute"); !strings.Contains(e["message"].(string), "does not support") {
+	if e := h.fails(400, "", "POST", "/v1/payment_intents", "amount", "5", "currency", "usd", "payment_method", "pm_card_createDispute"); !strings.Contains(e["message"].(string), "does not support") || !strings.Contains(e["message"].(string), "pm_card_visa") {
 		t.Errorf("a card the fake can't simulate: %v", e)
 	}
 	if got := ids(h.ok("GET", "/v1/payment_intents")); got != "" {
@@ -386,5 +387,127 @@ func TestStateFromBeforeThesePaymentsStillOpens(t *testing.T) {
 	h.paid("pm_card_visa")
 	if events := h.takeEvents(); len(events) != 0 && events[0]["api_version"] != newestAPIVersion {
 		t.Fatalf("event version: %v", events[0])
+	}
+}
+
+func TestUpdatedPaymentMethodIsUsed(t *testing.T) {
+	h := newHarness(t, t.TempDir())
+	pi := h.ok("POST", "/v1/payment_intents", "amount", "500", "currency", "usd", "payment_method", "pm_card_visa")["id"].(string)
+	h.fails(400, "resource_missing", "POST", "/v1/payment_intents/"+pi, "payment_method", "pm_nope")
+	h.ok("POST", "/v1/payment_intents/"+pi, "payment_method", "pm_card_visa_chargeDeclined")
+	h.fails(402, "card_declined", "POST", "/v1/payment_intents/"+pi+"/confirm")
+	if got := h.ok("POST", "/v1/payment_intents/"+pi, "payment_method", "pm_card_visa"); got["status"] != "requires_confirmation" {
+		t.Fatalf("updated: %v", got)
+	}
+	if got := h.ok("POST", "/v1/payment_intents/"+pi+"/confirm"); got["status"] != "succeeded" {
+		t.Fatalf("confirmed: %v", got)
+	}
+	h.fails(400, "payment_intent_unexpected_state", "POST", "/v1/payment_intents/"+pi, "payment_method", "pm_card_visa")
+}
+
+func TestOptionsInsidePaymentMethodOptions(t *testing.T) {
+	h := newHarness(t, t.TempDir())
+	if pi := h.paid("pm_card_visa", "payment_method_options[card][capture_method]", "manual"); pi["status"] != "requires_capture" {
+		t.Fatalf("capture_method for cards only: %v", pi)
+	}
+	for _, ask := range []string{"any", "challenge"} {
+		if pi := h.paid("pm_card_threeDSecureOptional", "payment_method_options[card][request_three_d_secure]", ask); pi["status"] != "requires_action" {
+			t.Fatalf("request_three_d_secure=%s: %v", ask, pi)
+		}
+	}
+	if pi := h.paid("pm_card_threeDSecureOptional", "payment_method_options[card][request_three_d_secure]", "automatic"); pi["status"] != "succeeded" {
+		t.Fatalf("request_three_d_secure=automatic: %v", pi)
+	}
+}
+
+func TestFirstSubscriptionPaymentOffSession(t *testing.T) {
+	h := newHarness(t, t.TempDir())
+	_, plus := h.seedPlans()
+	customer := h.ok("POST", "/v1/customers")["id"].(string)
+	for off, want := range map[string]string{"true": "active", "false": "incomplete"} {
+		sub := h.ok("POST", "/v1/subscriptions", "customer", customer, "items[0][price]", plus["id"].(string),
+			"default_payment_method", "pm_card_authenticationRequiredSetupForOffSession", "off_session", off)
+		if sub["status"] != want {
+			t.Errorf("off_session=%s: %v, want %s", off, sub["status"], want)
+		}
+	}
+}
+
+func TestSubscriptionUpdateThatCannotBePaid(t *testing.T) {
+	const unpaid = "customer.subscription.updated payment_intent.payment_failed invoice.payment_failed"
+	const waiting = "customer.subscription.updated payment_intent.requires_action invoice.payment_action_required invoice.payment_failed"
+	const paid = "customer.subscription.updated payment_intent.succeeded invoice.paid invoice.payment_succeeded"
+	const paidLater = "payment_intent.succeeded customer.subscription.updated invoice.paid invoice.payment_succeeded"
+	for _, trial := range []bool{false, true} {
+		for _, c := range []struct{ old, card, status, intent, events string }{
+			{"pm_card_visa", "pm_card_chargeCustomerFail", "past_due", "requires_payment_method", unpaid},
+			{"pm_card_visa", "pm_card_authenticationRequired", "past_due", "requires_action", waiting},
+			{"pm_card_chargeCustomerFail", "", "past_due", "requires_payment_method", unpaid},
+			{"pm_card_chargeCustomerFail", "pm_card_visa", "active", "succeeded", paid},
+		} {
+			h := newHarness(t, t.TempDir())
+			_, plus := h.seedPlans()
+			dear := h.ok("POST", "/v1/prices", "product", plus["product"].(string), "unit_amount", "5000", "currency", "usd", "recurring[interval]", "month")["id"].(string)
+			customer := h.ok("POST", "/v1/customers")["id"].(string)
+			create := []string{"customer", customer, "items[0][price]", plus["id"].(string), "default_payment_method", "pm_card_visa"}
+			if trial {
+				create = append(create, "trial_period_days", "7")
+			}
+			sub := h.ok("POST", "/v1/subscriptions", create...)
+			path := "/v1/subscriptions/" + sub["id"].(string)
+			h.ok("POST", path, "default_payment_method", c.old)
+			update := []string{"trial_end", "now"}
+			if !trial {
+				item := field(sub, "items", "data").([]any)[0].(map[string]any)["id"].(string)
+				update = []string{"items[0][id]", item, "items[0][price]", dear, "proration_behavior", "always_invoice"}
+			}
+			if c.card != "" {
+				update = append(update, "default_payment_method", c.card)
+			}
+			before := h.ok("GET", path)
+			h.takeEvents()
+			if c.status == "past_due" {
+				h.fails(402, "", "POST", path, append(update, "payment_behavior", "error_if_incomplete")...)
+				if after := h.ok("GET", path); !equalJSON(before, after) {
+					t.Fatalf("error_if_incomplete changed the subscription: %v", after)
+				}
+				h.wantEvents("error_if_incomplete", "")
+			}
+			got := h.ok("POST", path, append(update, "expand[]", "latest_invoice.payment_intent")...)
+			inv := got["latest_invoice"].(map[string]any)
+			intent := inv["payment_intent"].(map[string]any)
+			open := c.status == "past_due"
+			if got["status"] != c.status || intent["status"] != c.intent || (inv["status"] == "open") != open || inv["paid"] == open || (jsonInt(inv["amount_paid"]) == 0) != open {
+				t.Fatalf("trial %v, %+v: %v", trial, c, got)
+			}
+			h.wantEvents(c.card, c.events)
+			if !open {
+				continue
+			}
+			item := field(got, "items", "data").([]any)[0].(map[string]any)["id"].(string)
+			h.fails(400, "", "POST", path, "items[0][id]", item, "items[0][quantity]", "2", "proration_behavior", "always_invoice")
+			h.ok("POST", "/v1/payment_intents/"+intent["id"].(string)+"/confirm", "payment_method", "pm_card_visa")
+			if got = h.ok("GET", path, "expand[]", "latest_invoice"); got["status"] != "active" || field(got, "latest_invoice", "status") != "paid" {
+				t.Fatalf("once paid: %v", got)
+			}
+			h.wantEvents("once paid", paidLater)
+		}
+	}
+}
+
+func TestInvoiceIsPaidWhenItsHoldIsCaptured(t *testing.T) {
+	h := newHarness(t, t.TempDir())
+	_, plus := h.seedPlans()
+	customer := h.ok("POST", "/v1/customers")["id"].(string)
+	sub := h.ok("POST", "/v1/subscriptions", "customer", customer, "items[0][price]", plus["id"].(string),
+		"default_payment_method", "pm_card_chargeCustomerFail", "expand[]", "latest_invoice")
+	path := "/v1/payment_intents/" + field(sub, "latest_invoice", "payment_intent").(string)
+	h.ok("POST", path+"/confirm", "payment_method", "pm_card_visa", "capture_method", "manual")
+	if got := h.ok("GET", "/v1/subscriptions/"+sub["id"].(string)); got["status"] != "incomplete" {
+		t.Fatalf("held: %v", got["status"])
+	}
+	h.ok("POST", path+"/capture")
+	if got := h.ok("GET", "/v1/subscriptions/"+sub["id"].(string)); got["status"] != "active" {
+		t.Fatalf("captured: %v", got["status"])
 	}
 }

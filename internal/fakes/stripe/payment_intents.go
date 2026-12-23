@@ -117,6 +117,7 @@ func (f *Fake) confirmIntent(id string, p map[string]any) (object, *apiError) {
 	if link := str(pi, returnURLKey); link != "" {
 		pi["next_action"] = object{"type": "redirect_to_url", "redirect_to_url": object{"return_url": link}}
 	}
+	f.keepVersion(pi)
 	f.emit("payment_intent.requires_action", pi)
 	f.invoiceUnpaid(pi)
 	return pi, nil
@@ -235,6 +236,7 @@ func (f *Fake) captureIntent(id string, p map[string]any) (object, *apiError) {
 	f.emit("charge.captured", charge)
 	f.emit("payment_intent.succeeded", pi)
 	f.chargeConnect(pi, charge)
+	f.invoicePaid(pi)
 	return pi, nil
 }
 
@@ -339,8 +341,8 @@ func (f *Fake) firstPayment(pm string, offSession bool) (*apiError, *apiError) {
 	return nil, nil
 }
 
-func holdInvoice(sub, inv, pi object) {
-	sub["status"] = "incomplete"
+func holdInvoice(sub, inv, pi object, status string) {
+	sub["status"] = status
 	inv["status"], inv["paid"] = "open", false
 	inv["amount_paid"], inv["amount_remaining"] = int64(0), inv["amount_due"]
 	inv["status_transitions"].(map[string]any)["paid_at"] = nil
@@ -375,9 +377,10 @@ func (f *Fake) invoicePaid(pi object) {
 	inv["status"], inv["paid"], inv["charge"] = "paid", true, pi["latest_charge"]
 	inv["amount_paid"], inv["amount_remaining"] = inv["amount_due"], int64(0)
 	inv["status_transitions"].(map[string]any)["paid_at"] = f.now()
-	if sub := f.data.Objects[str(inv, "subscription")]; sub != nil && sub["status"] == "incomplete" {
+	if sub := f.data.Objects[str(inv, "subscription")]; sub != nil && (sub["status"] == "incomplete" || sub["status"] == "past_due") {
+		before := sub["status"]
 		sub["status"] = "active"
-		f.emitChange("customer.subscription.updated", sub, object{"status": "incomplete"})
+		f.emitChange("customer.subscription.updated", sub, object{"status": before})
 	}
 	f.emit("invoice.paid", inv)
 	f.emit("invoice.payment_succeeded", inv)

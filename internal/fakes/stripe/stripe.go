@@ -40,7 +40,8 @@ type Fake struct {
 	idempotent       map[string]*idempotentResult
 	conn             connectRequest
 	connectWebhook   string
-	versionSeen      bool
+	requestVersion   string
+	highestVersion   string
 }
 
 type data struct {
@@ -97,6 +98,9 @@ func (f *Fake) baseURL() string {
 func (f *Fake) Close() error {
 	f.mu.Lock()
 	defer f.mu.Unlock()
+	if f.data.APIVersion == "" {
+		f.data.APIVersion = f.highestVersion
+	}
 	b, err := json.MarshalIndent(f.data, "", "  ")
 	if err != nil {
 		return err
@@ -183,8 +187,9 @@ func (f *Fake) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 	f.mu.Lock()
 	f.recorded = recorded
-	f.noteAPIVersion(r.Header.Get("Stripe-Version"))
+	call.APIVersion = f.startRequest(r.Header.Get("Stripe-Version"))
 	acting, status, body, replayed := f.answerAs(r.Header.Get("Stripe-Account"), r.Header.Get("Authorization"), r.Method, r.URL.Path, params, key)
+	f.requestVersion = ""
 	f.recorded = nil
 	f.mu.Unlock()
 	if acting != "" {
@@ -403,6 +408,15 @@ func (f *Fake) updateIntent(id string, p map[string]any) (object, *apiError) {
 	}
 	if p["amount"] != nil && pi["status"] == "requires_capture" {
 		return nil, intentState(pi, "updated")
+	}
+	if pm := str(p, "payment_method"); pm != "" {
+		if !unconfirmed(pi) {
+			return nil, intentState(pi, "updated")
+		}
+		if _, _, err := f.cardFor(pm, "payment_method"); err != nil {
+			return nil, err
+		}
+		pi["payment_method"], pi["status"], pi["next_action"] = pm, "requires_confirmation", nil
 	}
 	for k, v := range options {
 		pi[k] = v

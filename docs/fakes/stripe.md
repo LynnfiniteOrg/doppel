@@ -51,6 +51,7 @@ Use the `pm_card_…` names from [Stripe's testing page](https://docs.stripe.com
 | `pm_card_chargeDeclinedExpiredCard`, `…IncorrectCvc`, `…ProcessingError` | `expired_card`, `incorrect_cvc`, `processing_error`, without a decline code. Can't be attached (`402`). |
 | `pm_card_chargeCustomerFail` | Attaches, then every charge is declined. |
 | `pm_card_radarBlock` | `card_declined`; the charge's `outcome.type` is `blocked` and its `risk_level` is `highest`. |
+| `pm_card_avsLine1Fail`, `pm_card_avsUnchecked` | Pays. The result of the address check isn't shown. |
 | `pm_card_riskLevelElevated` | Pays; the charge's `outcome.risk_level` is `elevated`. |
 | `pm_card_authenticationRequired`, `pm_card_threeDSecure2Required` | Need 3D Secure for every payment. |
 | `pm_card_authenticationRequiredOnSetup` | Needs 3D Secure until the attached card has been set up by a payment with `setup_future_usage=off_session`, or by a subscription's first payment. |
@@ -64,7 +65,7 @@ Cards that need something the fake doesn't simulate are refused with `400`: disp
 
 **3D Secure:** the payment becomes `requires_action` and emits `payment_intent.requires_action`. `GET {DOPPEL_FAKE_STRIPE_URL}/3d_secure/{payment_intent}` stands in for the customer's bank: it finishes the payment, or fails it with `?outcome=fail` (`payment_intent_authentication_failure`). With a `return_url`, the link is in `next_action.redirect_to_url.url` and the page redirects to `return_url` with `payment_intent` and `payment_intent_client_secret` added. Without one, `next_action.type` is `use_stripe_sdk`, the link is in `use_stripe_sdk.stripe_js` and the page answers `200`. With `off_session=true` or `error_on_requires_action=true` the payment fails at once with `402 authentication_required`. The fake never asks for a `return_url`, though Stripe does by default since API version `2023-08-16`.
 
-**Subscriptions:** when the first payment is declined or needs 3D Secure, the subscription is `incomplete` and its invoice `open`. Finishing 3D Secure, or confirming the invoice's payment intent with another card, makes them `active` and `paid`. `payment_behavior=error_if_incomplete` refuses with `402` instead. An update to a subscription whose payment would fail or need 3D Secure is always refused with `402` and changes nothing.
+**Subscriptions:** when the first payment is declined or needs 3D Secure, the subscription is `incomplete` and its invoice `open`. Finishing 3D Secure, or confirming the invoice's payment intent with another card, makes them `active` and `paid`. `payment_behavior=error_if_incomplete` refuses with `402` instead. An update works the same way, with the card the update sets: the subscription becomes `past_due` instead of `incomplete`. While a subscription is `past_due` or `incomplete`, changes that need another invoice are refused with `400`: pay the open invoice first. Unpaid invoices are never retried.
 
 ## Holds and captures
 
@@ -92,7 +93,7 @@ Hosted pages return `303 See Other` (ordered via [Determinism](../config.md#dete
 
 Deliveries share the global queue and carry `Stripe-Signature`. While >=1 endpoint is registered via `POST /v1/webhook_endpoints`, events go to matching enabled endpoints (oldest first, URL rebased onto current app origin) instead of `webhook_path`/`connect_webhook_path`. Deleting all endpoints restores `webhook_path`/`connect_webhook_path`. Payloads use unexpanded objects; `charge.refunded` omits `refunds`.
 
-**Event versions:** an event's `api_version` is its endpoint's `api_version`. For `webhook_path`, `connect_webhook_path` and endpoints created without one, it's the first `Stripe-Version` sent to the fake in the run (official SDKs always send theirs), else the one saved in the snapshot or fork, else `2026-12-16.endive`. This lets the Go and .NET libraries accept events with their default version check. The version only changes this field, not the shape of the objects.
+**Event versions:** an event's `api_version` is its endpoint's `api_version`. For `webhook_path`, `connect_webhook_path` and endpoints created without one, it's the `Stripe-Version` of the request that caused the event (official SDKs always send theirs). Visiting a hosted page uses the version of the request that created the page. Without either, it's the version saved in the snapshot, else `2026-12-16.endive`. A real account sends every event with one version, so `check` and `diff` warn and name the versions when a run used more than one. This lets the Go and .NET libraries accept events with their default version check. The version only changes this field, not the shape of the objects.
 
 | Action | Events |
 |---|---|
@@ -101,7 +102,7 @@ Deliveries share the global queue and carry `Stripe-Signature`. While >=1 endpoi
 | Refund | `charge.refunded` |
 | Payment Checkout | `payment_intent.succeeded`, `checkout.session.completed` (+ `invoice.paid`, `invoice.payment_succeeded` if `invoice_creation` enabled) |
 | Create subscription (API or Checkout) | `customer.subscription.created`, `payment_intent.succeeded` (if charged), `invoice.paid`, `invoice.payment_succeeded` (+ `checkout.session.completed` for Checkout) |
-| Subscription's first payment declined / needs 3D Secure / then paid | `customer.subscription.created`, `payment_intent.payment_failed`, `invoice.payment_failed` / `customer.subscription.created`, `payment_intent.requires_action`, `invoice.payment_action_required`, `invoice.payment_failed` / `payment_intent.succeeded`, `customer.subscription.updated`, `invoice.paid`, `invoice.payment_succeeded` |
+| Subscription's first payment declined / needs 3D Secure / then paid (an update sends `customer.subscription.updated` instead of `created`) | `customer.subscription.created`, `payment_intent.payment_failed`, `invoice.payment_failed` / `customer.subscription.created`, `payment_intent.requires_action`, `invoice.payment_action_required`, `invoice.payment_failed` / `payment_intent.succeeded`, `customer.subscription.updated`, `invoice.paid`, `invoice.payment_succeeded` |
 | Update subscription | `customer.subscription.updated` (`previous_attributes`, if changed), then on `proration_behavior=always_invoice` or `trial_end=now`: `payment_intent.succeeded` (if charged), `invoice.paid`, `invoice.payment_succeeded` |
 | Cancel / expire / setup / attach PM | `customer.subscription.deleted` / `checkout.session.expired` / `payment_method.attached` (if customer), `setup_intent.succeeded`, `checkout.session.completed` / `payment_method.attached` |
 
