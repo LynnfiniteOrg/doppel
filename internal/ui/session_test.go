@@ -51,21 +51,20 @@ func TestTokenRequiredOnlyForAPI(t *testing.T) {
 	h.expect(t, http.StatusOK, http.MethodGet, "/api/state", nil)
 }
 
-// Runs the page's session.js in Node against the real handler. The first event
-// stream is ended by the server, so the page has to reconnect.
-func TestPageSession(t *testing.T) {
+func TestPageSessionReloadsAndReconnects(t *testing.T) {
 	node, err := exec.LookPath("node")
 	if err != nil {
 		t.Skip("node not found")
 	}
 	a := &app{token: strings.Repeat("ab", 32)}
 	a.jobs = newJobManager(a)
+	const firstStreamLasts = 100 * time.Millisecond
 	var streams atomic.Int32
 	srv := httptest.NewUnstartedServer(nil)
 	ui := a.handler(srv.Listener.Addr().String())
 	srv.Config.Handler = http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.URL.Path == "/api/events" && a.tokenMatches(r.Header.Get("X-Doppel-Token")) && streams.Add(1) == 1 {
-			ctx, cancel := context.WithTimeout(r.Context(), 100*time.Millisecond)
+			ctx, cancel := context.WithTimeout(r.Context(), firstStreamLasts)
 			defer cancel()
 			r = r.WithContext(ctx)
 		}
