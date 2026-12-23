@@ -99,7 +99,7 @@ var zeroDecimal = map[string]bool{"HUF": true, "JPY": true, "TWD": true}
 
 var currencies = map[string]bool{"AUD": true, "BRL": true, "CAD": true, "CHF": true, "CNY": true, "CZK": true, "DKK": true, "EUR": true,
 	"GBP": true, "HKD": true, "HUF": true, "ILS": true, "JPY": true, "MXN": true, "MYR": true, "NOK": true, "NZD": true, "PHP": true,
-	"PLN": true, "SEK": true, "SGD": true, "THB": true, "TWD": true, "USD": true}
+	"PLN": true, "RUB": true, "SEK": true, "SGD": true, "THB": true, "TWD": true, "USD": true}
 
 var valuePattern = regexp.MustCompile(`^((-?[0-9]+)|(-?([0-9]+)?[.][0-9]+))$`)
 var currencyPattern = regexp.MustCompile(`^[A-Z]{3}$`)

@@ -643,7 +643,7 @@ func TestOrderAmountsAndCurrencies(t *testing.T) {
 	free := orderOf(with("5.00", map[string]any{"item_total": usd("5.00"), "tax_total": usd("0.00"), "shipping": usd("0.00"), "handling": usd("0.00"),
 		"insurance": usd("0.00"), "shipping_discount": usd("0.00"), "discount": usd("0.00")}), item("5.00", "0.00"), item("0.00", "0.00"))
 	id := h.expect(h.api("POST", "/v2/checkout/orders", free), 201)["id"].(string)
-	for _, code := range strings.Fields("AUD BRL CAD CNY CZK DKK EUR HKD HUF ILS JPY MYR MXN TWD NZD NOK PHP PLN GBP SGD SEK CHF THB USD") {
+	for _, code := range strings.Fields("AUD BRL CAD CNY CZK DKK EUR HKD HUF ILS JPY MYR MXN TWD NZD NOK PHP PLN RUB GBP SGD SEK CHF THB USD") {
 		h.expect(h.api("POST", "/v2/checkout/orders", orderOf(cash(code, "10"))), 201)
 	}
 
