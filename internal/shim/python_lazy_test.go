@@ -54,7 +54,7 @@ print(json.dumps({"value": sorted(sys.modules)}))
 	}
 	for _, name := range added {
 		switch name {
-		case "_collections", "_thread", "_weakref", "errno", "stat", "time":
+		case "_collections", "_datetime", "_thread", "_weakref", "_xxsubinterpreters", "errno", "gc", "stat", "time":
 		default:
 			t.Errorf("the shim loaded %s at startup; modules it added: %v", name, added)
 		}
@@ -65,7 +65,7 @@ print(json.dumps({"value": sorted(sys.modules)}))
 		}
 	}
 	eager := names(pythonJSONValue(t, pythonShimEnv(t, "eager"), script))
-	for _, name := range []string{"socket", "ssl", "subprocess", "http.server", "random", "datetime"} {
+	for _, name := range []string{"socket", "ssl", "subprocess", "http.server", "random"} {
 		if !slices.Contains(eager, name) {
 			t.Errorf("eager mode did not load %s", name)
 		}
@@ -95,7 +95,8 @@ state = {
     "now": [datetime.datetime.now(datetime.timezone.utc).isoformat(), datetime.date.today().isoformat(), time.time()],
     "datetime": [
         name(type(datetime.datetime.now())),
-        isinstance(datetime.datetime.__mro__[1](2026, 1, 1), datetime.datetime),
+        datetime.datetime.now.__qualname__,
+        datetime.date.today.__qualname__,
         name(type(datetime.datetime.now() + datetime.timedelta(days=1))),
         len(datetime.datetime.__mro__),
         len(datetime.date.__mro__),
@@ -112,9 +113,8 @@ for mod in ("datetime", "random", "subprocess", "http.server", "socket", "ssl", 
 
 conn = sqlite3.connect(":memory:")
 conn.execute("create table t(a, b, c, d)")
-real_datetime, real_date = datetime.datetime.__mro__[1], datetime.date.__mro__[1]
-conn.execute("insert into t values (?, ?, ?, ?)", (datetime.datetime.now(), real_datetime(2026, 1, 2, 3, 4, 5), datetime.date.today(), real_date(2026, 1, 2)))
-state["sqlite"] = [list(conn.execute("select * from t").fetchone()), name(sqlite3.register_adapter), name(sqlite3.dbapi2.register_adapter)]
+conn.execute("insert into t values (?, ?, ?, ?)", (datetime.datetime.now(), datetime.datetime(2026, 1, 2, 3, 4, 5), datetime.date.today(), datetime.date(2026, 1, 2)))
+state["sqlite"] = [list(conn.execute("select * from t").fetchone())]
 
 child = subprocess.run([sys.executable, "-c", "import os, random; print(os.getpid(), os.getppid(), random.random(), os.environ['DOPPEL_SEED'])"], capture_output=True, text=True, check=True)
 state["child"] = child.stdout.split()

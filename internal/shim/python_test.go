@@ -89,10 +89,134 @@ func runPythonJSON(t *testing.T, python string, env []string, dir, script string
 	return got
 }
 
+func TestPythonShimKeepsPythonsDateClasses(t *testing.T) {
+	t.Parallel()
+	python := findPython(t)
+	const classes = `
+import datetime
+D, T, U = datetime.date, datetime.datetime, datetime.timezone.utc
+
+class Meta(type): pass
+class MetaDate(D, metaclass=Meta): pass
+class MetaTime(T, metaclass=Meta): pass
+class Date(D): pass
+class Time(T): pass
+
+def check():
+    assert type(D) is type and type(T) is type
+    for cls in (D, T, MetaDate, MetaTime, Date, Time):
+        assert type(cls.today()) is cls and str(cls.today())[:10] == "2026-01-05", cls
+    for cls in (T, MetaTime, Time):
+        assert type(cls.now()) is cls and type(cls.utcnow()) is cls and cls.today() == cls.now(), cls
+        assert cls.now(U).isoformat() == "2026-01-05T23:59:59.999999+00:00"
+        assert cls.now(tz=U) == cls.utcnow().replace(tzinfo=U)
+    assert not isinstance(T.now(), Time) and not isinstance(D.today(), T) and issubclass(Time, D)
+
+check()
+`
+	const subinterpreters = `
+try:
+    from concurrent.interpreters import create
+    run = lambda i, code: i.exec(code)
+    close = lambda i: i.close()
+except ImportError:
+    try:
+        from _interpreters import create, destroy as close, run_string as run
+    except ImportError:
+        try:
+            from _xxsubinterpreters import create, destroy as close, run_string as run
+        except ImportError:
+            raise SystemExit
+for _ in range(3):
+    interpreter = create()
+    assert run(interpreter, "import datetime; assert str(datetime.datetime.now())[:10] == str(datetime.date.today()) == '2026-01-05'") is None
+    close(interpreter)
+check()
+`
+	const calledBefore = `
+import datetime
+class Early(datetime.datetime): pass
+names = [bytearray(b"now").decode() for _ in range(16)]
+def read(): return {str(getattr(c, n)())[:10] for c in (Early, datetime.datetime) for n in names} | {str(Early.now())[:10]}
+for _ in range(100): read()
+import sitecustomize
+assert read() == {"2026-01-05"}, read()
+`
+	const subinterpreterFirst = `
+import sys
+# On Windows, Python 3.12 can't close one that failed to load ctypes.
+if sys.implementation.name == "cpython" and sys.version_info < ((3, 12) if sys.platform == "win32" else (3, 13)):
+    import _xxsubinterpreters as interpreters
+    first = interpreters.create()
+    interpreters.run_string(first, "import site; site.execsitecustomize()")
+    interpreters.destroy(first)
+import sitecustomize
+`
+	const pureClasses = "import sys\nsys.modules['_datetime'] = None\nimport sitecustomize\n"
+	const start = "\nsite.execsitecustomize()\nprint('used the real clock')\n"
+	const noEffect = "import builtins, datetime, site\nbuiltins.classmethod = staticmethod" + start
+	const failedImport = `
+import site, sys
+class Fail:
+    def find_spec(self, name, path=None, target=None):
+        if name == "_datetime": raise PermissionError(name)
+sys.meta_path.insert(0, Fail())
+sys.modules.pop("_datetime", None)` + start
+	run := func(args ...string) (string, error) {
+		cmd := exec.Command(python, args...)
+		cmd.Env = pythonEnv(t, "DOPPEL_CLOCK=2026-01-05T23:59:59.9999999Z", "TZ=UTC")
+		out, err := cmd.CombinedOutput()
+		return string(out), err
+	}
+	for name, args := range map[string][]string{
+		"from startup":           {"-c", classes + subinterpreters},
+		"after a cached call":    {"-S", "-c", calledBefore + classes},
+		"after a subinterpreter": {"-S", "-c", subinterpreterFirst + classes},
+		"in pure Python":         {"-S", "-c", pureClasses + classes},
+	} {
+		if out, err := run(args...); err != nil {
+			t.Errorf("%s: %v\n%s", name, err, out)
+		}
+	}
+	for _, script := range []string{noEffect, failedImport} {
+		if out, err := run("-W", "error", "-S", "-c", script); err == nil || !strings.Contains(out, "doppel cannot control datetime") || strings.Contains(out, "real clock") {
+			t.Errorf("a Python that can't be patched must stop: %v\n%s", err, out)
+		}
+	}
+}
+
+func TestPythonShimAcceptsRealDatesThroughTheClass(t *testing.T) {
+	t.Parallel()
+	const script = `
+import datetime, json
+D, T, day = datetime.date, datetime.datetime, datetime.timedelta(1)
+paris = datetime.timezone(datetime.timedelta(hours=1))
+def real(cls):
+    # The C class that database drivers use to make their values.
+    return next(c for c in cls.__mro__ if type(c) is type)
+date = real(D)(2026, 1, 5)
+time = real(T)(2026, 1, 5, 9, tzinfo=datetime.timezone.utc)
+calls = [(T, time, "astimezone", paris), (T, time, "date")]
+for cls, value in (D, date), (T, time):
+    calls += [(cls, value, "__add__", day), (cls, value, "__radd__", day), (cls, value, "__sub__", day), (cls, value, "__sub__", value), (cls, value, "replace", 2027)]
+wrong = {}
+for cls, value, name, *args in calls:
+    want = getattr(value, name)(*args)
+    try: got = getattr(cls, name)(value, *args)
+    except TypeError as e: got = e
+    if got != want or str(got) != str(want): wrong["%s.%s(%s)" % (real(cls).__name__, name, ", ".join(map(str, args)))] = str(got)
+print(json.dumps(wrong))
+`
+	env := pythonEnv(t, "DOPPEL_CLOCK=2026-01-05T09:00:00Z")
+	for call, got := range runPythonJSON(t, findPython(t), env, t.TempDir(), script) {
+		t.Errorf("%s: %v", call, got)
+	}
+}
+
 func TestPythonShimClockAndStep(t *testing.T) {
 	python := findPython(t)
 	dir := t.TempDir()
-const fixedScript = `
+	const fixedScript = `
 import datetime, email.utils, json, logging, pickle, sqlite3, time, warnings
 record = logging.makeLogRecord({})
 fmt = logging.Formatter("%(asctime)s", datefmt="%Y-%m-%d")
@@ -113,19 +237,14 @@ class SubD(datetime.date):
     pass
 class SubDT(datetime.datetime):
     pass
-real_date_cls = datetime.date.__mro__[1]
-real_dt_cls = datetime.datetime.__mro__[1]
-real_dt = real_dt_cls(2020, 1, 2, 3, 4, 5)
-real_d = real_date_cls(2020, 1, 2)
 for proto in range(pickle.HIGHEST_PROTOCOL + 1):
-    for obj in (dt, dt_naive, d_today, explicit, dt_next, dt_date, real_dt, real_d):
+    for obj in (dt, dt_naive, d_today, explicit, dt_next, dt_date, SubD.today(), SubDT.now()):
         assert pickle.loads(pickle.dumps(obj, protocol=proto)) == obj
 con = sqlite3.connect(":memory:")
 con.execute("CREATE TABLE t (ts TEXT, dt TIMESTAMP, d DATE)")
 with warnings.catch_warnings():
     warnings.simplefilter("ignore", DeprecationWarning)
     con.execute("INSERT INTO t VALUES (?, ?, ?)", (dt.isoformat(), dt, d_today))
-    sqlite_real = con.execute("SELECT ?, ?", (real_dt, real_d)).fetchone()
 row = con.execute("SELECT ts FROM t").fetchone()[0]
 print(json.dumps({
     "time_ns": time.time_ns(),
@@ -142,7 +261,6 @@ print(json.dumps({
     "isinstance_sub": isinstance(SubDT(2026, 1, 5), datetime.datetime) and isinstance(SubD(2026, 1, 5), datetime.date),
     "sub_not_parent": (not isinstance(dt, SubDT)) and (not isinstance(d_today, SubD)) and (not issubclass(datetime.datetime, SubDT)) and (not issubclass(datetime.date, SubD)),
     "sqlite_ts": row,
-    "sqlite_real_ok": sqlite_real is not None and len(sqlite_real) == 2,
     "mono_moved": t1 > t0,
 }))
 `
@@ -151,7 +269,7 @@ print(json.dumps({
 	if got["dt_iso"] != "2026-01-05T09:00:00.250000+00:00" || got["dt_naive"] != "2026-01-05T09:00:00.250000" {
 		t.Fatalf("datetime mismatch: %+v", got)
 	}
-	if got["date_today"] != "2026-01-05" || got["sqlite_ts"] != "2026-01-05T09:00:00.250000+00:00" || got["sqlite_real_ok"] != true {
+	if got["date_today"] != "2026-01-05" || got["sqlite_ts"] != "2026-01-05T09:00:00.250000+00:00" {
 		t.Fatalf("date/sqlite mismatch: %+v", got)
 	}
 	if got["exact_dt"] != true || got["exact_d"] != true {

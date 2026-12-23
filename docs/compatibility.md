@@ -33,7 +33,7 @@ SQLite and PostgreSQL are the two database adapters. Other databases, queues and
 - **Rails** — Check the SQLite URL and listener configuration. The [Store walkthrough](../examples/public/onboarding/) uses Puma with an explicit Unix socket.
 - **Next.js** — Build both checkouts before comparing production servers. The [portfolio walkthrough](../examples/public/onboarding/) uses a shared build ID to avoid unrelated HTML differences.
 - **Express** — The [RealWorld example](../examples/public/realworld/) uses Prisma and PostgreSQL. Use Node.js 22 for that pinned application. A dependency fails on Node.js 26.
-- **FastAPI and other Python servers** — Verify the server command, listener and health route. Python's `-I` and `-S` options can bypass the shim. An API may legitimately return 404 at `/`, so choose a route with a known response.
+- **FastAPI and other Python servers** — Verify the server command, listener and health route. Python's `-I` and `-S` options can bypass the shim. doppel sets the clock on Python's own `date` and `datetime` classes, tested on CPython 3.9 to 3.15 and PyPy 3.11. A Python that refuses this, such as GraalPy, stops at startup with `doppel cannot control ...` instead of using the real clock. An API may legitimately return 404 at `/`, so choose a route with a known response.
 
 ## When a clean diff can mislead
 
