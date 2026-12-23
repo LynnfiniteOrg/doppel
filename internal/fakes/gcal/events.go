@@ -4,7 +4,6 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"fmt"
-	"maps"
 	"net/http"
 	"net/url"
 	"regexp"
@@ -460,6 +459,7 @@ func (f *Fake) get(c *calendar, r *http.Request, q url.Values, id string) reply 
 	if e == nil {
 		return notFound()
 	}
+	e = c.effective(e)
 	if m := r.Header.Get("If-None-Match"); m != "" && m == e.etag() {
 		return reply{status: 304}
 	}
@@ -529,27 +529,26 @@ func (f *Fake) change(c *calendar, r *http.Request, q url.Values, raw []byte, id
 		ne.Created = ne.Change
 	}
 	c.Events[id] = ne
-	if cancelled(ne) {
-		f.cancelInstances(c, id)
+	if cancelled(e) != cancelled(ne) {
+		for _, x := range c.changedInstances(id) {
+			f.touch(x)
+		}
 	}
 	f.notifyEvents(c.ID)
-	return jsonReply(200, ne.view())
+	return jsonReply(200, c.effective(ne).view())
 }
 
 func (f *Fake) cancel(c *calendar, e *event) {
 	e.R["status"] = "cancelled"
-	e.R["updated"] = stamp(f.now())
-	e.Change = f.data.next()
-	f.cancelInstances(c, str(e.R, "id"))
+	f.touch(e)
+	for _, x := range c.changedInstances(str(e.R, "id")) {
+		f.cancel(c, x)
+	}
 }
 
-func (f *Fake) cancelInstances(c *calendar, series string) {
-	exceptions := c.exceptions()[series]
-	for _, suffix := range slices.Sorted(maps.Keys(exceptions)) {
-		if x := exceptions[suffix]; !cancelled(x) {
-			f.cancel(c, x)
-		}
-	}
+func (f *Fake) touch(e *event) {
+	e.R["updated"] = stamp(f.now())
+	e.Change = f.data.next()
 }
 
 func (f *Fake) remove(c *calendar, r *http.Request, q url.Values, id string) reply {
@@ -563,7 +562,7 @@ func (f *Fake) remove(c *calendar, r *http.Request, q url.Values, id string) rep
 	if e == nil || materialized && cancelled(e) {
 		return notFound()
 	}
-	if str(e.R, "status") == "cancelled" {
+	if cancelled(c.effective(e)) {
 		return apiError(410, "deleted", "Resource has been deleted")
 	}
 	if m := r.Header.Get("If-Match"); m != "" && m != e.etag() {
@@ -733,7 +732,7 @@ func (f *Fake) list(c *calendar, q url.Values) reply {
 		}
 		for _, e := range c.Events {
 			if e.Change > n {
-				items = append(items, span{event: e})
+				items = append(items, span{event: c.effective(e)})
 			}
 		}
 		sort.Slice(items, func(i, j int) bool { return items[i].Change < items[j].Change })
@@ -760,6 +759,7 @@ func (f *Fake) list(c *calendar, q url.Values) reply {
 		allCancelled := showDeleted || !updatedMin.IsZero()
 		exceptions := c.exceptions()
 		for id, e := range c.Events {
+			e = c.effective(e)
 			master := c.Events[str(e.R, "recurringEventId")]
 			switch {
 			case single && e.R["recurringEventId"] != nil:

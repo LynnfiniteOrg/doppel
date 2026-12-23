@@ -123,6 +123,10 @@ func TestMovedInstance(t *testing.T) {
 	same(t, "originalStartTime after a second move", show(again["originalStartTime"]), original)
 	same(t, "the day it was on in between", g.single(day("2026-01-14"))+g.busy("2026-01-14T00:00:00Z", "2026-01-15T00:00:00Z"), "")
 	same(t, "after the series", g.single(day("2027-06-01")), "w@2027-06-01T10:00")
+	g.patch(first, timed("2029-06-01T10:00:00Z", "2029-06-01T10:15:00Z"))
+	same(t, "years ahead without timeMax", g.single("timeMin=2026-02-01T00:00:00Z"), "w@2026-02-02T10:00, w@2029-06-01T10:00")
+	same(t, "instances years ahead without timeMax", listed(g.get(cal+"/events/meet1/instances?timeMin=2026-02-03T00:00:00Z")), "w@2029-06-01T10:00")
+	g.patch(first, timed("2027-06-01T10:00:00Z", "2027-06-01T10:15:00Z"))
 	same(t, "busy after the series", g.busy("2027-06-01T00:00:00Z", "2027-06-02T00:00:00Z"), "2027-06-01T10:00/2027-06-01T10:15")
 	g.patch(first, timed("2025-12-01T10:00:00Z", "2025-12-01T11:00:00Z"))
 	same(t, "before the series", g.single(day("2025-12-01")), "w@2025-12-01T10:00")
@@ -198,6 +202,47 @@ func TestCancelledInstance(t *testing.T) {
 	same(t, "a deleted series", g.single("")+g.list(""), "")
 	same(t, "a deleted series with showDeleted", g.list("showDeleted=true"), "!series w@2026-01-12T10:00, !w@2026-01-12T10:00, !w@2026-01-21T10:00")
 	same(t, "a deleted series expanded with showDeleted", g.single("showDeleted=true"), "!w@2026-01-12T10:00, !w@2026-01-21T10:00, !w@2026-01-26T10:00, !w@2026-02-02T10:00")
+}
+
+func TestCancelledAndRestoredSeries(t *testing.T) {
+	g := newRig(t, t.TempDir())
+	g.insert(weekly)
+	const moved = "meet1_20260112T100000Z"
+	g.patch(moved, timed("2026-01-14T10:00:00Z", "2026-01-14T11:00:00Z"))
+	g.cancel("meet1_20260119T100000Z")
+	token := g.get(cal + "/events")["nextSyncToken"].(string)
+	sync := func() string {
+		out := g.get(cal + "/events?syncToken=" + url.QueryEscape(token))
+		token = out["nextSyncToken"].(string)
+		return listed(out)
+	}
+	g.patch("meet1", `{"status":"cancelled"}`)
+	same(t, "the moved meeting while the series is cancelled", fmt.Sprint(g.get(cal + "/events/" + moved)["status"]), "cancelled")
+	same(t, "busy while cancelled", g.busy("2026-01-12T00:00:00Z", "2026-03-01T00:00:00Z"), "")
+	same(t, "lists while cancelled", g.list("")+g.single(""), "")
+	same(t, "expanded with showDeleted", g.single("showDeleted=true"), "!w@2026-01-14T10:00, !w@2026-01-19T10:00, !w@2026-01-26T10:00, !w@2026-02-02T10:00")
+	same(t, "sync after cancelling", sync(), "!series w@2026-01-12T10:00, !w@2026-01-14T10:00")
+	same(t, "a change while cancelled", fmt.Sprint(g.patch(moved, `{"summary":"m"}`)["status"]), "cancelled")
+	if status, out := g.do("DELETE", cal+"/events/"+moved, "", nil); status != 410 {
+		t.Errorf("deleting a moved meeting of a cancelled series: %d %v", status, out)
+	}
+	sync()
+
+	g.patch("meet1", `{"status":"confirmed"}`)
+	same(t, "restored", g.single(""), "m@2026-01-14T10:00, w@2026-01-26T10:00, w@2026-02-02T10:00")
+	same(t, "busy after restoring", g.busy("2026-01-12T00:00:00Z", "2026-01-26T00:00:00Z"), "2026-01-14T10:00/2026-01-14T11:00")
+	same(t, "sync after restoring", sync(), "series w@2026-01-12T10:00, m@2026-01-14T10:00")
+}
+
+func TestInstanceOfADeletedSeriesCannotBeWritten(t *testing.T) {
+	g := newRig(t, t.TempDir())
+	g.insert(weekly)
+	g.cancel("meet1")
+	for _, method := range []string{"PATCH", "DELETE"} {
+		if status, out := g.do(method, cal+"/events/meet1_20260119T100000Z", "{}", nil); status != 404 || reason(out) != "notFound" {
+			t.Errorf("%s: %d %v", method, status, out)
+		}
+	}
 }
 
 func TestSyncMovedAndCancelledInstances(t *testing.T) {

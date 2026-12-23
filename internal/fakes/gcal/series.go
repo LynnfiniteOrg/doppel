@@ -1,6 +1,8 @@
 package gcal
 
 import (
+	"maps"
+	"slices"
 	"strings"
 	"time"
 )
@@ -110,6 +112,26 @@ func (c *calendar) exceptions() map[string]map[string]*event {
 	return out
 }
 
+func (c *calendar) changedInstances(series string) []*event {
+	exceptions := c.exceptions()[series]
+	var out []*event
+	for _, suffix := range slices.Sorted(maps.Keys(exceptions)) {
+		if x := exceptions[suffix]; !cancelled(x) {
+			out = append(out, x)
+		}
+	}
+	return out
+}
+
+func (c *calendar) effective(e *event) *event {
+	if master := c.Events[str(e.R, "recurringEventId")]; master == nil || !cancelled(master) || cancelled(e) {
+		return e
+	}
+	r := maps.Clone(e.R)
+	r["status"] = "cancelled"
+	return &event{R: r, Change: e.Change, Created: e.Created}
+}
+
 const horizon = 2 * 365 * 24 * time.Hour
 
 func (f *Fake) instancesOf(c *calendar, m *event, exceptions map[string]*event, from, to time.Time) []span {
@@ -135,7 +157,7 @@ func (f *Fake) instancesOf(c *calendar, m *event, exceptions map[string]*event, 
 	s.rule.walk(s.start, walkTo, func(slot moment) bool {
 		if len(exceptions) > 0 {
 			if x := exceptions[slot.instanceSuffix()]; x != nil {
-				if sp := f.spanOf(c, x); sp.overlaps(from, to) {
+				if sp := f.spanOf(c, c.effective(x)); sp.overlaps(from, to) {
 					out = append(out, sp)
 				}
 				return true
