@@ -59,6 +59,8 @@ func TestLinkHelper(t *testing.T) {
 			symlink.Make(t, filepath.FromSlash(part[1]), part[2])
 		case "junction":
 			err = makeJunction(part[1], part[2])
+		case "rename":
+			err = os.Rename(part[1], part[2])
 		case "chmod":
 			var mode uint64
 			if mode, err = strconv.ParseUint(part[1], 8, 32); err == nil {
@@ -147,6 +149,24 @@ func newLinkProject(t *testing.T, setup, app, scenario []string, runSetup ...str
 		t.Fatal(err)
 	}
 	return lp
+}
+
+func (lp *linkProject) configure(t *testing.T, key string, value any) {
+	t.Helper()
+	file := filepath.Join(lp.dir, "doppel.json")
+	config := map[string]any{}
+	if err := readJSON(file, &config); err != nil {
+		t.Fatal(err)
+	}
+	config[key] = value
+	if err := writeJSON(file, config); err != nil {
+		t.Fatal(err)
+	}
+	p, err := Open(file, lp.Store)
+	if err != nil {
+		t.Fatal(err)
+	}
+	lp.Project = p
 }
 
 func (lp *linkProject) wantUntouched(t *testing.T) {
@@ -355,19 +375,8 @@ func TestSnapshotRefusesATablespace(t *testing.T) {
 	}
 	pgslot.Acquire(t)
 	lp := newLinkProject(t, []string{"mkdir|$PROJECT/space", "postgres|CREATE TABLESPACE fast LOCATION '$PROJECT/space'"}, nil, nil)
-	config := filepath.Join(lp.dir, "doppel.json")
-	raw := strings.Replace(readFile(t, config), `"state":{"databases":["app.db"],"type":"sqlite"}`, `"state":{"type":"postgres"}`, 1)
-	if err := os.WriteFile(config, []byte(raw), 0o644); err != nil {
-		t.Fatal(err)
-	}
-	p, err := Open(config, lp.Store)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if p.Config.State.Type != "postgres" {
-		t.Fatal("the project still uses SQLite")
-	}
-	_, err = p.Snapshot(t.Context(), "base", SnapshotOptions{})
+	lp.configure(t, "state", map[string]any{"type": "postgres"})
+	_, err := lp.Snapshot(t.Context(), "base", SnapshotOptions{})
 	wantLinkError(t, err, "tablespace", "state/pg_tblspc/", "space", "CREATE TABLESPACE")
 }
 
@@ -534,6 +543,75 @@ func TestDoppelDoesntWriteItsOwnFilesThroughALink(t *testing.T) {
 		}
 		check(t)
 	})
+}
+
+func TestFakesLeaveLinkedFoldersAlone(t *testing.T) {
+	fakesDir := "$DOPPEL_FILES_DIR/../fakes"
+	hash := strings.Repeat("ab", 32)
+	for _, tc := range []struct{ name, folder string }{{"blobs", "/s3/blobs"}, {"whole folder", ""}} {
+		link := []string{"rename|" + fakesDir + tc.folder + "|$DOPPEL_FILES_DIR/../old", "symlink|$PROJECT/mine|" + fakesDir + tc.folder}
+		for _, where := range []string{"snapshot.setup", "seed", "run.setup", "scenario"} {
+			t.Run(tc.name+" in "+where, func(t *testing.T) {
+				var setup, app, scenario, runSetup []string
+				switch where {
+				case "snapshot.setup":
+					setup = link
+				case "seed":
+					app = link
+				case "run.setup":
+					runSetup = link
+				case "scenario":
+					scenario = link
+				}
+				lp := newLinkProject(t, append([]string{makeDatabase}, setup...), app, scenario, runSetup...)
+				lp.configure(t, "fakes", map[string]any{"s3": map[string]any{"buckets": []string{"bucket-one"}}, "mail": map[string]any{"provider": "resend"}})
+				mine := filepath.Join(lp.dir, "mine")
+				if err := os.MkdirAll(filepath.Join(mine, "s3", "blobs"), 0o755); err != nil {
+					t.Fatal(err)
+				}
+				names := []string{"photo.txt", hash, "mail.json", "s3/index.json", "s3/blobs/" + hash}
+				for _, name := range names {
+					if err := os.WriteFile(filepath.Join(mine, name), []byte("{}"), 0o644); err != nil {
+						t.Fatal(err)
+					}
+				}
+				_, err := lp.Snapshot(t.Context(), "base", SnapshotOptions{})
+				if where == "run.setup" || where == "scenario" {
+					if err != nil {
+						t.Fatal(err)
+					}
+					if _, err := lp.Fork(t.Context(), "base", "f"); err != nil {
+						t.Fatal(err)
+					}
+					_, err = lp.Run(t.Context(), "f", "", "")
+				}
+				for _, name := range names {
+					if b, err := os.ReadFile(filepath.Join(mine, name)); err != nil || string(b) != "{}" {
+						t.Errorf("the user's %s: %q, %v", name, b, err)
+					}
+				}
+				wantLinkError(t, err, "fakes"+tc.folder+" links to "+mine)
+				if where == "scenario" && !strings.Contains(err.Error(), "changed and removed nothing") {
+					t.Errorf("the message doesn't say that nothing was touched: %v", err)
+				}
+			})
+		}
+	}
+}
+
+func TestRunNumbersGoOnAfterADeletedRun(t *testing.T) {
+	lp, f, _ := startedFork(t)
+	for want := 2; want <= 4; want++ {
+		if want == 4 {
+			if err := os.RemoveAll(filepath.Join(f.Path, "runs", "0001")); err != nil {
+				t.Fatal(err)
+			}
+		}
+		r, err := lp.Run(t.Context(), "f", "", "")
+		if err != nil || r.Run != want {
+			t.Fatalf("run %d: %+v, %v", want, r, err)
+		}
+	}
 }
 
 func TestRunThatLinksItsDatabaseOutFails(t *testing.T) {

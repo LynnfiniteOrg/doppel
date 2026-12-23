@@ -278,7 +278,7 @@ func (p *Project) buildSnapshot(ctx context.Context, running state.Running, dir,
 	maps.Copy(vars, running.Env())
 	maps.Copy(vars, fk.Env())
 	err = p.setupAndSeed(ctx, fk, in, running, out, act, vars, logs, clk, warnings)
-	if cerr := fk.Close(); err == nil {
+	if cerr := closeFakes(fk); err == nil {
 		err = cerr
 	}
 	if err != nil {

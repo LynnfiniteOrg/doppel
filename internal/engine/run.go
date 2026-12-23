@@ -326,7 +326,12 @@ func (p *Project) runCoordinatedCached(ctx context.Context, forkName string, opt
 	if err := checkForkLinks(fork.Path, links, snap.State, what, remedy); err != nil {
 		return nil, err
 	}
-	n := len(runs) + 1
+	n := 1
+	for _, run := range runs {
+		if number, err := strconv.Atoi(filepath.Base(run)); err == nil {
+			n = max(n, number+1)
+		}
+	}
 	dir := filepath.Join(fork.Path, "runs", fmt.Sprintf("%04d", n))
 	if err := os.MkdirAll(filepath.Dir(dir), 0o755); err != nil {
 		return nil, err
@@ -603,7 +608,7 @@ func (p *Project) runSession(ctx context.Context, c *config.Config, fork *ForkMe
 		return err
 	}
 	defer func() {
-		if ferr := fk.Close(); err == nil && ferr != nil {
+		if ferr := closeFakes(fk); err == nil && ferr != nil {
 			err = ferr
 		}
 	}()

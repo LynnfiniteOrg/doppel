@@ -10,6 +10,7 @@ import (
 
 	"github.com/LynnfiniteOrg/doppel/internal/clone"
 	"github.com/LynnfiniteOrg/doppel/internal/config"
+	"github.com/LynnfiniteOrg/doppel/internal/fakes"
 )
 
 const tablespaceDir = "state/pg_tblspc/"
@@ -162,6 +163,10 @@ func linkProblem(err error, what, remedy string) error {
 		return errorf(ErrOutsideLink, "%s: %s. %s", what, e.Message, remedy)
 	}
 	return err
+}
+
+func closeFakes(fk *fakes.Set) error {
+	return linkProblem(fk.Close(), "doppel's own folder for the fakes has a link in it", "Doppel changed and removed nothing there, and didn't save the fakes. Take out whatever makes that link.")
 }
 
 func unlistedProblem(folders []string, what, remedy string) error {
