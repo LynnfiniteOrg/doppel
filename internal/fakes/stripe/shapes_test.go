@@ -237,3 +237,79 @@ func TestListsLookUpInvoicesOnce(t *testing.T) {
 		t.Fatalf("%d lookups were built, want one each for invoices by payment and by charge, charges and refunds", n)
 	}
 }
+
+func TestDeletedCouponsStayWithTheirDiscount(t *testing.T) {
+	h := newHarness(t, t.TempDir())
+	price := h.monthly("1200")
+	save := func(percent string) {
+		h.ok("POST", "/v1/coupons", "id", "SAVE", "percent_off", percent, "duration", "forever")
+	}
+	session := func(coupon string, params ...string) string {
+		s := h.ok("POST", "/v1/checkout/sessions", append([]string{"success_url", "http://x", "discounts[0][coupon]", coupon, "line_items[0][quantity]", "1"}, params...)...)
+		return "/v1/checkout/sessions/" + s["id"].(string)
+	}
+	buy := func(coupon string) (string, string) {
+		path := session(coupon, "mode", "subscription", "line_items[0][price]", price)
+		h.visit(h.ok("GET", path)["url"].(string))
+		return path, "/v1/subscriptions/" + h.ok("GET", path)["subscription"].(string)
+	}
+	check := func(when, path, expand, percent string, redeemed float64) {
+		t.Helper()
+		out := h.ok("GET", path, "expand[0]", expand)
+		if inv, ok := out["latest_invoice"].(map[string]any); ok {
+			out = inv
+		}
+		d := out["discounts"].([]any)[0].(map[string]any)
+		if source, ok := d["source"].(map[string]any); ok {
+			d = source
+		}
+		c, _ := d["coupon"].(map[string]any)
+		if fmt.Sprint(c["percent_off"]) != percent || c["times_redeemed"] != redeemed {
+			t.Fatalf("%s, %s of %s: %v, want %s%% redeemed %v times", when, expand, path, c, percent, redeemed)
+		}
+	}
+	save("10")
+	firstSession, first := buy("SAVE")
+	secondSession, second := buy("SAVE")
+	open := session("SAVE", "mode", "subscription", "line_items[0][price]", price)
+	once := session("SAVE", "mode", "payment", "line_items[0][price_data][currency]", "usd", "line_items[0][price_data][unit_amount]", "500", "line_items[0][price_data][product_data][name]", "Mug")
+	h.visit(h.ok("GET", once)["url"].(string))
+	check("before", first, "discounts.source.coupon", "10", 2)
+	h.ok("POST", "/v1/coupons", "id", "KEPT", "percent_off", "25", "duration", "forever")
+	_, kept := buy("KEPT")
+	h.ok("DELETE", "/v1/coupons/SAVE")
+	check("another coupon was deleted", kept, "discounts.source.coupon", "25", 1)
+	old := func(when string) {
+		t.Helper()
+		for range 20 {
+			check(when, first, "discounts.source.coupon", "10", 0)
+			check(when, second, "discounts.source.coupon", "10", 1)
+			check(when, first, "latest_invoice.discounts.source.coupon", "10", 0)
+			check(when, firstSession, "discounts.coupon", "10", 0)
+			check(when, secondSession, "discounts.coupon", "10", 1)
+			check(when, open, "discounts.coupon", "10", 2)
+			check(when, once, "discounts.coupon", "10", 2)
+		}
+	}
+	old("deleted")
+	save("50")
+	_, third := buy("SAVE")
+	old("another coupon has the ID")
+	check("new", third, "discounts.source.coupon", "50", 1)
+	h.ok("DELETE", "/v1/coupons/SAVE")
+	old("both deleted")
+	check("both deleted", third, "discounts.source.coupon", "50", 0)
+}
+
+func TestTheSameDiscountIsReadFromTheSamePlace(t *testing.T) {
+	h := newHarness(t, t.TempDir())
+	for i := range 20 {
+		id := fmt.Sprintf("in_doppel%014d", 20-i)
+		h.f.data.Objects[id] = object{"id": id, "object": "invoice", "discount": object{"id": "di_1", "object": "discount", "start": 20 - i}}
+	}
+	for range 50 {
+		if d, ok := h.f.findDiscount("di_1"); !ok || d["start"] != 1 {
+			t.Fatalf("%v", d)
+		}
+	}
+}

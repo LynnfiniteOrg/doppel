@@ -262,14 +262,44 @@ func (f *Fake) invoiceOf(field string, paid object) any {
 	return nil
 }
 
-func (f *Fake) deletedCoupon(id string) (object, bool) {
+const couponDeleted = hidden + "deleted"
+
+func usedCoupon(obj object) object {
+	if obj["object"] == "checkout.session" {
+		return mapParam(obj, hidden+"coupon")
+	}
+	return mapParam(mapParam(obj, "discount"), "coupon")
+}
+
+func (f *Fake) markCouponDeleted(id string) {
 	for _, obj := range f.data.Objects {
-		discount, _ := obj["discount"].(object)
-		if coupon, ok := discount["coupon"].(object); ok && coupon["id"] == id && f.visible(obj) {
-			return coupon, true
+		if c := usedCoupon(obj); c != nil && c["id"] == id {
+			c[couponDeleted] = true
 		}
 	}
-	return nil, false
+}
+
+func (f *Fake) keepDeletedCoupon(obj object, parts []string) {
+	if len(parts) < 2 || parts[1] != "coupon" {
+		return
+	}
+	var holder, used object
+	switch {
+	case obj["object"] == "discount" && parts[0] == "source":
+		d, _ := f.findDiscount(str(obj, "id"))
+		holder, used = mapParam(obj, "source"), mapParam(d, "coupon")
+	case obj["object"] == "checkout.session" && parts[0] == "discounts":
+		if discounts := listParam(obj["discounts"]); len(discounts) == 1 {
+			holder, _ = discounts[0].(object)
+			used = usedCoupon(f.data.Objects[str(obj, "id")])
+		}
+	}
+	if used == nil || holder["coupon"] != used["id"] {
+		return
+	}
+	if used[couponDeleted] == true || f.data.Objects[str(used, "id")] == nil {
+		holder["coupon"] = f.render(used)
+	}
 }
 
 func (f *Fake) chargesOf(intent string) object {
@@ -308,10 +338,11 @@ func (f *Fake) confirmationSecret(invoice object) any {
 }
 
 func (f *Fake) findDiscount(id string) (object, bool) {
-	for _, obj := range f.data.Objects {
-		if d, ok := obj["discount"].(object); ok && d["id"] == id && f.visible(obj) {
-			return d, true
+	var first string
+	for holder, obj := range f.data.Objects {
+		if mapParam(obj, "discount")["id"] == id && f.visible(obj) && (first == "" || holder < first) {
+			first = holder
 		}
 	}
-	return nil, false
+	return mapParam(f.data.Objects[first], "discount"), first != ""
 }
