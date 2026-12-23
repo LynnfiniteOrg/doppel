@@ -28,6 +28,8 @@ Some requests are refused now. Real Stripe refuses them too, unless the table sa
 | `ui_mode=hosted` to Checkout | `2026-03-25.dahlia` | Send `hosted_page` |
 | `payment_method_types` to a payment intent or Checkout | `2026-09-30.endive` | Leave it out, or send `allowed_payment_method_types` |
 
+One request is accepted with a warning: confirming a payment intent without a `return_url` after choosing its payment methods on an update or on the confirmation. Stripe's pages don't clearly allow this, so real Stripe may refuse it. Sending a `return_url` is safe.
+
 **What to do**
 
 - If your app uses an official SDK, you don't have to set a version: the SDK sends its own. Change the code that reads a field or sends a parameter from the tables above. SDKs for Node, Python, Ruby and PHP from before mid-2023 send no version, so do the next step.

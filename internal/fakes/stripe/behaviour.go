@@ -2,6 +2,7 @@ package stripe
 
 import (
 	"fmt"
+	"maps"
 	"slices"
 	"strings"
 )
@@ -9,6 +10,7 @@ import (
 const (
 	endive          = "2026-09-30.endive"
 	mayRedirectKey  = hidden + "may_redirect"
+	chosenLaterKey  = hidden + "methods_chosen_later"
 	billingModeKey  = hidden + "billing_mode"
 	releasedKey     = hidden + "released"
 	sessionKey      = hidden + "checkout_session"
@@ -173,6 +175,9 @@ func choosesMethods(p map[string]any) bool {
 }
 
 func useChosenMethods(pi object) {
+	if pi[mayRedirectKey] == true {
+		pi[chosenLaterKey] = true
+	}
 	delete(pi, mayRedirectKey)
 	delete(pi, "automatic_payment_methods")
 }
@@ -197,9 +202,19 @@ func (f *Fake) requestConfirmation(id string, p map[string]any) (object, *apiErr
 		if err := f.checkConfirmation(p, automatic, automatic && pi[mayRedirectKey] == true, link); err != nil {
 			return nil, err
 		}
+		before := copyValue(pi).(object)
 		if choosesMethods(p) {
 			useChosenMethods(pi)
 		}
+		unclear := pi[chosenLaterKey] == true && !offSession(p) && link == ""
+		out, err := f.confirmIntent(id, p)
+		if err != nil && err.status == 400 {
+			clear(pi)
+			maps.Copy(pi, before)
+		} else if unclear {
+			f.note("the app confirmed a payment intent without a return_url after choosing its payment methods on an update or on the confirmation; the fake Stripe accepts that, but Stripe's pages don't clearly allow it, so real Stripe may refuse it; sending a return_url is safe")
+		}
+		return out, err
 	}
 	return f.confirmIntent(id, p)
 }
@@ -275,9 +290,15 @@ func (f *Fake) takeNotes() []string {
 	return notes
 }
 
+func (f *Fake) note(text string) {
+	if !slices.Contains(f.versions.notes, text) {
+		f.versions.notes = append(f.versions.notes, text)
+	}
+}
+
 func (f *Fake) noteFlexibleBilling(sub object) {
 	if subscriptionMode(sub) == "flexible" {
-		f.versions.notes = append(f.versions.notes, "the app changed a subscription whose billing_mode is flexible, and the fake Stripe billed the change like classic; on real Stripe the amounts, the invoice and the billing date can differ")
+		f.note("the app changed a subscription whose billing_mode is flexible, and the fake Stripe billed the change like classic; on real Stripe the amounts, the invoice and the billing date can differ")
 	}
 }
 

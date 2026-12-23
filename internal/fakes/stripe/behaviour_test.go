@@ -1,6 +1,8 @@
 package stripe
 
 import (
+	"reflect"
+	"strconv"
 	"strings"
 	"testing"
 
@@ -451,6 +453,13 @@ func TestFlexibleBillingIsNamedWhenItMatters(t *testing.T) {
 		if got := warned("items[0][id]", item, "items[0][quantity]", "3", "proration_behavior", "always_invoice"); got != (mode == "flexible") {
 			t.Errorf("%s: warned %v", mode, got)
 		}
+		sub = h.ok("POST", "/v1/subscriptions", "customer", h.buyer(), "items[0][price]", h.plan(), "billing_mode[type]", mode, "trial_period_days", "7")
+		if warned("trial_end", strconv.FormatInt(h.f.now()+20*86400, 10)) {
+			t.Errorf("%s: warned about a longer trial", mode)
+		}
+		if got := warned("trial_end", "now"); got != (mode == "flexible") {
+			t.Errorf("%s, trial_end=now: warned %v", mode, got)
+		}
 	}
 }
 
@@ -474,6 +483,68 @@ func TestMethodsChosenLaterNeedNoReturnURL(t *testing.T) {
 			h.ok("POST", onConfirm+"/confirm", param, "card", "error_on_requires_action", "true")
 			h.ok("POST", onUpdate, param, "card")
 			h.ok("POST", onUpdate+"/confirm", "error_on_requires_action", "true")
+		}
+	}
+}
+
+func TestRefusedConfirmationChangesNothing(t *testing.T) {
+	h := newHarness(t, t.TempDir())
+	h.version = "2024-06-20"
+	pi := h.ok("POST", "/v1/payment_intents", "amount", "500", "currency", "usd", "payment_method", "pm_card_visa")
+	id := pi["id"].(string)
+	stored := copyValue(h.f.data.Objects[id])
+	refused := func(param string, params ...string) {
+		t.Helper()
+		if e := h.fails(400, "", "POST", "/v1/payment_intents/"+id+"/confirm", params...); param != "" && e["param"] != param {
+			t.Errorf("%v: %v", params, e)
+		}
+		if now := h.f.data.Objects[id]; !reflect.DeepEqual(stored, copyValue(now)) {
+			t.Errorf("%v changed the payment:\n%v\n%v", params, stored, now)
+		}
+	}
+	refused("", "allowed_payment_method_types[0]", "card", "payment_method_options[card][capture_method]", "bogus")
+	refused("return_url")
+	refused("", "allowed_payment_method_types[0]", "card", "error_on_requires_action", "maybe")
+	refused("return_url")
+	calls := h.recorded(record.Request)
+	for _, c := range calls {
+		if strings.Contains(strings.Join(c.APIVersionWarnings, " "), "without a return_url") {
+			t.Errorf("a refused confirmation warned: %v", c.APIVersionWarnings)
+		}
+	}
+}
+
+func TestConfirmingWithoutReturnURLAfterChoosingMethodsWarns(t *testing.T) {
+	const choice = "allowed_payment_method_types[0]"
+	for name, c := range map[string]struct {
+		create, update, confirm []string
+		want                    bool
+	}{
+		"chosen on the confirmation": {confirm: []string{choice, "card"}, want: true},
+		"chosen on an update":        {update: []string{choice, "card"}, want: true},
+		"chosen at the start":        {create: []string{choice, "card"}},
+		"no redirects":               {create: []string{"automatic_payment_methods[enabled]", "true", "automatic_payment_methods[allow_redirects]", "never"}, confirm: []string{choice, "card"}},
+		"with a return_url":          {confirm: []string{choice, "card", "return_url", "http://x"}},
+		"off session":                {update: []string{choice, "card"}, confirm: []string{"off_session", "true"}},
+		"declined":                   {confirm: []string{choice, "card", "payment_method", "pm_card_chargeDeclined"}, want: true},
+	} {
+		h := newHarness(t, t.TempDir())
+		h.version = "2024-06-20"
+		pi := h.ok("POST", "/v1/payment_intents", append([]string{"amount", "500", "currency", "usd", "payment_method", "pm_card_visa"}, c.create...)...)
+		path := "/v1/payment_intents/" + pi["id"].(string)
+		if c.update != nil {
+			h.ok("POST", path, c.update...)
+		}
+		want := 200
+		if name == "declined" {
+			want = 402
+		}
+		if status, out := h.call("POST", path+"/confirm", c.confirm...); status != want {
+			t.Errorf("%s: %d %v", name, status, out)
+		}
+		calls := h.recorded(record.Request)
+		if got := strings.Contains(strings.Join(calls[len(calls)-1].APIVersionWarnings, " "), "without a return_url"); got != c.want {
+			t.Errorf("%s: warned %v", name, got)
 		}
 	}
 }

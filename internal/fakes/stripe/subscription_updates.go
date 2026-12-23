@@ -242,6 +242,7 @@ func (f *Fake) checkTrialEnd(sub object, p map[string]any) (func() (func(), *api
 			return nil, err
 		}
 		return func() (func(), *apiError) {
+			f.noteFlexibleBilling(sub)
 			start := f.clock().UTC()
 			end := addInterval(start, interval, count)
 			f.setPeriod(sub, start.Unix(), end.Unix())
