@@ -132,9 +132,8 @@ func (a *app) tokenMatches(given string) bool {
 	return subtle.ConstantTimeCompare([]byte(given), []byte(a.token)) == 1
 }
 
-func (a *app) routes() *http.ServeMux {
-	mux := http.NewServeMux()
-	for pattern, h := range map[string]http.HandlerFunc{
+func (a *app) routes() map[string]http.HandlerFunc {
+	return map[string]http.HandlerFunc{
 		"GET /{$}":                        a.handleIndex,
 		"GET /session.js":                 a.handleAsset,
 		"GET /app.js":                     a.handleAsset,
@@ -163,14 +162,14 @@ func (a *app) routes() *http.ServeMux {
 		"POST /api/jobs/rm":               jobHandler(a, "rm", buildRM),
 		"POST /api/jobs/prune":            jobHandler(a, "prune", buildPrune),
 		"POST /api/jobs/cancel":           api(a.handleJobCancel),
-	} {
-		mux.HandleFunc(pattern, h)
 	}
-	return mux
 }
 
 func (a *app) handler(address string) http.Handler {
-	mux := a.routes()
+	mux := http.NewServeMux()
+	for pattern, h := range a.routes() {
+		mux.HandleFunc(pattern, h)
+	}
 	return localhttp.Guard("local UI server", address, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if strings.HasPrefix(r.URL.Path, "/api/") && !a.tokenMatches(r.Header.Get("X-Doppel-Token")) {
 			localhttp.Error(w, http.StatusUnauthorized, "missing or invalid X-Doppel-Token; open the link printed by doppel ui")

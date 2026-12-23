@@ -29,24 +29,31 @@ func TestTokenRequiredOnlyForAPI(t *testing.T) {
 		}
 	}
 
-	wrong := strings.Repeat("0", len(h.token))
-	for _, tc := range []struct{ method, path string }{
-		{http.MethodGet, "/api/state"},
-		{http.MethodHead, "/api/state"},
-		{http.MethodGet, "/api/events"},
-		{http.MethodGet, "/api/run"},
-		{http.MethodPut, "/api/config"},
-		{http.MethodPost, "/api/jobs/snapshot"},
-		{http.MethodDelete, "/api/scenario"},
-	} {
-		for _, token := range []string{"", wrong} {
-			if r := send(t, h.client, tc.method, h.baseURL+tc.path, token, nil, nil); r.code != http.StatusUnauthorized {
-				t.Errorf("%s %s with token %q = %d, want 401", tc.method, tc.path, token, r.code)
+	unauthorized := &http.Client{Timeout: 10 * time.Second}
+	apiRoutes := 0
+	for pattern := range (&app{jobs: &jobManager{}}).routes() {
+		method, path, _ := strings.Cut(pattern, " ")
+		if !strings.HasPrefix(path, "/api/") {
+			continue
+		}
+		apiRoutes++
+		for _, tc := range []struct {
+			name, query, token string
+			headers            map[string]string
+		}{
+			{name: "no token"},
+			{name: "wrong token", token: strings.Repeat("0", len(h.token))},
+			{name: "token in the query", query: "?token=" + h.token},
+			{name: "token in a cookie", headers: map[string]string{"Cookie": "doppel_ui_session=" + h.token}},
+		} {
+			if r := send(t, unauthorized, method, h.baseURL+path+tc.query, tc.token, nil, tc.headers); r.code != http.StatusUnauthorized {
+				t.Errorf("%s with %s = %d, want 401", pattern, tc.name, r.code)
+				break
 			}
 		}
 	}
-	if r := send(t, h.client, http.MethodGet, h.baseURL+"/api/state", "", nil, map[string]string{"Cookie": "doppel_ui_session=" + h.token}); r.code != http.StatusUnauthorized {
-		t.Errorf("GET /api/state with only a cookie = %d, want 401", r.code)
+	if apiRoutes == 0 {
+		t.Fatal("no /api/ routes registered")
 	}
 	h.expect(t, http.StatusOK, http.MethodGet, "/api/state", nil)
 }

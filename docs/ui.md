@@ -2,6 +2,8 @@
 
 Run `doppel ui` in a project or pass `--config path/to/doppel.json` (defaults to `http://127.0.0.1:7846`, `--listen` overrides). Open the link it prints, including the part after `#`. The page keeps the token for that tab only, so reloading works, and a new tab needs the printed link again. The link changes each time `doppel ui` starts.
 
+Your browser's history may keep the printed link. It stops working when `doppel ui` ends.
+
 ## Views
 
 - **Scenarios:** edit command and replay scenarios, import retained `calls.jsonl`, run scratch tests, inspect responses/calls/logs.
