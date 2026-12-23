@@ -1,6 +1,9 @@
 package diff
 
-import "testing"
+import (
+	"strings"
+	"testing"
+)
 
 func TestStillClockFindings(t *testing.T) {
 	t.Parallel()
@@ -69,6 +72,17 @@ func TestStillClockFindingsCompareValues(t *testing.T) {
 	wrong := Field{Path: "response.user", A: "bob", B: "ANN"}
 	at := func(s string) Field { return Field{Path: "response.at", A: "2025-04-01T00:00:00.000Z", B: s} }
 
+	id := func(n string) string { return strings.Repeat(n, 32) }
+	ids := func(a, b string) Field { return Field{Path: "response.id", A: id(a), B: id(b)} }
+	mails := func(n int) *Report {
+		r := mail("ann@example.test")
+		for range n - 1 {
+			r.Emails = append(r.Emails, r.Emails[0])
+		}
+		r.finish()
+		return r
+	}
+
 	for name, tc := range map[string]struct {
 		still, moving *Report
 		fields        int
@@ -77,6 +91,9 @@ func TestStillClockFindingsCompareValues(t *testing.T) {
 		"another value":            {call(wrong), call(user), 1},
 		"one more field":           {call(user, Field{Path: "status", A: 200, B: 409}), call(user), 1},
 		"only the time is new":     {call(at("2025-04-01T00:00:01.000Z")), call(at("2025-04-01T00:00:09.000Z")), 0},
+		"random ids":               {call(ids("a", "b")), call(ids("c", "d")), 0},
+		"another record's id":      {call(ids("a", "b")), call(ids("a", "d")), 1},
+		"one more of the same":     {mails(3), mails(2), 1},
 		"email to someone else":    {mail("ann@example.test"), mail("bob@example.test"), 1},
 		"email to the same reader": {mail("ann@example.test"), mail("ann@example.test"), 0},
 	} {

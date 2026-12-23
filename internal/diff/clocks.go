@@ -17,11 +17,32 @@ func ClockNote(clock string) string {
 	return ""
 }
 
-type trait struct{ where, path, value, on string }
+type trait struct{ where, path, value, on, a, b string }
 
 func (p trait) place() trait { return trait{where: p.where, path: p.path} }
 
-func (p trait) area() trait { return trait{where: p.where} }
+func (p trait) area() trait { return trait{where: withoutIDs(p.where)} }
+
+func (p trait) masked() trait {
+	return trait{where: withoutIDs(p.where), path: p.path, value: withoutIDs(p.value), on: withoutIDs(p.on)}
+}
+
+func (p trait) sides() []trait {
+	var out []trait
+	if p.a != nothing {
+		out = append(out, trait{where: p.where, path: p.path, a: p.a})
+	}
+	if p.b != nothing {
+		out = append(out, trait{where: p.where, path: p.path, b: p.b})
+	}
+	return out
+}
+
+var randomID = regexp.MustCompile(`(?i)\b(?:[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}|[0-9a-f]{16,})\b`)
+
+func withoutIDs(s string) string { return randomID.ReplaceAllString(s, "<id>") }
+
+var nothing = timeless(nil)
 
 var timeInText = regexp.MustCompile(`\d{4}-\d\d-\d\d[T ]\d\d:\d\d(:\d\d(\.\d+)?)?(Z|[+-]\d\d(:?\d\d)?)?|(Mon|Tue|Wed|Thu|Fri|Sat|Sun), \d\d [A-Z][a-z]{2} \d{4} \d\d:\d\d:\d\d GMT|\b1[5-9]\d{8}(\d{3})?\b`)
 
@@ -72,7 +93,7 @@ func viewTraits(v *ChangeView) (kind string, value any) {
 }
 
 func fieldTrait(whole trait, f Field) trait {
-	return trait{whole.where, whole.path + " " + f.Path, timeless(f.A, f.B, f.Text), whole.on}
+	return trait{whole.where, whole.path + " " + f.Path, timeless(f.A, f.B, f.Text), whole.on, timeless(f.A), timeless(f.B)}
 }
 
 func rowTrait(d RowDiff) trait {
@@ -82,7 +103,7 @@ func rowTrait(d RowDiff) trait {
 	for _, f := range d.References {
 		values = append(values, f.Path, f.A, f.B)
 	}
-	return trait{"database " + d.Table, aKind + ">" + bKind, timeless(values...), timeless(d.Key)}
+	return trait{"database " + d.Table, aKind + ">" + bKind, timeless(values...), timeless(d.Key), timeless(a), timeless(b)}
 }
 
 func fileTrait(d FileDiff) trait {
@@ -94,7 +115,7 @@ func fileTrait(d FileDiff) trait {
 	}
 	aKind, a := side(d.A)
 	bKind, b := side(d.B)
-	return trait{"files " + d.Path, aKind + ">" + bKind, timeless(a, b, d.Text), ""}
+	return trait{"files " + d.Path, aKind + ">" + bKind, timeless(a, b, d.Text), "", timeless(a), timeless(b)}
 }
 
 func itemTrait(section string, d ItemDiff) trait {
@@ -108,7 +129,7 @@ func itemTrait(section string, d ItemDiff) trait {
 	for _, key := range []string{"service", "kind", "host", "method", "path"} {
 		where += " " + stringField(m, key)
 	}
-	return trait{where, d.Change, timeless(d.A, d.B), timeless(m["query"], m["request"])}
+	return trait{where, d.Change, timeless(d.A, d.B), timeless(m["query"], m["request"]), timeless(d.A), timeless(d.B)}
 }
 
 func keepFields(fields []Field, whole trait, ok func(trait) bool) ([]Field, bool) {
@@ -162,11 +183,34 @@ func traitsOf(reports []*Report, of func(trait) trait) map[trait]bool {
 	return out
 }
 
-func exactly(p trait) trait { return p }
-
 func (r *Report) Beyond(known ...*Report) *Report {
-	seen := traitsOf(known, exactly)
-	return r.keep(func(p trait) bool { return !seen[p] })
+	seen, sides := map[trait]int{}, map[trait]bool{}
+	for _, k := range known {
+		here := map[trait]int{}
+		k.keep(func(p trait) bool {
+			here[p]++
+			if m := p.masked(); m != p {
+				here[m]++
+			}
+			for _, s := range p.sides() {
+				sides[s] = true
+			}
+			return true
+		})
+		for p, n := range here {
+			seen[p] = max(seen[p], n)
+		}
+	}
+	return r.keep(func(p trait) bool {
+		m := p.masked()
+		if seen[p] <= 0 && (seen[m] <= 0 || slices.ContainsFunc(p.sides(), func(s trait) bool { return sides[s] })) {
+			return true
+		}
+		if seen[p]--; m != p {
+			seen[m]--
+		}
+		return false
+	})
 }
 
 func (r *Report) Elsewhere(known ...*Report) *Report {
@@ -178,7 +222,7 @@ func Repeated(reports []*Report, known ...*Report) *Report {
 	places := traitsOf(known, trait.place)
 	key := func(p trait) trait {
 		if places[p.place()] {
-			return p
+			return p.masked()
 		}
 		return p.area()
 	}
