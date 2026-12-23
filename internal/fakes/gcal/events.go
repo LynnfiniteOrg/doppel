@@ -4,6 +4,7 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"fmt"
+	"maps"
 	"net/http"
 	"net/url"
 	"regexp"
@@ -433,6 +434,8 @@ func intOf(v any) int {
 	return 0
 }
 
+// lookup finds an event by id. An instance that only the rule gives is materialized, and is cancelled
+// if its series is.
 func (f *Fake) lookup(c *calendar, id string) (e *event, materialized bool) {
 	if e := c.Events[id]; e != nil {
 		return e, false
@@ -442,15 +445,13 @@ func (f *Fake) lookup(c *calendar, id string) (e *event, materialized bool) {
 		return nil, false
 	}
 	m := c.Events[master]
-	if m == nil || m.R["recurrence"] == nil || str(m.R, "status") == "cancelled" {
+	if m == nil || m.R["recurrence"] == nil {
 		return nil, false
 	}
-	for _, inst := range f.instancesOf(c, m, time.Time{}, time.Time{}, 0) {
-		if str(inst.R, "id") == master+"_"+suffix {
-			return inst, true
-		}
+	if s, ok := f.seriesOf(c, m); ok {
+		e = s.instance(suffix)
 	}
-	return nil, false
+	return e, e != nil
 }
 
 func (f *Fake) get(c *calendar, r *http.Request, q url.Values, id string) reply {
@@ -475,7 +476,7 @@ func (f *Fake) change(c *calendar, r *http.Request, q url.Values, raw []byte, id
 		return *rep
 	}
 	e, materialized := f.lookup(c, id)
-	if e == nil {
+	if e == nil || materialized && cancelled(e) {
 		return notFound()
 	}
 	if m := r.Header.Get("If-Match"); m != "" && m != e.etag() {
@@ -530,6 +531,9 @@ func (f *Fake) change(c *calendar, r *http.Request, q url.Values, raw []byte, id
 		ne.Created = ne.Change
 	}
 	c.Events[id] = ne
+	if cancelled(ne) {
+		f.cancelInstances(c, id)
+	}
 	f.notifyEvents(c.ID)
 	return jsonReply(200, ne.view())
 }
@@ -538,9 +542,13 @@ func (f *Fake) cancel(c *calendar, e *event) {
 	e.R["status"] = "cancelled"
 	e.R["updated"] = stamp(f.now())
 	e.Change = f.data.next()
-	id := str(e.R, "id")
-	for _, x := range c.Events {
-		if str(x.R, "recurringEventId") == id && str(x.R, "status") != "cancelled" {
+	f.cancelInstances(c, str(e.R, "id"))
+}
+
+func (f *Fake) cancelInstances(c *calendar, series string) {
+	exceptions := c.exceptions()[series]
+	for _, suffix := range slices.Sorted(maps.Keys(exceptions)) {
+		if x := exceptions[suffix]; !cancelled(x) {
 			f.cancel(c, x)
 		}
 	}
@@ -554,7 +562,7 @@ func (f *Fake) remove(c *calendar, r *http.Request, q url.Values, id string) rep
 		return *rep
 	}
 	e, materialized := f.lookup(c, id)
-	if e == nil {
+	if e == nil || materialized && cancelled(e) {
 		return notFound()
 	}
 	if str(e.R, "status") == "cancelled" {
@@ -609,49 +617,6 @@ func (f *Fake) move(who caller, c *calendar, q url.Values, id string) reply {
 	f.notifyEvents(c.ID)
 	f.notifyEvents(d.ID)
 	return jsonReply(200, ne.view())
-}
-
-func (f *Fake) instancesOf(c *calendar, m *event, from, to time.Time, limit int, withCancelled ...bool) []*event {
-	start, end, rep := f.times(c, m.R)
-	if rep != nil {
-		return nil
-	}
-	lines, _ := m.R["recurrence"].([]any)
-	rl, err := parseRecurrence(lines, start)
-	if err != nil {
-		return nil
-	}
-	id := str(m.R, "id")
-	var out []*event
-	dur := end.t.Sub(start.t)
-	for _, s := range rl.expand(start, dur, from, to, limit) {
-		iid := id + "_" + s.instanceSuffix()
-		if x := c.Events[iid]; x != nil {
-			if str(x.R, "status") != "cancelled" || (len(withCancelled) > 0 && withCancelled[0]) {
-				out = append(out, x)
-			}
-			continue
-		}
-		inst := map[string]any{}
-		for k, v := range m.R {
-			if k != "recurrence" {
-				inst[k] = v
-			}
-		}
-		e := s
-		if start.allDay {
-			e = s.at(s.t.Year(), s.t.Month(), s.t.Day()+int(dur.Hours()/24+0.5))
-		} else {
-			e = moment{t: s.t.Add(dur), loc: end.loc, zone: end.zone}
-			e.t = e.t.In(end.loc)
-		}
-		inst["id"] = iid
-		inst["start"], inst["end"] = s.resource(), e.resource()
-		inst["recurringEventId"] = id
-		inst["originalStartTime"] = s.resource()
-		out = append(out, &event{R: inst, Change: m.Change, Created: m.Created})
-	}
-	return out
 }
 
 func (f *Fake) startOf(c *calendar, e *event) (time.Time, time.Time) {
@@ -720,8 +685,6 @@ func syncFull() reply {
 	return apiError(410, "fullSyncRequired", "Sync token is no longer valid, a full sync is required.")
 }
 
-const horizon = 2 * 365 * 24 * time.Hour
-
 func (f *Fake) list(c *calendar, q url.Values) reply {
 	if rep := checkParams(q, listParams...); rep != nil {
 		return *rep
@@ -756,7 +719,7 @@ func (f *Fake) list(c *calendar, q url.Values) reply {
 		}
 		offset = n
 	}
-	var items []*event
+	var items []span
 	if tok := q.Get("syncToken"); tok != "" {
 		for _, p := range []string{"timeMin", "timeMax", "q", "orderBy", "iCalUID", "updatedMin", "privateExtendedProperty", "sharedExtendedProperty"} {
 			if q.Has(p) {
@@ -772,7 +735,7 @@ func (f *Fake) list(c *calendar, q url.Values) reply {
 		}
 		for _, e := range c.Events {
 			if e.Change > n {
-				items = append(items, e)
+				items = append(items, span{event: e})
 			}
 		}
 		sort.Slice(items, func(i, j int) bool { return items[i].Change < items[j].Change })
@@ -796,47 +759,38 @@ func (f *Fake) list(c *calendar, q url.Values) reply {
 			}
 			updatedMin = t
 		}
-		for _, e := range c.Events {
-			if str(e.R, "status") == "cancelled" && !showDeleted {
-				continue
-			}
-			if e.R["recurringEventId"] != nil && single {
-				continue
-			}
-			if e.R["recurrence"] != nil && single {
-				if str(e.R, "status") == "cancelled" {
-					continue
-				}
-				to := timeMax
-				if to.IsZero() {
-					from := timeMin
-					if from.IsZero() {
-						from, _ = f.startOf(c, e)
+		// Google returns cancelled events when asked to, always when filtering by updatedMin, and
+		// for a series that still exists always when that series isn't expanded.
+		allCancelled := showDeleted || !updatedMin.IsZero()
+		exceptions := c.exceptions()
+		for id, e := range c.Events {
+			master := c.Events[str(e.R, "recurringEventId")]
+			switch {
+			case single && e.R["recurringEventId"] != nil:
+			case cancelled(e) && !allCancelled && (master == nil || cancelled(master)):
+			case e.R["recurrence"] != nil && single:
+				for _, x := range f.instancesOf(c, e, exceptions[id], timeMin, timeMax) {
+					if !cancelled(x.event) || allCancelled {
+						items = append(items, x)
 					}
-					to = from.Add(horizon)
 				}
-				items = append(items, f.instancesOf(c, e, timeMin, to, 0, showDeleted)...)
-				continue
-			}
-			s, en := f.startOf(c, e)
-			if e.R["recurrence"] != nil {
-				if len(f.instancesOf(c, e, timeMin, timeMax, 1, true)) == 0 {
-					continue
+			case e.R["recurrence"] != nil:
+				if s, ok := f.seriesOf(c, e); ok && s.occurs(timeMin, timeMax) {
+					items = append(items, span{e, s.start.t, s.end.t})
 				}
-			} else if (!timeMin.IsZero() && !en.After(timeMin)) || (!timeMax.IsZero() && !s.Before(timeMax)) {
-				continue
+			default:
+				if s := f.spanOf(c, e); s.overlaps(timeMin, timeMax) {
+					items = append(items, s)
+				}
 			}
-			items = append(items, e)
 		}
-		items = slices.DeleteFunc(items, func(e *event) bool {
-			return !matches(e, q) || (!updatedMin.IsZero() && parseStamp(str(e.R, "updated")).Before(updatedMin))
+		items = slices.DeleteFunc(items, func(e span) bool {
+			return !matches(e.event, q) || (!updatedMin.IsZero() && parseStamp(str(e.R, "updated")).Before(updatedMin))
 		})
 		switch order {
 		case "startTime":
 			sort.SliceStable(items, func(i, j int) bool {
-				si, _ := f.startOf(c, items[i])
-				sj, _ := f.startOf(c, items[j])
-				if !si.Equal(sj) {
+				if si, sj := items[i].start, items[j].start; !si.Equal(sj) {
 					return si.Before(sj)
 				}
 				return str(items[i].R, "id") < str(items[j].R, "id")
@@ -936,22 +890,17 @@ func (f *Fake) instances(c *calendar, q url.Values, id string) reply {
 	if rep != nil {
 		return *rep
 	}
-	var items []*event
+	var items []span
 	if e.R["recurrence"] == nil {
-		items = []*event{e}
+		items = []span{{event: e}}
 	} else {
-		to := timeMax
-		if to.IsZero() {
-			from := timeMin
-			if from.IsZero() {
-				from, _ = f.startOf(c, e)
-			}
-			to = from.Add(horizon)
+		items = f.instancesOf(c, e, c.exceptions()[id], timeMin, timeMax)
+		if !boolParam(q, "showDeleted") {
+			items = slices.DeleteFunc(items, func(x span) bool { return cancelled(x.event) })
 		}
-		items = f.instancesOf(c, e, timeMin, to, 0, boolParam(q, "showDeleted"))
 	}
 	if os := q.Get("originalStart"); os != "" {
-		items = slices.DeleteFunc(items, func(x *event) bool {
+		items = slices.DeleteFunc(items, func(x span) bool {
 			o, _ := x.R["originalStartTime"].(map[string]any)
 			return str(o, "dateTime") != os && str(o, "date") != os
 		})
