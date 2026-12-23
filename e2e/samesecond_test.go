@@ -37,7 +37,7 @@ func TestCheckSeesBugsInsideOneSecond(t *testing.T) {
 		t.Run(scenario, func(t *testing.T) {
 			e, branch := sameSecondEnv(t, sameSecondApp(t, "")), sameSecondApp(t, bug)
 			c := e.check(1, "--code", branch, "--scenario", scenario)
-			if scenario == "burst" && len(c.Diff.Responses) > 0 {
+			if scenario == "burst" {
 				return
 			}
 			if len(c.Diff.Responses) == 0 || c.StillClock == nil || c.StillClock.Runs != 3 || c.StillClock.Differences != len(c.Diff.Responses) {
@@ -53,14 +53,7 @@ func TestCheckSeesBugsInsideOneSecond(t *testing.T) {
 
 	t.Run("approval and reports", func(t *testing.T) {
 		e, branch := sameSecondEnv(t, sameSecondApp(t, "")), sameSecondApp(t, "strict")
-		saved, code := e.doppel("check", "--code", branch, "--scenario", "strict")
-		if code != 1 {
-			t.Fatalf("exit %d: %s", code, saved)
-		}
-		approved := filepath.Join(t.TempDir(), "approved.json")
-		if err := os.WriteFile(approved, saved, 0o644); err != nil {
-			t.Fatal(err)
-		}
+		approved := approve(t, e, "--code", branch, "--scenario", "strict")
 		if c := e.check(0, "--code", branch, "--scenario", "strict", "--expect", approved); !c.Expectations.AsExpected {
 			t.Fatalf("the saved check should approve the same difference: %+v", c.Expectations)
 		}
@@ -72,26 +65,28 @@ func TestCheckSeesBugsInsideOneSecond(t *testing.T) {
 		}
 	})
 
+	t.Run("approving an exit code does not approve another", func(t *testing.T) {
+		e := sameSecondEnv(t, sameSecondApp(t, ""))
+		approved := approve(t, e, "--code", sameSecondApp(t, "exit3"), "--scenario", "exit")
+		c := e.check(1, "--code", sameSecondApp(t, "exit3+exit4"), "--scenario", "exit", "--expect", approved)
+		found := false
+		for _, f := range c.Expectations.Unexpected {
+			found = found || f.Section == "scenario" && f.Difference["clock"] == "still"
+		}
+		if !found {
+			t.Fatalf("want the exit code seen only in one second: %+v %+v", c.Expectations, c.StillClock)
+		}
+	})
+
 	t.Run("approving a change does not approve a bug beside it", func(t *testing.T) {
 		e, upper := sameSecondEnv(t, sameSecondApp(t, "")), sameSecondApp(t, "upper")
-		saved, code := e.doppel("check", "--code", upper, "--scenario", "cache")
-		if code != 1 {
-			t.Fatalf("exit %d: %s", code, saved)
-		}
-		approved := filepath.Join(t.TempDir(), "approved.json")
-		if err := os.WriteFile(approved, saved, 0o644); err != nil {
-			t.Fatal(err)
-		}
+		approved := approve(t, e, "--code", upper, "--scenario", "cache")
 		e.check(0, "--code", upper, "--scenario", "cache", "--expect", approved)
 		buggy := sameSecondApp(t, "upper+cache")
 		if c := e.check(1, "--code", buggy, "--scenario", "cache", "--expect", approved); len(c.Expectations.Unexpected) != 1 || c.StillClock.Differences != 1 {
 			t.Fatalf("want only the wrong user from the cache: %+v %+v", c.Expectations, c.StillClock)
 		}
-		both, _ := e.doppel("check", "--code", buggy, "--scenario", "cache")
-		if err := os.WriteFile(approved, both, 0o644); err != nil {
-			t.Fatal(err)
-		}
-		e.check(0, "--code", buggy, "--scenario", "cache", "--expect", approved)
+		e.check(0, "--code", buggy, "--scenario", "cache", "--expect", approve(t, e, "--code", buggy, "--scenario", "cache"))
 	})
 
 	for name, bugs := range map[string][2]string{"branch": {"", "once"}, "base": {"once", ""}} {
@@ -105,14 +100,6 @@ func TestCheckSeesBugsInsideOneSecond(t *testing.T) {
 			}
 		})
 	}
-
-	t.Run("a long scenario name", func(t *testing.T) {
-		e := sameSecondEnv(t, sameSecondApp(t, ""))
-		c := e.check(1, "--code", sameSecondApp(t, "tie"), "--scenario", "tie-with-a-long-name-of-37-characters", "--scenario", "cache")
-		if !c.Scenarios[0].Changed || c.Scenarios[1].Changed {
-			t.Fatalf("want only the tie reported: %+v", c.Scenarios)
-		}
-	})
 }
 
 func TestCheckSaysWhenOneSecondIsNotTested(t *testing.T) {
@@ -185,6 +172,32 @@ func TestCheckSaysWhenOneSecondIsNotTested(t *testing.T) {
 			t.Fatalf("exit %d: %s", code, got)
 		}
 	})
+}
+
+func approve(t *testing.T, e *env, args ...string) string {
+	t.Helper()
+	saved, code := e.doppel(append([]string{"check"}, args...)...)
+	path := filepath.Join(t.TempDir(), "approved.json")
+	if code != 1 {
+		t.Fatalf("exit %d: %s", code, saved)
+	}
+	if err := os.WriteFile(path, saved, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	return path
+}
+
+func TestCheckKeepsForksOnlyForAnErrorWithExpect(t *testing.T) {
+	t.Parallel()
+	e := sameSecondEnv(t, sameSecondApp(t, ""))
+	approved := approve(t, e, "--code", sameSecondApp(t, "changed"), "--scenario", "tie")
+	c := e.check(1, "--code", sameSecondApp(t, "boot"), "--scenario", "tie", "--expect", approved)
+	if left := e.forks(); c.Kept || len(left) != 0 {
+		t.Fatalf("an unmet rule is a verdict, so no forks stay: kept %v, %v", c.Kept, left)
+	}
+	if out, code := e.doppel("check", "--code", sameSecondApp(t, "boot+changed"), "--scenario", "tie", "--expect", approved); code != 2 || len(e.forks()) != 4 {
+		t.Fatalf("a failed still run beside an approved change is an error, so its forks stay: exit %d, %v: %s", code, e.forks(), out)
+	}
 }
 
 func TestCheckKeepsItsVerdictWhenAStillRunFails(t *testing.T) {

@@ -9,6 +9,8 @@
 // - boot: the app doesn't start when the clock stands still.
 // - reboot: like tie, and the app starts only once when the clock stands still.
 // - changed: saving a note answers differently whatever the clock does.
+// - exit3: the scenario exits 3 whatever the clock does.
+// - exit4: the scenario exits 4 when the clock stands still.
 // - upper: the total shows the user in capitals whatever the clock does.
 import { existsSync, writeFileSync } from "node:fs";
 import { createServer } from "node:http";
@@ -62,6 +64,8 @@ createServer(async (req, res) => {
     case "/try":
       if (now - window.start >= 1000) window = { start: now, n: 0 };
       return send(++window.n > allowed ? 429 : 200, {});
+    case "/exit":
+      return send(200, { code: clockStands && planted("exit4") ? 4 : planted("exit3") ? 3 : 0 });
     case "/login":
       expires = now + 2000;
       return send(200, {});

@@ -8,7 +8,7 @@
     "ready": { "path": "/health", "timeout": "30s" }
   },
   "scenarios": {
-    "tie-with-a-long-name-of-37-characters": { "command": ["node", "--no-warnings", "samesecond/scenario.mjs", "tie"] },
+    "exit": { "command": ["node", "--no-warnings", "samesecond/scenario.mjs", "exit"] },
     "tie": { "command": ["node", "--no-warnings", "samesecond/scenario.mjs", "tie"] },
     "cache": { "command": ["node", "--no-warnings", "samesecond/scenario.mjs", "cache"] },
     "limit": { "command": ["node", "--no-warnings", "samesecond/scenario.mjs", "limit"] },

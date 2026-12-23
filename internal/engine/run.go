@@ -167,7 +167,9 @@ type RunResult struct {
 
 	Error string `json:"error,omitempty"`
 
-	Cost     *RunCost  `json:"cost,omitempty"`
+	Cost *RunCost `json:"cost,omitempty"`
+
+	turnWait time.Duration
 	Coverage *Coverage `json:"coverage,omitempty"`
 
 	Warnings []string `json:"warnings,omitempty"`
@@ -635,6 +637,7 @@ func (p *Project) runSession(ctx context.Context, c *config.Config, fork *ForkMe
 	if len(c.Run.Setup) > 0 {
 		waitStart := time.Now()
 		setupDone, err := t.setup(ctx)
+		res.turnWait += time.Since(waitStart)
 		if res.Cost != nil {
 			res.Cost.Timings.WaitMS += time.Since(waitStart).Milliseconds()
 		}
@@ -666,6 +669,7 @@ func (p *Project) runSession(ctx context.Context, c *config.Config, fork *ForkMe
 	}
 	waitStart := time.Now()
 	appDone, err := t.app(ctx)
+	res.turnWait += time.Since(waitStart)
 	if res.Cost != nil {
 		res.Cost.Timings.WaitMS += time.Since(waitStart).Milliseconds()
 	}

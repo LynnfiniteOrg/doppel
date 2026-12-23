@@ -45,10 +45,11 @@ type SummaryItem struct {
 }
 
 type ScenarioSummaryInput struct {
-	Name      string
-	Report    *Report
-	Outcome   *Finding
-	ErrorCode string
+	Name         string
+	Report       *Report
+	Outcome      *Finding
+	StillOutcome *Finding
+	ErrorCode    string
 }
 
 func (r *Report) EffectiveSummary() *Summary {
@@ -68,7 +69,7 @@ func (r *Report) BuildSummary() *Summary {
 	return summarizeItems(r.counts(), r.summaryItems(""))
 }
 
-func SummarizeScenario(name string, r *Report, outcome *Finding, errCode string) *Summary {
+func SummarizeScenario(name string, r *Report, outcome *Finding, errCode string, still ...*Finding) *Summary {
 	if r == nil && outcome == nil && errCode == "" {
 		return nil
 	}
@@ -76,7 +77,7 @@ func SummarizeScenario(name string, r *Report, outcome *Finding, errCode string)
 	if r != nil {
 		counts = r.counts()
 	}
-	items := scenarioSummaryItems("", name, r, outcome, errCode, &counts)
+	items := scenarioSummaryItems("", name, r, append([]*Finding{outcome}, still...), errCode, &counts)
 	return summarizeItems(counts, items)
 }
 
@@ -89,7 +90,7 @@ func SummarizeCheck(scenarios []ScenarioSummaryInput) *Summary {
 	includeScenario := len(scenarios) > 1
 	any := false
 	for _, sc := range scenarios {
-		if sc.Report == nil && sc.Outcome == nil && sc.ErrorCode == "" {
+		if sc.Report == nil && sc.Outcome == nil && sc.StillOutcome == nil && sc.ErrorCode == "" {
 			continue
 		}
 		any = true
@@ -103,7 +104,7 @@ func SummarizeCheck(scenarios []ScenarioSummaryInput) *Summary {
 			tag = sc.Name
 		}
 		var scenarioOnlyCounts SummaryCounts
-		scItems := scenarioSummaryItems(tag, sc.Name, sc.Report, sc.Outcome, sc.ErrorCode, &scenarioOnlyCounts)
+		scItems := scenarioSummaryItems(tag, sc.Name, sc.Report, []*Finding{sc.Outcome, sc.StillOutcome}, sc.ErrorCode, &scenarioOnlyCounts)
 		counts.Scenario += scenarioOnlyCounts.Scenario
 		items = append(items, scItems...)
 	}
@@ -113,7 +114,7 @@ func SummarizeCheck(scenarios []ScenarioSummaryInput) *Summary {
 	return summarizeItems(counts, items)
 }
 
-func scenarioSummaryItems(tag, name string, r *Report, outcome *Finding, errCode string, counts *SummaryCounts) []SummaryItem {
+func scenarioSummaryItems(tag, name string, r *Report, outcomes []*Finding, errCode string, counts *SummaryCounts) []SummaryItem {
 	var items []SummaryItem
 	target := name
 	if target == "" {
@@ -131,7 +132,10 @@ func scenarioSummaryItems(tag, name string, r *Report, outcome *Finding, errCode
 			Scenario: tag,
 		})
 	}
-	if outcome != nil {
+	for _, outcome := range outcomes {
+		if outcome == nil {
+			continue
+		}
 		counts.Scenario++
 		aSide, _ := outcome.Difference["a"].(map[string]any)
 		bSide, _ := outcome.Difference["b"].(map[string]any)

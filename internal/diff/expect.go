@@ -437,6 +437,9 @@ func (e Expectation) validate() error {
 	if m["a"] == nil && m["b"] == nil {
 		return fmt.Errorf("at least one side must be present")
 	}
+	if clock, ok := m["clock"]; ok && clock != StillClock {
+		return fmt.Errorf("clock must be %q, or left out", StillClock)
+	}
 	switch e.Section {
 	case "database":
 		if err := onlyKeys(m, "table", "key", "column", "a", "b", "fields", "references", "clock"); err != nil {
@@ -1237,6 +1240,9 @@ func (e Expectation) matches(f Finding, key string) bool {
 	for k, v := range f.Difference {
 		m[k] = v
 	}
+	if canonical(e.Match["clock"]) != canonical(m["clock"]) {
+		return false
+	}
 	if e.Section == "database" {
 		if m["table"] != e.Match["table"] {
 			return false
@@ -1310,7 +1316,7 @@ type ScenarioReport struct {
 	Name   string
 	Report *Report
 
-	Outcome *Finding
+	Outcome, StillOutcome *Finding
 }
 
 func (e *Expectations) Match(r *Report, scenario *Finding) *ExpectationResult {
@@ -1363,8 +1369,10 @@ func (e *Expectations) MatchCompared(scenarios []ScenarioReport, selected int) (
 	for _, s := range scenarios {
 		compared[s.Name] = true
 		found := s.Report.Findings()
-		if s.Outcome != nil {
-			found = append(found, Finding{Section: s.Outcome.Section, Difference: jsonObject(s.Outcome.Difference)})
+		for _, o := range []*Finding{s.Outcome, s.StillOutcome} {
+			if o != nil {
+				found = append(found, Finding{Section: o.Section, Difference: jsonObject(o.Difference)})
+			}
 		}
 		for _, f := range found {
 			f.Scenario = s.Name

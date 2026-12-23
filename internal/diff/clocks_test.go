@@ -1,6 +1,8 @@
 package diff
 
 import (
+	"encoding/json"
+	"strconv"
 	"strings"
 	"testing"
 )
@@ -26,7 +28,7 @@ func TestStillClockFindings(t *testing.T) {
 	if len(kept.Responses) != 1 || itemSideMap(kept.Responses[0])["path"] != "/total" {
 		t.Fatalf("want only the difference every comparison has: %+v", kept)
 	}
-	if rest := first.Elsewhere(moving, kept); len(rest.Responses) != 1 || itemSideMap(rest.Responses[0])["path"] != "/race" {
+	if rest := first.Unexplained(nil, moving, kept); len(rest.Responses) != 1 || itemSideMap(rest.Responses[0])["path"] != "/race" {
 		t.Fatalf("want only the endpoint nothing else covers: %+v", rest)
 	}
 	if none := moving.Beyond(first); !none.Equal || none.Summary != nil && len(none.Summary.Top) != 0 {
@@ -59,7 +61,10 @@ func TestStillClockFindingsCompareValues(t *testing.T) {
 	t.Parallel()
 	call := func(fields ...Field) *Report {
 		side := map[string]any{"method": "GET", "path": "/total"}
-		r := &Report{Responses: []ItemDiff{{Change: "changed", A: side, B: side, Fields: fields}}}
+		r := &Report{}
+		if len(fields) > 0 {
+			r.Responses = []ItemDiff{{Change: "changed", A: side, B: side, Fields: fields}}
+		}
 		r.finish()
 		return r
 	}
@@ -74,6 +79,12 @@ func TestStillClockFindingsCompareValues(t *testing.T) {
 
 	id := func(n string) string { return strings.Repeat(n, 32) }
 	ids := func(a, b string) Field { return Field{Path: "response.id", A: id(a), B: id(b)} }
+	count := func(a, b int) Field { return Field{Path: "response.id", A: a, B: b} }
+	file := func(size int64) *Report {
+		r := &Report{Files: []FileDiff{{Path: "copy.bin", B: &FileView{Change: "added", Size: size}}}}
+		r.finish()
+		return r
+	}
 	mails := func(n int) *Report {
 		r := mail("ann@example.test")
 		for range n - 1 {
@@ -94,11 +105,16 @@ func TestStillClockFindingsCompareValues(t *testing.T) {
 		"random ids":               {call(ids("a", "b")), call(ids("c", "d")), 0},
 		"another record's id":      {call(ids("a", "b")), call(ids("a", "d")), 1},
 		"one more of the same":     {mails(3), mails(2), 1},
+		"numeric times":            {call(count(1767603601, 1767603606), count(1767603601, 1767603606)), call(count(1767603601, 1767603606), count(1767603602, 1767603607)), 0},
+		"another numeric id":       {call(count(300000002, 400000001)), call(count(300000001, 400000001), count(300000002, 400000002)), 1},
+		"another long numeric id":  {call(count(1700000002, 1800000001)), call(count(1700000001, 1800000001), count(1700000002, 1800000002)), 1},
+		"new id before a known":    {call(ids("c", "d"), ids("a", "b")), call(ids("a", "b")), 1},
+		"another file":             {file(4), file(3), 1},
 		"email to someone else":    {mail("ann@example.test"), mail("bob@example.test"), 1},
 		"email to the same reader": {mail("ann@example.test"), mail("ann@example.test"), 0},
 	} {
 		got := tc.still.Beyond(tc.moving)
-		n := len(got.Emails)
+		n := len(got.Emails) + len(got.Files)
 		for _, d := range got.Responses {
 			n += len(d.Fields)
 		}
@@ -107,11 +123,71 @@ func TestStillClockFindingsCompareValues(t *testing.T) {
 		}
 	}
 
+	flaky := Field{Path: "response.flaky", A: 1, B: 2}
+	if got := Repeated([]*Report{call(user, flaky), call(user)}); len(got.Responses) != 1 || len(got.Responses[0].Fields) != 1 {
+		t.Errorf("a field that differs once is not settled by another at the same endpoint: %+v", got)
+	}
+	if got := Repeated([]*Report{call(user), call(flaky)}); got.Equal {
+		t.Errorf("an endpoint that differs every time is a change, whichever field shows it: %+v", got)
+	}
+	if got := call(user, flaky).Unexplained(nil, call(user)); got.Equal {
+		t.Errorf("a known change at an endpoint must not hide another field that varied: %+v", got)
+	}
+
+	if got := call(user, flaky).Unexplained([]*Report{call(user)}, call()); !got.Equal {
+		t.Errorf("an endpoint the control explained is already known to vary: %+v", got)
+	}
+
 	other := Field{Path: "response.user", A: "bob", B: "CAT"}
 	if got := Repeated([]*Report{call(wrong), call(other)}, call(user)); !got.Equal {
 		t.Errorf("a value that varies between runs is not settled: %+v", got)
 	}
 	if got := Repeated([]*Report{call(wrong), call(wrong)}, call(user)); len(got.Responses) != 1 {
 		t.Errorf("the same new value in every run is a change: %+v", got)
+	}
+}
+
+func TestHandWrittenRulesMatchOneClock(t *testing.T) {
+	t.Parallel()
+	report := func(clock string) *Report {
+		r := &Report{
+			Database:  []RowDiff{{Table: "notes", Key: map[string]any{"id": 1}, B: &ChangeView{Kind: "insert", Row: map[string]any{"id": 1}}, Clock: clock}},
+			Files:     []FileDiff{{Path: "a.txt", B: &FileView{Change: "added", Size: 1, SHA256: strings.Repeat("a", 64)}, Clock: clock}},
+			Responses: []ItemDiff{{Change: "only_in_b", B: map[string]any{"method": "GET", "path": "/a"}, Clock: clock}},
+		}
+		r.finish()
+		return r
+	}
+	outcome := func(clock string) *Finding {
+		if clock == StillClock {
+			return StillClockDifference(true, 0, false, 3)
+		}
+		return ScenarioDifference(true, 0, false, 3)
+	}
+	for _, ruled := range []string{"", StillClock} {
+		findings := append(report(ruled).Findings(), *outcome(ruled))
+		rules := make([]map[string]any, len(findings))
+		for i, f := range findings {
+			if _, ok := f.Difference["a"]; !ok {
+				f.Difference["a"] = nil
+			}
+			rules[i] = map[string]any{"id": strconv.Itoa(i), "section": f.Section, "match": f.Difference}
+		}
+		data, err := json.Marshal(map[string]any{"expect": rules})
+		if err != nil {
+			t.Fatal(err)
+		}
+		e, err := ParseExpectations(data)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, found := range []string{"", StillClock} {
+			if got := e.Match(report(found), outcome(found)); got.AsExpected != (ruled == found) || ruled != found && len(got.Unexpected) != len(findings) {
+				t.Errorf("rules for clock %q, findings from clock %q: %+v", ruled, found, got)
+			}
+		}
+	}
+	if _, err := ParseExpectations([]byte(`{"expect":[{"id":"x","section":"files","match":{"path":"a","a":null,"b":{"change":"added","size":1,"sha256":""},"clock":"bogus"}}]}`)); err == nil || !strings.Contains(err.Error(), "clock must be") {
+		t.Errorf("an unknown clock should be refused: %v", err)
 	}
 }

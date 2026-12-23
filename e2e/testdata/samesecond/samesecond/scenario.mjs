@@ -20,6 +20,9 @@ const scenarios = {
   async strict() {
     for (let i = 0; i < 2; i++) if ((await post("/try")).status !== 200) process.exit(3);
   },
+  async exit() {
+    process.exit((await post("/exit")).body.code);
+  },
   async expiry() {
     await post("/login");
     for (let i = 0; i < 5; i++) if ((await post("/expired")).body.expired) return;

@@ -486,7 +486,7 @@ func (p *Project) Check(ctx context.Context, o CheckOptions) (*CheckResult, erro
 		var owners []int
 		for i := range res.Scenarios {
 			if s := &res.Scenarios[i]; s.Diff != nil && errs[i] == nil && outcomes[i].verdict == nil {
-				reports = append(reports, diff.ScenarioReport{Name: s.Name, Report: s.Diff, Outcome: outcomes[i].scenario})
+				reports = append(reports, diff.ScenarioReport{Name: s.Name, Report: s.Diff, Outcome: outcomes[i].scenario, StillOutcome: outcomes[i].stillScenario})
 				owners = append(owners, i)
 			}
 		}
@@ -508,6 +508,14 @@ func (p *Project) Check(ctx context.Context, o CheckOptions) (*CheckResult, erro
 				w := fmt.Sprintf("scenario %q: bugs that need two requests in the same second were not tested, because %s.", s.Name, checkError(out.stillErr).Message)
 				out.warnings = append(out.warnings, w)
 				s.Diff.Warnings = append(s.Diff.Warnings, w)
+				if s.Kept && !o.Keep {
+					s.Kept = false
+					for _, name := range s.Forks {
+						if err := p.dropFork(name); err != nil {
+							s.Kept, errs[i] = true, err
+						}
+					}
+				}
 			}
 		}
 	}
@@ -563,7 +571,7 @@ func (p *Project) Check(ctx context.Context, o CheckOptions) (*CheckResult, erro
 		if s.Error != nil {
 			errCode = string(s.Error.Code)
 		}
-		s.Summary = diff.SummarizeScenario(s.Name, s.Diff, outcomes[i].scenario, errCode)
+		s.Summary = diff.SummarizeScenario(s.Name, s.Diff, outcomes[i].scenario, errCode, outcomes[i].stillScenario)
 		if s.Branch != nil && s.Branch.Coverage != nil {
 			s.Coverage = s.Branch.Coverage
 		}
@@ -599,10 +607,11 @@ func (p *Project) Check(ctx context.Context, o CheckOptions) (*CheckResult, erro
 				errCode = string(s.Error.Code)
 			}
 			sumInputs[i] = diff.ScenarioSummaryInput{
-				Name:      s.Name,
-				Report:    s.Diff,
-				Outcome:   outcomes[i].scenario,
-				ErrorCode: errCode,
+				Name:         s.Name,
+				Report:       s.Diff,
+				Outcome:      outcomes[i].scenario,
+				StillOutcome: outcomes[i].stillScenario,
+				ErrorCode:    errCode,
 			}
 			covs[i] = s.Coverage
 		}
@@ -993,8 +1002,9 @@ func (k *forkKeeper) drain() []heldForks {
 }
 
 type scenarioOutcome struct {
-	scenario *diff.Finding
-	verdict  error
+	scenario      *diff.Finding
+	stillScenario *diff.Finding
+	verdict       error
 
 	stillRuns []*RunResult
 	stillErr  error
@@ -1085,7 +1095,7 @@ func (p *Project) checkScenario(ctx context.Context, cr *checkRun, i int, s *Sce
 		}
 		cr.saves.done(i, saved, out.took)
 		finalizeCost()
-		s.Kept = len(s.Forks) > 0 && (o.Keep || err != nil || out.stillErr != nil && !s.Changed)
+		s.Kept = len(s.Forks) > 0 && (o.Keep || err != nil || out.stillErr != nil && (!s.Changed || o.Expect != nil))
 		if s.Kept || cr.keeper.hold(i, s.Forks) {
 			return
 		}

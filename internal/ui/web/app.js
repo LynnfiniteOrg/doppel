@@ -1391,9 +1391,9 @@
     }
   }
 
-  function currentScenarioOutcome() {
+  function currentScenarioOutcomes() {
     const chk = state.activeCheck;
-    if (!chk) return null;
+    if (!chk) return [];
     let base = chk.base;
     let branch = chk.branch;
     let still = chk.still_clock;
@@ -1405,12 +1405,10 @@
         still = sc.still_clock;
       }
     }
-    if (still?.outcome_changed) return { base: still.base, branch: still.branch, clock: "still" };
-    if (!base || !branch) return null;
-    if (base.ok !== branch.ok || base.exit_code !== branch.exit_code) {
-      return { base, branch };
-    }
-    return null;
+    const out = [];
+    if (base && branch && (base.ok !== branch.ok || base.exit_code !== branch.exit_code)) out.push({ base, branch });
+    if (still?.outcome_changed) out.push({ base: still.base, branch: still.branch, clock: "still" });
+    return out;
   }
 
   function currentEvalForActiveView() {
@@ -1473,8 +1471,8 @@
       </div>
     ` : "";
 
-    const outcomeDiff = currentScenarioOutcome();
-    const total = DIFF_SECTIONS.reduce((sum, [k]) => sum + (r[k]?.length || 0), 0) + (outcomeDiff ? 1 : 0);
+    const outcomeDiffs = currentScenarioOutcomes();
+    const total = DIFF_SECTIONS.reduce((sum, [k]) => sum + (r[k]?.length || 0), 0) + outcomeDiffs.length;
     const activeSc = multiScenarios.find((s) => s.name === state.activeScenarioName);
     const viewChanged = activeSc ? Boolean(activeSc.changed || !r.equal) : (chk ? Boolean(chk.changed) : !r.equal);
     const isEqual = !viewChanged && total === 0;
@@ -1542,7 +1540,7 @@
     `;
 
     const findingCards = [];
-    if (outcomeDiff && !state.activeSectionFilter) {
+    for (const outcomeDiff of state.activeSectionFilter ? [] : outcomeDiffs) {
       findingCards.push(`
         <article class="finding">
           <div class="finding-top">
@@ -1798,10 +1796,9 @@
         else out.unexpected++;
       }
     }
-    if (currentScenarioOutcome()) {
-      out.total++;
-      out.unexpected++;
-    }
+    const outcomes = currentScenarioOutcomes().length;
+    out.total += outcomes;
+    out.unexpected += outcomes;
     return out;
   }
 

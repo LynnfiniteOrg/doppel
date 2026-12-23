@@ -62,11 +62,14 @@ type stillRuns struct {
 	pairs                 []*stillPair
 }
 
-func OutcomeDifference(base, branch *RunResult, still *StillClock) *diff.Finding {
-	if still != nil && still.OutcomeChanged {
-		return diff.StillClockDifference(still.Base.OK, still.Base.ExitCode, still.Branch.OK, still.Branch.ExitCode)
+func OutcomeDifferences(base, branch *RunResult, still *StillClock) (outcome, stillOutcome *diff.Finding) {
+	if base != nil && branch != nil {
+		outcome = diff.ScenarioDifference(base.OK, base.ExitCode, branch.OK, branch.ExitCode)
 	}
-	return diff.ScenarioDifference(base.OK, base.ExitCode, branch.OK, branch.ExitCode)
+	if still != nil && still.OutcomeChanged {
+		stillOutcome = diff.StillClockDifference(still.Base.OK, still.Base.ExitCode, still.Branch.OK, still.Branch.ExitCode)
+	}
+	return outcome, stillOutcome
 }
 
 const ClockStepSet = "clock_step is set"
@@ -220,9 +223,12 @@ func (r *stillRuns) compare(base, branch *stillSide, control *stillSide) (*diff.
 	return report, err
 }
 
-func (r *stillRuns) outcomesDiffer() bool {
+func (r *stillRuns) newOutcome(s *ScenarioCheckResult) bool {
 	return !slices.ContainsFunc(r.pairs, func(a *stillPair) bool {
-		return slices.ContainsFunc(r.pairs, func(b *stillPair) bool { return sameOutcome(a.base.run, b.branch.run) })
+		return slices.ContainsFunc(r.pairs, func(b *stillPair) bool {
+			known := sameOutcome(a.base.run, s.Base) && sameOutcome(b.branch.run, s.Branch)
+			return known || sameOutcome(a.base.run, b.branch.run)
+		})
 	})
 }
 
@@ -260,7 +266,7 @@ func (r *stillRuns) settle(s *ScenarioCheckResult, known []*diff.Report, uncontr
 	if err != nil {
 		return nil, nil, err
 	}
-	outcome := sameOutcome(s.Base, s.Branch) && r.outcomesDiffer()
+	outcome := r.newOutcome(s)
 	fresh := report.Beyond(known...)
 	if !fresh.Equal && uncontrolled != nil {
 		moving, err := uncontrolled()
@@ -302,9 +308,9 @@ func (r *stillRuns) settle(s *ScenarioCheckResult, known []*diff.Report, uncontr
 		}
 	}
 	found = diff.Repeated(all, known...)
-	s.StillClock.OutcomeChanged = outcome && r.outcomesDiffer()
+	s.StillClock.OutcomeChanged = outcome && r.newOutcome(s)
 	s.StillClock.Differences = len(found.Findings())
-	unsettled := fresh.Elsewhere(append(known, found)...)
+	unsettled := fresh.Unexplained(known, s.Diff, found)
 	s.StillClock.Unconfirmed = len(unsettled.Findings())
 	outcomeVaried := outcome && !s.StillClock.OutcomeChanged
 	varied := topTexts(unsettled, outcomeVaried)
@@ -354,11 +360,7 @@ func (r *stillRuns) stop(s *ScenarioCheckResult, out *scenarioOutcome, disks *di
 func (p *Project) addStillClock(still *stillRuns, s *ScenarioCheckResult, out *scenarioOutcome, runMS, diffMS *int64, uncontrolled func() (*diff.Report, error), known ...*diff.Report) error {
 	still.limit = stillRunMinimum
 	for _, run := range []*RunResult{s.Base, s.Branch} {
-		ran := run.DurationMS
-		if run.Cost != nil {
-			ran -= run.Cost.Timings.WaitMS
-		}
-		still.limit = max(still.limit, 3*time.Duration(ran)*time.Millisecond)
+		still.limit = max(still.limit, 3*(time.Duration(run.DurationMS)*time.Millisecond-run.turnWait))
 	}
 	found, warnings, err := still.settle(s, known, uncontrolled)
 	out.forkMS += still.forkMS
@@ -378,7 +380,7 @@ func (p *Project) addStillClock(still *stillRuns, s *ScenarioCheckResult, out *s
 		s.Changed = true
 	}
 	if s.StillClock.OutcomeChanged {
-		out.scenario = OutcomeDifference(s.Base, s.Branch, s.StillClock)
+		_, out.stillScenario = OutcomeDifferences(s.Base, s.Branch, s.StillClock)
 		s.Changed = true
 	}
 	if s.Changed {

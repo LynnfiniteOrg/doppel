@@ -64,11 +64,8 @@ func checkEffectiveSummary(r *engine.CheckResult) *diff.Summary {
 		}
 		return diff.SummarizeCheck(inputs)
 	}
-	var outcome *diff.Finding
-	if r.Base != nil && r.Branch != nil {
-		outcome = engine.OutcomeDifference(r.Base, r.Branch, r.StillClock)
-	}
-	return diff.SummarizeScenario("", r.Diff, outcome, "")
+	outcome, still := engine.OutcomeDifferences(r.Base, r.Branch, r.StillClock)
+	return diff.SummarizeScenario("", r.Diff, outcome, "", still)
 }
 
 func scenarioEffectiveSummary(s engine.ScenarioCheckResult) *diff.Summary {
@@ -76,19 +73,16 @@ func scenarioEffectiveSummary(s engine.ScenarioCheckResult) *diff.Summary {
 		return s.Summary
 	}
 	in := scenarioSummaryInput(s)
-	return diff.SummarizeScenario(in.Name, in.Report, in.Outcome, in.ErrorCode)
+	return diff.SummarizeScenario(in.Name, in.Report, in.Outcome, in.ErrorCode, in.StillOutcome)
 }
 
 func scenarioSummaryInput(s engine.ScenarioCheckResult) diff.ScenarioSummaryInput {
-	var outcome *diff.Finding
-	if s.Base != nil && s.Branch != nil {
-		outcome = engine.OutcomeDifference(s.Base, s.Branch, s.StillClock)
-	}
+	outcome, still := engine.OutcomeDifferences(s.Base, s.Branch, s.StillClock)
 	errCode := ""
 	if s.Error != nil {
 		errCode = string(s.Error.Code)
 	}
-	return diff.ScenarioSummaryInput{Name: s.Name, Report: s.Diff, Outcome: outcome, ErrorCode: errCode}
+	return diff.ScenarioSummaryInput{Name: s.Name, Report: s.Diff, Outcome: outcome, StillOutcome: still, ErrorCode: errCode}
 }
 
 func checkExit(r *engine.CheckResult) int {

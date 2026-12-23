@@ -1,6 +1,7 @@
 package diff
 
 import (
+	"maps"
 	"regexp"
 	"slices"
 	"strings"
@@ -19,39 +20,57 @@ func ClockNote(clock string) string {
 
 type trait struct{ where, path, value, on, a, b string }
 
-func (p trait) place() trait { return trait{where: p.where, path: p.path} }
-
 func (p trait) area() trait { return trait{where: withoutIDs(p.where)} }
 
+func (p trait) place() trait { return trait{where: withoutIDs(p.where), path: p.path} }
+
+func (p trait) spot() trait {
+	return trait{where: withoutIDs(p.where), path: p.path, on: withoutIDs(withoutNumericTimes(p.on))}
+}
+
+func (p trait) exact() trait {
+	return trait{where: p.where, path: p.path, value: p.value, on: p.on, a: "exact"}
+}
+
+func (p trait) withoutNumericTimes() trait {
+	return trait{where: p.where, path: p.path, value: withoutNumericTimes(p.value), on: withoutNumericTimes(p.on), a: "times"}
+}
+
 func (p trait) masked() trait {
-	return trait{where: withoutIDs(p.where), path: p.path, value: withoutIDs(p.value), on: withoutIDs(p.on)}
+	m := p.spot()
+	m.value, m.a = withoutIDs(withoutNumericTimes(p.value)), "masked"
+	return m
 }
 
 func (p trait) sides() []trait {
 	var out []trait
-	if p.a != nothing {
-		out = append(out, trait{where: p.where, path: p.path, a: p.a})
-	}
-	if p.b != nothing {
-		out = append(out, trait{where: p.where, path: p.path, b: p.b})
+	for name, value := range map[string]string{"a": p.a, "b": p.b} {
+		if value != nothing {
+			out = append(out, trait{where: p.where, path: p.path, value: value, a: name})
+		}
 	}
 	return out
 }
 
-var randomID = regexp.MustCompile(`(?i)\b(?:[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}|[0-9a-f]{16,})\b`)
+var (
+	randomID    = regexp.MustCompile(`(?i)\b(?:[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}|[0-9a-f]{16,})\b`)
+	numericTime = regexp.MustCompile(`\b[12]\d{9}(?:\d{3})?(?:\.\d+)?\b`)
+)
+
+func withoutNumericTimes(s string) string { return numericTime.ReplaceAllString(s, "<time>") }
 
 func withoutIDs(s string) string { return randomID.ReplaceAllString(s, "<id>") }
 
 var nothing = timeless(nil)
 
-var timeInText = regexp.MustCompile(`\d{4}-\d\d-\d\d[T ]\d\d:\d\d(:\d\d(\.\d+)?)?(Z|[+-]\d\d(:?\d\d)?)?|(Mon|Tue|Wed|Thu|Fri|Sat|Sun), \d\d [A-Z][a-z]{2} \d{4} \d\d:\d\d:\d\d GMT|\b1[5-9]\d{8}(\d{3})?\b`)
+var timeInText = regexp.MustCompile(`\d{4}-\d\d-\d\d[T ]\d\d:\d\d(:\d\d(\.\d+)?)?(Z|[+-]\d\d(:?\d\d)?)?|(Mon|Tue|Wed|Thu|Fri|Sat|Sun), \d\d [A-Z][a-z]{2} \d{4} \d\d:\d\d:\d\d GMT`)
 
 func withoutTimes(v any) any {
-	if _, ok := timeValue(v); ok {
-		return "<time>"
-	}
 	switch v := v.(type) {
 	case string:
+		if _, ok := parseTime(v); ok {
+			return "<time>"
+		}
 		return timeInText.ReplaceAllString(v, "<time>")
 	case []any:
 		out := make([]any, len(v))
@@ -111,7 +130,7 @@ func fileTrait(d FileDiff) trait {
 		if v == nil {
 			return "none", nil
 		}
-		return v.Change, []any{v.Symlink, v.ContentType}
+		return v.Change, []any{v.Symlink, v.ContentType, v.Size}
 	}
 	aKind, a := side(d.A)
 	bKind, b := side(d.B)
@@ -188,9 +207,8 @@ func (r *Report) Beyond(known ...*Report) *Report {
 	for _, k := range known {
 		here := map[trait]int{}
 		k.keep(func(p trait) bool {
-			here[p]++
-			if m := p.masked(); m != p {
-				here[m]++
+			for _, form := range []trait{p.exact(), p.withoutNumericTimes(), p.masked()} {
+				here[form]++
 			}
 			for _, s := range p.sides() {
 				sides[s] = true
@@ -201,37 +219,70 @@ func (r *Report) Beyond(known ...*Report) *Report {
 			seen[p] = max(seen[p], n)
 		}
 	}
+	left, spare := maps.Clone(seen), maps.Clone(seen)
+	r.keep(func(p trait) bool {
+		if e := p.exact(); left[e] > 0 {
+			left[e]--
+			spare[p.masked()]--
+		}
+		return true
+	})
+	left = maps.Clone(seen)
 	return r.keep(func(p trait) bool {
-		m := p.masked()
-		if seen[p] <= 0 && (seen[m] <= 0 || slices.ContainsFunc(p.sides(), func(s trait) bool { return sides[s] })) {
+		e, m := p.exact(), p.masked()
+		if left[e] > 0 {
+			left[e]--
+			return false
+		}
+		onlyTime := seen[p.withoutNumericTimes()] > 0
+		changed := seen[e] == 0 && slices.ContainsFunc(p.sides(), func(s trait) bool {
+			return sides[s] && (!onlyTime || numericTime.MatchString(s.value))
+		})
+		if spare[m] <= 0 || changed {
 			return true
 		}
-		if seen[p]--; m != p {
-			seen[m]--
-		}
+		spare[m]--
 		return false
 	})
 }
 
-func (r *Report) Elsewhere(known ...*Report) *Report {
-	seen := traitsOf(known, trait.area)
-	return r.keep(func(p trait) bool { return !seen[p.area()] })
+func (r *Report) Unexplained(noisy []*Report, reported ...*Report) *Report {
+	noise, areas, places := traitsOf(noisy, trait.area), traitsOf(reported, trait.area), traitsOf(reported, trait.place)
+	return r.keep(func(p trait) bool {
+		return !places[p.place()] && (areas[p.area()] || !noise[p.area()])
+	})
 }
 
 func Repeated(reports []*Report, known ...*Report) *Report {
 	places := traitsOf(known, trait.place)
-	key := func(p trait) trait {
-		if places[p.place()] {
-			return p.masked()
+	forms := []func(trait) trait{trait.masked, trait.spot, trait.area}
+	counts := make([]map[trait]int, len(forms))
+	for i, form := range forms {
+		counts[i] = map[trait]int{}
+		for _, r := range reports {
+			for p := range traitsOf([]*Report{r}, form) {
+				counts[i][p]++
+			}
 		}
-		return p.area()
 	}
-	seen := make([]map[trait]bool, len(reports))
-	for i, r := range reports {
-		seen[i] = traitsOf([]*Report{r}, key)
+	always := func(i int, p trait) bool { return counts[i][forms[i](p)] == len(reports) }
+	settled := map[trait]bool{}
+	for _, r := range reports {
+		r.keep(func(p trait) bool {
+			if always(1, p) {
+				settled[p.area()] = true
+			}
+			return true
+		})
 	}
 	return reports[0].keep(func(p trait) bool {
-		return !slices.ContainsFunc(seen, func(s map[trait]bool) bool { return !s[key(p)] })
+		switch {
+		case places[p.place()]:
+			return always(0, p)
+		case settled[p.area()]:
+			return always(1, p)
+		}
+		return always(2, p)
 	})
 }
 
