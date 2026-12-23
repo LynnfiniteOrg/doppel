@@ -59,7 +59,21 @@ func newHarness(t *testing.T, dir string) *harness {
 	if err != nil {
 		t.Fatal(err)
 	}
-	t.Cleanup(func() { rec.Close() })
+	t.Cleanup(func() {
+		calls, err := rec.Load()
+		if err != nil {
+			t.Error(err)
+		}
+		for _, c := range calls {
+			if b, _ := json.Marshal([]any{c.Response, c.Newest}); strings.Contains(string(b), `"`+hidden) {
+				t.Errorf("%s %s shows the fake's own fields: %s", c.Method, c.Path, b)
+			}
+			if b, _ := json.Marshal(c.Request); c.Kind == record.Webhook && strings.Contains(string(b), `"`+hidden) {
+				t.Errorf("a webhook shows the fake's own fields: %s", b)
+			}
+		}
+		rec.Close()
+	})
 	h.hooks = webhook.New(h.act, record.NewGate())
 	t.Cleanup(h.hooks.Close)
 	h.f, err = New(filepath.Join(dir, "stripe.json"), func() time.Time { return clock }, rec, h.act, h.hooks)

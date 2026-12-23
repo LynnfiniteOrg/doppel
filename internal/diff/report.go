@@ -144,11 +144,11 @@ func identicalCall(a, b record.Call) bool {
 }
 
 func (r *Report) compareCalls(a, b, control *Side) {
-	mixed := mixedVersions(a, b, control)
-	aSec, bSec := split(a.Calls, mixed), split(b.Calls, mixed)
+	aCalls, bCalls, controlCalls := comparableCalls(a, b, control)
+	aSec, bSec := split(aCalls), split(bCalls)
 	var cSec sections
 	if control != nil {
-		cSec = split(control.Calls, mixed)
+		cSec = split(controlCalls)
 	}
 	r.Calls = r.compareItems("calls", aSec.calls, bSec.calls, cSec.calls, control != nil, callIdentity)
 	r.Emails = r.compareItems("emails", aSec.emails, bSec.emails, cSec.emails, control != nil, emailIdentity)
@@ -567,12 +567,9 @@ type sections struct {
 	extra                                  map[string][]map[string]any
 }
 
-func split(calls []record.Call, mixed map[string]bool) sections {
+func split(calls []record.Call) sections {
 	var s sections
 	for _, c := range calls {
-		if mixed[c.Service] {
-			c = newestShape(c)
-		}
 		item := make(map[string]any, 7)
 		item["method"] = c.Method
 		item["path"] = c.Path

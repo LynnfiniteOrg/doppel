@@ -87,10 +87,7 @@ func (r *Report) noteVersions(a, b *Side) {
 			continue
 		}
 		before, after := versionsOf(a, service, record.Request), versionsOf(b, service, record.Request)
-		if len(before) > 0 && len(after) > 0 && !maps.EqualFunc(before, after, func(string, string) bool { return true }) {
-			r.Notes = append(r.Notes, fmt.Sprintf("%s API version: %s before, %s after. Answers are compared by what they say, not by how each version arranges them.",
-				k.Title, versionList(before), versionList(after)))
-		}
+		r.noteVersionChanges(k.Title, service, a, b)
 		r.noteWebhookVersions(k, before, after, versionsOf(a, service, record.Webhook), versionsOf(b, service, record.Webhook))
 	}
 }
