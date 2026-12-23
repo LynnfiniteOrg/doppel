@@ -52,6 +52,9 @@ func TestBlocksAndRecordsOtherHosts(t *testing.T) {
 	if _, err := c.Get("https://Secure.Example.test/v1/x"); err == nil {
 		t.Fatal("HTTPS call through the proxy should fail")
 	}
+	if got := p.Calls(); len(got) != 2 || got["api.example.test:80"] != 1 || got["secure.example.test:443"] != 1 {
+		t.Fatalf("calls by host %v", got)
+	}
 	if got := strings.Join(p.Hosts(), " "); got != "api.example.test:80 secure.example.test:443" {
 		t.Fatalf("hosts %q", got)
 	}

@@ -130,6 +130,7 @@ func renderCheck(w io.Writer, r *engine.CheckResult) {
 	renderCheckNotes(w, r)
 	v := singleView(r)
 	renderCheckRuns(w, v)
+	renderBlockedHosts(w, v, true)
 	renderCoverageText(w, "  ", v.coverage)
 	if r.Kept {
 		fmt.Fprintf(w, "  forks kept: %s\n", strings.Join(r.Forks, ", "))
@@ -172,6 +173,9 @@ func renderChecks(w io.Writer, r *engine.CheckResult) {
 	}
 	fmt.Fprintf(w, "check: %s (%s)\n", verdict, ms(r.DurationMS))
 	renderCheckNotes(w, r)
+	if anyBlockedHosts(r) {
+		fmt.Fprintf(w, "  %s, listed by scenario below:\n    "+blockedMeaning+"\n", blockedCalls, "")
+	}
 	if r.Expectations == nil {
 		renderSummaryText(w, checkEffectiveSummary(r))
 	}
@@ -190,6 +194,7 @@ func renderChecks(w io.Writer, r *engine.CheckResult) {
 		}
 		v := scenarioView(r, s)
 		renderCheckRuns(w, v)
+		renderBlockedHosts(w, v, false)
 		renderCoverageText(w, "  ", v.coverage)
 		if s.Kept && len(s.Forks) > 0 {
 			fmt.Fprintf(w, "  forks kept: %s\n", strings.Join(s.Forks, ", "))

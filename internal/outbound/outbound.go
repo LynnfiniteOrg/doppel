@@ -6,6 +6,7 @@ import (
 	"crypto/tls"
 	"errors"
 	"io"
+	"maps"
 	"net"
 	"net/http"
 	"slices"
@@ -34,7 +35,7 @@ type Proxy struct {
 	srv    *http.Server
 	url    string
 	mu     sync.Mutex
-	hosts  map[string]bool
+	hosts  map[string]int
 	routes [][2]string
 	conns  map[net.Conn]bool
 	direct *http.Transport
@@ -54,7 +55,7 @@ func Start(rec *record.Recorder) (*Proxy, error) {
 		return nil, err
 	}
 	p := &Proxy{
-		rec: rec, url: "http://" + l.Addr().String(), hosts: map[string]bool{}, conns: map[net.Conn]bool{},
+		rec: rec, url: "http://" + l.Addr().String(), hosts: map[string]int{}, conns: map[net.Conn]bool{},
 		direct: &http.Transport{Proxy: nil, DialContext: (&net.Dialer{Timeout: 10 * time.Second}).DialContext},
 		secure: &http.Transport{Proxy: nil, DialContext: (&net.Dialer{Timeout: 10 * time.Second}).DialContext, TLSClientConfig: &tls.Config{InsecureSkipVerify: true}},
 	}
@@ -188,6 +189,12 @@ func (p *Proxy) Hosts() []string {
 	return out
 }
 
+func (p *Proxy) Calls() map[string]int {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	return maps.Clone(p.hosts)
+}
+
 func (p *Proxy) Close() error {
 	err := p.srv.Close()
 	p.mu.Lock()
@@ -273,7 +280,7 @@ func (p *Proxy) serve(w http.ResponseWriter, r *http.Request, fromApp bool) {
 	}
 
 	p.mu.Lock()
-	p.hosts[call.Host] = true
+	p.hosts[call.Host]++
 	p.mu.Unlock()
 	p.rec.Add(call)
 	if isApp {

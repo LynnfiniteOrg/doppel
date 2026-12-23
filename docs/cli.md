@@ -231,7 +231,7 @@ Built-in fakes may declare dedicated diff sections spliced between `sms` and `re
 
 ### Markdown reports
 
-`--format markdown` emits deterministic PR-ready Markdown (mutually exclusive with `--json`): `run --format markdown` renders the run verdict (or `**Run incomplete (`<code>`).**`), scenario exit code, recorded calls, warnings, and **Coverage**; `diff` and `check` start with **Same behavior.** / **Behavior changed.**, followed by ranked **Summary** (when changes exist without `--expect`), database/setup/files/calls/emails/sms/responses/blocked sections, and **Coverage** (when non-empty).
+`--format markdown` emits deterministic PR-ready Markdown (mutually exclusive with `--json`): `run --format markdown` renders the run verdict (or `**Run incomplete (`<code>`).**`), scenario exit code, recorded calls, warnings, and **Coverage**; `diff` and `check` start with **Same behavior.** / **Behavior changed.**, followed by ranked **Summary** (when changes exist without `--expect`), database/setup/files/calls/emails/sms/responses/blocked sections, and **Coverage** (when non-empty). `check` also names [blocked hosts](config.md#blocked-hosts).
 
 ## check
 

@@ -294,6 +294,29 @@ func TestPlantedUnknownHost(t *testing.T) {
 	})
 }
 
+func TestCheckNamesBlockedHostsWhenNothingChanged(t *testing.T) {
+	t.Parallel()
+	e := newEnv(t, backends[0])
+	update := `await db.run("UPDATE bookings SET payment_intent_id = ? WHERE id = ?", [intent.id, booking.id]);`
+	calling := func(body string) string {
+		return appCopy(t, "src/server.ts", update, `await fetch("https://api.bank.example/v1/transfers", { method: "POST", body: "`+body+`" }).catch(() => {});
+  for (let i = 0; i < 2; i++) await fetch("http://maps.example:8080/route", { method: "POST", body: "`+body+`" }).catch(() => {});
+  `+update)
+	}
+	base, branch := calling("before"), calling("after")
+	out, code := e.checkText("--base", base, "--code", branch)
+	if code != 0 || !strings.Contains(out, "check: same behavior") ||
+		!strings.Contains(out, "blocked calls to hosts doppel doesn't fake: api.bank.example:443 (1 call), maps.example:8080 (2 calls)\n") ||
+		!strings.Contains(out, "doppel can miss a change in what a blocked call sends.") {
+		t.Fatalf("exit %d:\n%s", code, out)
+	}
+	md, code := e.checkText("--base", base, "--code", branch, "--format", "markdown")
+	if code != 0 || !strings.HasPrefix(md, "**Same behavior.**") || !strings.Contains(md, "`api.bank.example:443` (1 call), `maps.example:8080` (2 calls).") {
+		t.Fatalf("exit %d:\n%s", code, md)
+	}
+	t.Logf("text:\n%s\nmarkdown:\n%s", out, md)
+}
+
 func TestCallsAreRecorded(t *testing.T) {
 	t.Parallel()
 	forSQLite(t, func(t *testing.T, b backend) {

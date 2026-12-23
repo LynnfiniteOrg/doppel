@@ -154,7 +154,8 @@ type RunResult struct {
 	DurationMS int64          `json:"duration_ms"`
 	Calls      map[string]int `json:"calls"`
 
-	BlockedHosts []string `json:"blocked_hosts"`
+	BlockedHosts []string       `json:"blocked_hosts"`
+	BlockedCalls map[string]int `json:"-"`
 
 	Output string `json:"output"`
 
@@ -570,7 +571,7 @@ func (p *Project) runSession(ctx context.Context, c *config.Config, fork *ForkMe
 	}
 	defer func() {
 		out.Close()
-		res.BlockedHosts = out.Hosts()
+		res.BlockedHosts, res.BlockedCalls = out.Hosts(), out.Calls()
 	}()
 	act := record.NewActivity()
 	gate := record.NewGate()
