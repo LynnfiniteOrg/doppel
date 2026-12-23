@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/LynnfiniteOrg/doppel/internal/clone"
+	"github.com/LynnfiniteOrg/doppel/internal/envvars"
 	"github.com/LynnfiniteOrg/doppel/internal/testutil/symlink"
 )
 
@@ -51,7 +52,7 @@ func TestLinkHelper(t *testing.T) {
 			err = os.Link(part[1], part[2])
 		case "serve":
 			var l net.Listener
-			if l, err = net.Listen("tcp", "127.0.0.1:"+os.Getenv("DOPPEL_PORT")); err == nil {
+			if l, err = listenTestAppSocket(os.Getenv(envvars.AppSocket)); err == nil {
 				err = http.Serve(l, http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {}))
 			}
 		default:
