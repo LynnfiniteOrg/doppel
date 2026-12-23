@@ -1,9 +1,12 @@
 package captcha
 
 import (
+	"bytes"
 	"encoding/json"
+	"mime/multipart"
 	"net/http/httptest"
 	"net/url"
+	"os"
 	"path/filepath"
 	"reflect"
 	"strings"
@@ -231,5 +234,70 @@ func TestConfig(t *testing.T) {
 	}
 	if err := (&Config{Hostname: "http://x"}).Check(nil); err == nil || !strings.Contains(err.Error(), "fakes.captcha.hostname") {
 		t.Fatal(err)
+	}
+}
+
+func multipartBody(t *testing.T, boundary string, fields ...string) (contentType, body string) {
+	t.Helper()
+	var b bytes.Buffer
+	w := multipart.NewWriter(&b)
+	if err := w.SetBoundary(boundary); err != nil {
+		t.Fatal(err)
+	}
+	for i := 0; i < len(fields); i += 2 {
+		if err := w.WriteField(fields[i], fields[i+1]); err != nil {
+			t.Fatal(err)
+		}
+	}
+	w.Close()
+	return w.FormDataContentType(), b.String()
+}
+
+func TestTurnstileAcceptsFormData(t *testing.T) {
+	g := newRig(t, Config{})
+	for _, boundary := range []string{"----formdata-undici-012345678901", "----formdata-undici-998877665544"} {
+		contentType, body := multipartBody(t, boundary, "secret", "s3cret", "response", "tok?action=login", "remoteip", "203.0.113.7", "idempotency_key", "k")
+		if status, out := g.do("POST", turnstile, contentType, body); status != 200 || out["success"] != true || out["action"] != "login" {
+			t.Fatalf("%d %v", status, out)
+		}
+	}
+	contentType, body := multipartBody(t, "b1", "secret", "s", "response", TokenInvalid)
+	if status, out := g.do("POST", turnstile, contentType, body); status != 200 || !reflect.DeepEqual(codes(out), []string{"invalid-input-response"}) {
+		t.Fatalf("%d %v", status, out)
+	}
+	calls := g.finish()
+	want := map[string]any{"response": "tok?action=login", "remoteip": "203.0.113.7", "idempotency_key": "k"}
+	if len(calls) != 3 || !reflect.DeepEqual(calls[0].Request, any(want)) || !reflect.DeepEqual(calls[1].Request, any(want)) {
+		t.Fatalf("recorded requests: %+v", calls)
+	}
+}
+
+func TestRefusedFormData(t *testing.T) {
+	g := newRig(t, Config{})
+	good, body := multipartBody(t, "b1", "secret", "s3cret", "response", "tok")
+	unknown, unknownBody := multipartBody(t, "b1", "secret", "s3cret", "response", "tok", "extra", "1")
+	file := strings.Replace(body, `name="response"`, `name="response"; filename="token.txt"`, 1)
+	for name, c := range map[string]struct{ path, contentType, body string }{
+		"hcaptcha":      {hcaptcha, good, body},
+		"recaptcha":     {recaptcha, good, body},
+		"cut short":     {turnstile, good, body[:len(body)-12]},
+		"no boundary":   {turnstile, "multipart/form-data", body},
+		"a file":        {turnstile, good, file},
+		"unknown field": {turnstile, unknown, unknownBody},
+	} {
+		if status, out := g.do("POST", c.path, c.contentType, c.body); status != 400 || !reflect.DeepEqual(codes(out), []string{"bad-request"}) {
+			t.Errorf("%s: %d %v", name, status, out)
+		}
+	}
+	g.finish()
+	files, _ := filepath.Glob(filepath.Join(filepath.Dir(g.calls), "*"))
+	for _, name := range files {
+		b, err := os.ReadFile(name)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if bytes.Contains(b, []byte("s3cret")) || bytes.Contains(b, []byte("--b1")) {
+			t.Errorf("%s holds the secret or a boundary:\n%s", filepath.Base(name), b)
+		}
 	}
 }
