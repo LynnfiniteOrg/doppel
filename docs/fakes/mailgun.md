@@ -82,7 +82,7 @@ Shared by Mailgun, [SendGrid](sendgrid.md#inbound-parse), and [Postmark](postmar
 
 ### Replying to an email the app sent
 
-`GET <fake>/_doppel/sent` (`?to=<address>` optional, no credentials) lists sent emails (`{"emails": [{"id", "message_id", "from", "to", "cc", "not_sent_to", "reply_to", "subject", "headers"}]}`) on Mailgun, SendGrid, and Postmark (`created_at` included on SendGrid and Postmark), with `message_id` ready for `in_reply_to`:
+`GET <fake>/_doppel/sent` (`?to=<address>` optional, no credentials) lists sent emails (`{"emails": [{"id", "message_id", "from", "to", "cc", "reply_to", "subject", "headers"}]}`) on Mailgun, SendGrid, and Postmark (`created_at` included on SendGrid and Postmark, `not_sent_to` on Mailgun), with `message_id` ready for `in_reply_to`:
 
 - **Mailgun**: `h:Message-Id` if sent, else `<…@domain>`.
 - **SendGrid**: `Message-ID` header if sent, else `null`.

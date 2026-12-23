@@ -50,6 +50,9 @@ func TestEmailReportsSayWhoWasNotMailed(t *testing.T) {
 		`only in b: to ["b@example.com","bob@example.com"]: "Only here" (not sent to bob@example.com)`,
 		`changed email: "Hi" to ann@example.com (+1) (not sent to bob@example.com)`,
 		`added in branch: to ["b@example.com","bob@example.com"]: "Only here" (not sent to bob@example.com)`,
+		`<summary>Changed: to [&#34;ann@example.com&#34;,&#34;Bob \u003cbob@example.com\u003e&#34;]: &#34;Hi&#34; (not sent to bob@example.com)</summary>`,
+		`<summary>Added in branch: to [&#34;b@example.com&#34;,&#34;bob@example.com&#34;]: &#34;Only here&#34; (not sent to bob@example.com)</summary>`,
+		`<summary>Missing from branch: to [&#34;a@example.com&#34;,&#34;bob@example.com&#34;]: &#34;Only here&#34;</summary>`,
 	} {
 		if !strings.Contains(out, want) {
 			t.Errorf("no %q in\n%s", want, out)
