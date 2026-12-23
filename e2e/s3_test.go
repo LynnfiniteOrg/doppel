@@ -301,6 +301,76 @@ console.log(JSON.stringify({ ok: true, a, v }));
 	}
 }
 
+// A change to how a file is uploaded shows beside the file in every report, and nothing else does.
+func TestS3UploadSettingsInReports(t *testing.T) {
+	t.Parallel()
+	b := backends[0]
+	e := newEnv(t, b)
+	const script = `import { gzipSync } from "node:zlib";
+import { CompleteMultipartUploadCommand, CreateMultipartUploadCommand, PutObjectCommand, S3Client, UploadPartCommand } from "@aws-sdk/client-s3";
+const s3 = new S3Client({ region: "us-east-1", credentials: { accessKeyId: "doppel", secretAccessKey: "doppel-secret" } });
+const Bucket = "invoices";
+await s3.send(new PutObjectCommand({ Bucket, Key: "a.csv", Body: gzipSync("id\\n1\\n"), ContentEncoding: "gzip",
+  Expires: new Date(Date.now() + 3600e3), Tagging: "team=billing", CacheControl: "private" }));
+const Key = "b.csv";
+const { UploadId } = await s3.send(new CreateMultipartUploadCommand({ Bucket, Key, ContentDisposition: "attachment" }));
+const { ETag } = await s3.send(new UploadPartCommand({ Bucket, Key, UploadId, PartNumber: 1, Body: "id\\n2\\n" }));
+await s3.send(new CompleteMultipartUploadCommand({ Bucket, Key, UploadId, MultipartUpload: { Parts: [{ PartNumber: 1, ETag }] } }));
+await s3.send(new PutObjectCommand({ Bucket, Key: "c.csv", Body: "id\\n3\\n" }));
+`
+	writeTestFile(t, filepath.Join(e.app, "settings.mjs"), []byte(script))
+	editConfig(t, e.app, b.config, func(c map[string]any) {
+		c["scenarios"].(map[string]any)["settings"] = map[string]any{"command": []string{"node", "settings.mjs"}}
+	})
+	changedApp := filepath.Join(t.TempDir(), "changed")
+	if err := copyApp(e.app, changedApp, depsFor(t)); err != nil {
+		t.Fatal(err)
+	}
+	changed := filepath.Join(changedApp, "settings.mjs")
+	replaceIn(t, changed, `CacheControl: "private"`, `CacheControl: "public"`)
+	replaceIn(t, changed, `, ContentDisposition: "attachment"`, ``)
+	replaceIn(t, changed, `Key: "c.csv"`, `Key: "c.csv", StorageClass: "STANDARD", ServerSideEncryption: "AES256"`)
+
+	e.snapshot("base")
+	names := map[string]string{}
+	for _, name := range []string{"good", "same", "bad"} {
+		names[name] = e.fork("base", name).Name
+	}
+	e.runScenario(names["good"], "settings")
+	e.runScenario(names["same"], "settings")
+	if out, code := e.doppel("run", names["bad"], "--scenario", "settings", "--code", changedApp); code != 0 {
+		t.Fatalf("run changed: %d %s", code, out)
+	}
+	if d := e.diff(names["good"], names["same"]); !d.Equal {
+		t.Fatalf("the same uploads on two forks: %+v", d)
+	}
+	d := e.diff(names["good"], names["bad"])
+	if d.Equal || len(d.Files) != 2 || len(d.Calls) != 0 || d.Files[0].Path != "s3://invoices/a.csv" || d.Files[1].Path != "s3://invoices/b.csv" {
+		t.Fatalf("want the two files whose settings changed: %+v", d)
+	}
+	if a, b := d.Files[0].A.Metadata, d.Files[0].B.Metadata; a["CacheControl"] != "private" || b["CacheControl"] != "public" ||
+		b["ContentEncoding"] != "gzip" || b["Tagging team"] != "billing" || b["Expires"] == "" || a["Expires"] != b["Expires"] {
+		t.Errorf("a.csv: %v %v", a, b)
+	}
+	if a, b := d.Files[1].A.Metadata, d.Files[1].B.Metadata; a["ContentDisposition"] != "attachment" || len(b) != 0 {
+		t.Errorf("b.csv: %v %v", a, b)
+	}
+	for format, want := range map[string][]string{
+		"text":     {"s3://invoices/a.csv", "metadata CacheControl=private", "metadata CacheControl=public", "metadata ContentDisposition=attachment"},
+		"markdown": {"s3://invoices/a.csv", `"CacheControl": "private"`, `"CacheControl": "public"`, `"ContentDisposition": "attachment"`},
+	} {
+		out, stderr, code := runBin(t, "", e.extras, "diff", names["good"], names["bad"], "--config", filepath.Join(e.app, b.config), "--store", e.store, "--format", format)
+		if code != 1 {
+			t.Fatalf("%s: exit %d %s", format, code, stderr)
+		}
+		for _, w := range want {
+			if !strings.Contains(string(out), w) {
+				t.Errorf("%s report lacks %q:\n%s", format, w, out)
+			}
+		}
+	}
+}
+
 const storeInvoiceCall = "      await storeInvoice(booking, now());"
 const invoiceAmount = "amount_cents: Number(booking.amount_cents),"
 

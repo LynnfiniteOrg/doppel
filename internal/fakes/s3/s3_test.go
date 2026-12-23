@@ -743,7 +743,7 @@ func TestMultipartDeterminismAcrossFakes(t *testing.T) {
 func TestMultipartChecksumsAndChunked(t *testing.T) {
 	h := start(t, t.TempDir(), "b")
 
-	wantError(t, h.do("POST", "/b/x?uploads", nil, map[string]string{"X-Amz-Checksum-Algorithm": "MD5"}), 400, "InvalidArgument")
+	wantError(t, h.do("POST", "/b/x?uploads", nil, map[string]string{"X-Amz-Checksum-Algorithm": "CRC16"}), 400, "InvalidArgument")
 	wantError(t, h.do("POST", "/b/x?uploads", nil, map[string]string{"X-Amz-Checksum-Type": "COMPOSITE"}), 400, "InvalidArgument")
 	wantError(t, h.do("POST", "/b/x?uploads", nil, map[string]string{"X-Amz-Checksum-Algorithm": "CRC64NVME", "X-Amz-Checksum-Type": "COMPOSITE"}), 400, "InvalidRequest")
 	wantError(t, h.do("POST", "/b/x?uploads", nil, map[string]string{"X-Amz-Checksum-Algorithm": "SHA256", "X-Amz-Checksum-Type": "FULL_OBJECT"}), 400, "InvalidRequest")
