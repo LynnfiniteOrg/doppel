@@ -2,6 +2,7 @@ package diff
 
 import (
 	"fmt"
+	"regexp"
 	"slices"
 	"strings"
 
@@ -36,25 +37,6 @@ func groupCalls(a, b []record.Call, mixed map[string]bool, doneA, doneB []bool, 
 	return groups
 }
 
-func (g *callGroup) versionsDiffer(a, b []record.Call) bool {
-	for n := range min(len(g.a), len(g.b)) {
-		if a[g.a[n]].APIVersion != b[g.b[n]].APIVersion {
-			return true
-		}
-	}
-	if len(g.a) == len(g.b) {
-		return false
-	}
-	seen := map[string]bool{}
-	for _, i := range g.a {
-		seen[a[i].APIVersion] = true
-	}
-	for _, j := range g.b {
-		seen[b[j].APIVersion] = true
-	}
-	return len(seen) > 1
-}
-
 func callKind(c record.Call) string {
 	return canonical([]any{c.Service, c.Kind, c.Method, c.Host})
 }
@@ -66,14 +48,76 @@ func callContent(c record.Call) string {
 	return callPath(c) + canonical([]any{c.Status, c.Query, c.Request, c.Response})
 }
 
-func callSubject(c record.Call) string {
-	if c.Kind != record.Webhook {
-		return callPath(c) + canonical([]any{c.Query, c.Request})
+var counter = regexp.MustCompile(`\d{4,}`)
+
+func steady(s string) string {
+	if strings.Trim(s, "0123456789") != "" {
+		return counter.ReplaceAllString(s, "#")
 	}
-	event, _ := c.Request.(map[string]any)
-	data, _ := event["data"].(map[string]any)
-	obj, _ := data["object"].(map[string]any)
-	return callPath(c) + canonical([]any{event["type"], obj["id"]})
+	if len(s) > 8 {
+		return "#"
+	}
+	return s
+}
+
+func leaves(at string, v any, visit func(at, value string)) {
+	switch v := v.(type) {
+	case map[string]any:
+		for k, x := range v {
+			leaves(at+"."+k, x, visit)
+		}
+	case []any:
+		for _, x := range v {
+			leaves(at+"[]", x, visit)
+		}
+	default:
+		visit(at, steady(fmt.Sprint(v)))
+	}
+}
+
+func likePath(c record.Call) string { return callKind(c) + steady(c.Path) }
+
+type alike struct{ a, b map[string]bool }
+
+func newAlike(a, b []record.Call, mixed map[string]bool) alike {
+	seen := func(calls []record.Call) map[string]bool {
+		out := map[string]bool{}
+		for _, c := range calls {
+			if mixed[c.Service] {
+				path := likePath(c)
+				leaves("", askedAndAnswered(c), func(at, value string) { out[path+at+"="+value] = true })
+			}
+		}
+		return out
+	}
+	return alike{seen(a), seen(b)}
+}
+
+func askedAndAnswered(c record.Call) any {
+	c = newestShape(c)
+	return []any{c.Status, map[string]any{"query": c.Query, "request": c.Request}, map[string]any{"response": c.Response}}
+}
+
+func (l alike) key(c record.Call, v any) string {
+	path := likePath(c)
+	var shared []string
+	leaves("", v, func(at, value string) {
+		if leaf := path + at + "=" + value; l.a[leaf] && l.b[leaf] {
+			shared = append(shared, at+"="+value)
+		}
+	})
+	slices.Sort(shared)
+	return path + strings.Join(shared, "\n")
+}
+
+func (l alike) whole(c record.Call) string { return l.key(c, askedAndAnswered(c)) }
+
+func (l alike) asked(c record.Call) string {
+	if c.Kind == record.Webhook {
+		event, _ := c.Request.(map[string]any)
+		return likePath(c) + fmt.Sprint(event["type"])
+	}
+	return l.key(c, []any{map[string]any{"query": c.Query, "request": c.Request}})
 }
 
 type callPairs struct {
@@ -84,26 +128,40 @@ type callPairs struct {
 func pairCalls(a, b []record.Call, mixed map[string]bool) callPairs {
 	p := callPairs{newestA: make([]bool, len(a)), newestB: make([]bool, len(b))}
 	doneA, doneB := make([]bool, len(a)), make([]bool, len(b))
-	for _, pass := range []struct {
-		key   func(record.Call) string
-		whole bool
-	}{{callContent, false}, {callSubject, false}, {callPath, true}, {callKind, true}} {
-		for _, g := range groupCalls(a, b, mixed, doneA, doneB, pass.key) {
+	pair := func(i, j int) {
+		doneA[i], doneB[j] = true, true
+		p.pairs = append(p.pairs, [2]int{i, j})
+		if a[i].APIVersion != b[j].APIVersion {
+			p.newestA[i], p.newestB[j] = true, true
+		}
+	}
+	like := newAlike(a, b, mixed)
+	for _, key := range []func(record.Call) string{callContent, like.whole, like.asked} {
+		for _, g := range groupCalls(a, b, mixed, doneA, doneB, key) {
 			for n := range min(len(g.a), len(g.b)) {
-				i, j := g.a[n], g.b[n]
-				doneA[i], doneB[j] = true, true
-				p.pairs = append(p.pairs, [2]int{i, j})
-				if a[i].APIVersion != b[j].APIVersion {
-					p.newestA[i], p.newestB[j] = true, true
-				}
+				pair(g.a[n], g.b[n])
 			}
-			if pass.whole && g.versionsDiffer(a, b) {
-				for _, i := range g.a {
-					p.newestA[i] = true
-				}
-				for _, j := range g.b {
-					p.newestB[j] = true
-				}
+		}
+	}
+	for _, key := range []func(record.Call) string{callPath, callKind} {
+		sameVersion := func(c record.Call) string { return key(c) + " " + c.APIVersion }
+		for _, g := range groupCalls(a, b, mixed, doneA, doneB, sameVersion) {
+			for n := range min(len(g.a), len(g.b)) {
+				pair(g.a[n], g.b[n])
+			}
+		}
+		for _, g := range groupCalls(a, b, mixed, doneA, doneB, key) {
+			if len(g.a) == 0 || len(g.b) == 0 {
+				continue
+			}
+			for n := range min(len(g.a), len(g.b)) {
+				pair(g.a[n], g.b[n])
+			}
+			for _, i := range g.a {
+				p.newestA[i] = true
+			}
+			for _, j := range g.b {
+				p.newestB[j] = true
 			}
 		}
 	}
@@ -159,7 +217,8 @@ func tradedVersions(a, b *Side, service, kind string) []string {
 	}
 	ac, bc := only(a.Calls), only(b.Calls)
 	var traded []string
-	for _, g := range groupCalls(ac, bc, map[string]bool{service: true}, make([]bool, len(ac)), make([]bool, len(bc)), callSubject) {
+	all := map[string]bool{service: true}
+	for _, g := range groupCalls(ac, bc, all, make([]bool, len(ac)), make([]bool, len(bc)), newAlike(ac, bc, all).whole) {
 		if len(g.a) != len(g.b) {
 			continue
 		}
