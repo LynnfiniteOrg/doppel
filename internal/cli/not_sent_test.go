@@ -46,7 +46,7 @@ func TestEmailReportsSayWhoWasNotMailed(t *testing.T) {
 	r := emailReport(both, one)
 	out := string(renderedEmails(r))
 	for _, want := range []string{
-		`changed: to ["ann@example.com","Bob <bob@example.com>"]: "Hi" (not sent to bob@example.com)`,
+		`changed: to ["ann@example.com","Bob \u003cbob@example.com\u003e"]: "Hi" (not sent to bob@example.com)`,
 		`only in b: to ["b@example.com","bob@example.com"]: "Only here" (not sent to bob@example.com)`,
 		`changed email: "Hi" to ann@example.com (+1) (not sent to bob@example.com)`,
 		`added in branch: to ["b@example.com","bob@example.com"]: "Only here" (not sent to bob@example.com)`,
