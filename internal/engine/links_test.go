@@ -7,13 +7,17 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
 
 	"github.com/LynnfiniteOrg/doppel/internal/clone"
 	"github.com/LynnfiniteOrg/doppel/internal/envvars"
+	"github.com/LynnfiniteOrg/doppel/internal/state/postgres"
+	"github.com/LynnfiniteOrg/doppel/internal/testutil/pgslot"
 	"github.com/LynnfiniteOrg/doppel/internal/testutil/symlink"
+	"github.com/jackc/pgx/v5"
 )
 
 // TestLinkHelper is the setup, app and scenario of the projects below. Each
@@ -40,6 +44,12 @@ func TestLinkHelper(t *testing.T) {
 					err = cerr
 				}
 			}
+		case "postgres":
+			var conn *pgx.Conn
+			if conn, err = pgx.Connect(t.Context(), os.Getenv(envvars.DatabaseURL)); err == nil {
+				_, err = conn.Exec(t.Context(), part[1])
+				conn.Close(t.Context())
+			}
 		case "write":
 			err = os.WriteFile(part[1], []byte(part[2]), 0o644)
 		case "mkdir":
@@ -48,6 +58,8 @@ func TestLinkHelper(t *testing.T) {
 			err = os.Remove(part[1])
 		case "symlink":
 			err = os.Symlink(filepath.FromSlash(part[1]), part[2])
+		case "junction":
+			err = makeJunction(part[1], part[2])
 		case "hardlink":
 			err = os.Link(part[1], part[2])
 		case "serve":
@@ -75,8 +87,12 @@ const makeDatabase = "sql|$DOPPEL_SQLITE_PATH|CREATE TABLE t(v)"
 // app runs its steps and then serves.
 func newLinkProject(t *testing.T, setup, app, scenario []string) *linkProject {
 	t.Helper()
-	probe := t.TempDir()
-	symlink.Make(t, "target", filepath.Join(probe, "link"))
+	for _, step := range slices.Concat(setup, app, scenario) {
+		if strings.HasPrefix(step, "symlink|") {
+			symlink.Make(t, "target", filepath.Join(t.TempDir(), "link"))
+			break
+		}
+	}
 	dir := t.TempDir()
 	lp := &linkProject{dir: dir, uploads: filepath.Join(dir, "uploads"), photo: filepath.Join(dir, "uploads", "photo.txt"), db: filepath.Join(dir, "dev.db")}
 	if err := os.Mkdir(lp.uploads, 0o755); err != nil {
@@ -296,6 +312,50 @@ func TestLinksInsideLeadIntoTheForksOwnCopy(t *testing.T) {
 	if len(r.Coverage.Tables) == 0 && !r.Coverage.TablesObserved {
 		t.Errorf("the row behind the linked database wasn't seen: %+v", r.Coverage)
 	}
+}
+
+func TestSnapshotOwnsItsHardLinkedFiles(t *testing.T) {
+	photo := "$DOPPEL_FILES_DIR/photo.txt"
+	lp := newLinkProject(t,
+		[]string{"hardlink|$PROJECT/dev.db|$DOPPEL_SQLITE_PATH", "hardlink|$PROJECT/uploads/photo.txt|" + photo},
+		[]string{"write|" + photo + "|snapshot", "sql|$DOPPEL_SQLITE_PATH|INSERT INTO t VALUES(1)", "write|$DOPPEL_FILES_DIR/late.txt|snapshot"},
+		nil)
+	snap, err := lp.Snapshot(t.Context(), "base", SnapshotOptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	lp.wantUntouched(t)
+	if err := os.WriteFile(lp.photo, []byte("edited later"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if got := readFile(t, filepath.Join(snap.Path, "files", "photo.txt")); got != "snapshot" {
+		t.Errorf("the user's later edit reached the snapshot: %q", got)
+	}
+}
+
+func TestSnapshotRefusesATablespace(t *testing.T) {
+	if _, err := postgres.BinDir(); err != nil {
+		if os.Getenv("DOPPEL_REQUIRE_POSTGRES") != "" {
+			t.Fatal(err)
+		}
+		t.Skip(err)
+	}
+	pgslot.Acquire(t)
+	lp := newLinkProject(t, []string{"mkdir|$PROJECT/space", "postgres|CREATE TABLESPACE fast LOCATION '$PROJECT/space'"}, nil, nil)
+	config := filepath.Join(lp.dir, "doppel.json")
+	raw := strings.Replace(readFile(t, config), `"state":{"databases":["app.db"],"type":"sqlite"}`, `"state":{"type":"postgres"}`, 1)
+	if err := os.WriteFile(config, []byte(raw), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	p, err := Open(config, lp.Store)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if p.Config.State.Type != "postgres" {
+		t.Fatal("the project still uses SQLite")
+	}
+	_, err = p.Snapshot(t.Context(), "base", SnapshotOptions{})
+	wantLinkError(t, err, "tablespace", "state/pg_tblspc/", "space", "CREATE TABLESPACE")
 }
 
 func TestRunReportsALinkItMade(t *testing.T) {
