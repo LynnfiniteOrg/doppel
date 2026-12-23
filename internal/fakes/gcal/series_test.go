@@ -11,7 +11,6 @@ import (
 	"github.com/LynnfiniteOrg/doppel/internal/fakes/googleauth"
 )
 
-// listed is what a list of events says of each: summary@start, with ! before a cancelled one.
 func listed(out map[string]any) string {
 	var s []string
 	for _, it := range out["items"].([]any) {
@@ -95,7 +94,6 @@ func timed(start, end string) string {
 	return `{"start":{"dateTime":"` + start + `","timeZone":"UTC"},"end":{"dateTime":"` + end + `","timeZone":"UTC"}}`
 }
 
-// weekly is a meeting on four Mondays from 12 January at 10:00, for an hour.
 const weekly = `{"id":"meet1","summary":"w","start":{"dateTime":"2026-01-12T10:00:00","timeZone":"UTC"},"end":{"dateTime":"2026-01-12T11:00:00","timeZone":"UTC"},"recurrence":["RRULE:FREQ=WEEKLY;COUNT=4"]}`
 
 func TestMovedInstance(t *testing.T) {
@@ -121,7 +119,6 @@ func TestMovedInstance(t *testing.T) {
 	same(t, "instances by original start", listed(g.get(cal+"/events/"+id+"/instances?originalStart=2026-01-12T10:00:00Z")), "w@2026-01-14T15:00")
 	same(t, "get", show(g.get(cal + "/events/" + first)["start"]), `{"dateTime":"2026-01-14T15:00:00Z","timeZone":"UTC"}`)
 
-	// Again, now far past the end of the series, then before its beginning.
 	again := g.patch(first, timed("2027-06-01T10:00:00Z", "2027-06-01T10:15:00Z"))
 	same(t, "originalStartTime after a second move", show(again["originalStartTime"]), original)
 	same(t, "the day it was on in between", g.single(day("2026-01-14"))+g.busy("2026-01-14T00:00:00Z", "2026-01-15T00:00:00Z"), "")
@@ -131,12 +128,10 @@ func TestMovedInstance(t *testing.T) {
 	same(t, "before the series", g.single(day("2025-12-01")), "w@2025-12-01T10:00")
 	same(t, "busy before the series", g.busy("2025-12-01T00:00:00Z", "2025-12-02T00:00:00Z"), "2025-12-01T10:00/2025-12-01T11:00")
 
-	// Onto another instance's time.
 	g.patch(first, timed("2026-01-19T10:00:00Z", "2026-01-19T11:00:00Z"))
 	same(t, "two at once", g.single(day("2026-01-19")), "w@2026-01-19T10:00, w@2026-01-19T10:00")
 	same(t, "busy once", g.busy("2026-01-19T00:00:00Z", "2026-01-20T00:00:00Z"), "2026-01-19T10:00/2026-01-19T11:00")
 
-	// The series changes and the moved instance stays.
 	g.patch(id, `{"location":"Room 4","recurrence":["RRULE:FREQ=WEEKLY;COUNT=2"]}`)
 	same(t, "after a change to the series", g.single(""), "w@2026-01-19T10:00, w@2026-01-19T10:00")
 	g.cancel(id)
@@ -159,7 +154,6 @@ func TestMovedInstanceInAnotherCalendar(t *testing.T) {
 func TestMovedOverTheClockChange(t *testing.T) {
 	g := newRig(t, t.TempDir())
 	g.insert(`{"id":"sumer1","summary":"s","start":{"dateTime":"2026-03-23T09:00:00","timeZone":"Europe/London"},"end":{"dateTime":"2026-03-23T10:00:00","timeZone":"Europe/London"},"recurrence":["RRULE:FREQ=WEEKLY;COUNT=3"]}`)
-	// The 23rd is in winter time and the 30th in summer time.
 	out := g.patch("sumer1_20260323T090000Z", `{"start":{"dateTime":"2026-03-31T09:00:00","timeZone":"Europe/London"},"end":{"dateTime":"2026-03-31T10:00:00","timeZone":"Europe/London"}}`)
 	same(t, "originalStartTime", show(out["originalStartTime"]), `{"dateTime":"2026-03-23T09:00:00Z","timeZone":"Europe/London"}`)
 	same(t, "in summer time", g.busy("2026-03-31T00:00:00Z", "2026-04-01T00:00:00Z"), "2026-03-31T08:00/2026-03-31T09:00")
@@ -175,7 +169,6 @@ func TestMovedAllDayInstance(t *testing.T) {
 	same(t, "originalStartTime", show(out["originalStartTime"]), `{"date":"2026-03-27"}`)
 	same(t, "the second new day", g.single("timeMin=2026-04-11T12:00:00Z&timeMax=2026-04-11T13:00:00Z"), "d@2026-04-10")
 	same(t, "the old day", g.single("timeMin=2026-03-27T12:00:00Z&timeMax=2026-03-27T13:00:00Z"), "")
-	// 29 March has 23 hours in London, so it ends at 23:00 UTC.
 	same(t, "the short day's end", g.single("timeMin=2026-03-29T23:00:00Z&timeMax=2026-03-30T12:00:00Z"), "d@2026-03-30")
 	g.patch("allda1_20260328", timed("2026-03-28T09:00:00Z", "2026-03-28T10:00:00Z"))
 	same(t, "all day to an hour", g.busy("2026-03-28T00:00:00Z", "2026-03-29T00:00:00Z"), "2026-03-28T09:00/2026-03-28T10:00")
@@ -201,7 +194,6 @@ func TestCancelledInstance(t *testing.T) {
 	g.patch("meet1_20260112T100000Z", `{"status":"confirmed"}`)
 	same(t, "restored", g.busy("2026-01-12T00:00:00Z", "2026-01-13T00:00:00Z"), "2026-01-12T10:00/2026-01-12T11:00")
 
-	// Cancelled by status, as in Google's guide, the series takes its changed instances with it.
 	g.patch("meet1", `{"status":"cancelled"}`)
 	same(t, "a deleted series", g.single("")+g.list(""), "")
 	same(t, "a deleted series with showDeleted", g.list("showDeleted=true"), "!series w@2026-01-12T10:00, !w@2026-01-12T10:00, !w@2026-01-21T10:00")

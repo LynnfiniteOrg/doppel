@@ -434,8 +434,6 @@ func intOf(v any) int {
 	return 0
 }
 
-// lookup finds an event by id. An instance that only the rule gives is materialized, and is cancelled
-// if its series is.
 func (f *Fake) lookup(c *calendar, id string) (e *event, materialized bool) {
 	if e := c.Events[id]; e != nil {
 		return e, false
@@ -759,8 +757,6 @@ func (f *Fake) list(c *calendar, q url.Values) reply {
 			}
 			updatedMin = t
 		}
-		// Google returns cancelled events when asked to, always when filtering by updatedMin, and
-		// for a series that still exists always when that series isn't expanded.
 		allCancelled := showDeleted || !updatedMin.IsZero()
 		exceptions := c.exceptions()
 		for id, e := range c.Events {

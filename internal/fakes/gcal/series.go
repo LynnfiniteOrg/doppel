@@ -5,14 +5,11 @@ import (
 	"time"
 )
 
-// span is an event with the time it takes up.
 type span struct {
 	*event
 	start, end time.Time
 }
 
-// overlaps applies timeMin and timeMax as Google defines them: exclusive bounds on the event's own
-// end and start. A zero bound doesn't filter.
 func (s span) overlaps(from, to time.Time) bool {
 	return (from.IsZero() || s.end.After(from)) && (to.IsZero() || s.start.Before(to))
 }
@@ -24,7 +21,6 @@ func (f *Fake) spanOf(c *calendar, e *event) span {
 	return span{e, s, en}
 }
 
-// series is a recurring event with its rule read.
 type series struct {
 	id         string
 	master     *event
@@ -53,7 +49,6 @@ func (s *series) endOf(slot moment) moment {
 	return moment{t: slot.t.Add(dur).In(s.end.loc), loc: s.end.loc, zone: s.end.zone}
 }
 
-// at is the instance the rule alone puts in a slot.
 func (s *series) at(slot moment) span {
 	end := s.endOf(slot)
 	r := make(map[string]any, len(s.master.R)+2)
@@ -69,7 +64,6 @@ func (s *series) at(slot moment) span {
 	return span{&event{R: r, Change: s.master.Change, Created: s.master.Created}, slot.t, end.t}
 }
 
-// slotLimit is a time by which a walk has passed the slot an instance id names.
 func slotLimit(suffix string) (time.Time, bool) {
 	for _, layout := range []string{"20060102T150405Z", "20060102"} {
 		if t, err := time.Parse(layout, suffix); err == nil {
@@ -79,7 +73,6 @@ func slotLimit(suffix string) (time.Time, bool) {
 	return time.Time{}, false
 }
 
-// instance is the instance the rule alone gives for an id's suffix, or nil if there is none.
 func (s *series) instance(suffix string) *event {
 	limit, ok := slotLimit(suffix)
 	if !ok {
@@ -95,7 +88,6 @@ func (s *series) instance(suffix string) *event {
 	return found
 }
 
-// occurs says whether the rule puts any slot in the range, whatever became of that instance.
 func (s *series) occurs(from, to time.Time) bool {
 	found := false
 	s.rule.walk(s.start, to, func(slot moment) bool {
@@ -105,8 +97,6 @@ func (s *series) occurs(from, to time.Time) bool {
 	return found
 }
 
-// exceptions are a calendar's changed and cancelled instances, by series id and then by the
-// suffix of the instance's id, which stays its original start wherever it moves.
 func (c *calendar) exceptions() map[string]map[string]*event {
 	out := map[string]map[string]*event{}
 	for id, e := range c.Events {
@@ -120,12 +110,8 @@ func (c *calendar) exceptions() map[string]map[string]*event {
 	return out
 }
 
-// horizon is how far a series is expanded when the request sets no timeMax.
 const horizon = 2 * 365 * 24 * time.Hour
 
-// instancesOf is a series' instances in the range, cancelled ones included, by original start.
-// The rule and its slots say which instances exist. An exception is in the range by its own time,
-// so an instance can move into the range from any slot, and out of it.
 func (f *Fake) instancesOf(c *calendar, m *event, exceptions map[string]*event, from, to time.Time) []span {
 	s, ok := f.seriesOf(c, m)
 	if !ok {

@@ -12,8 +12,6 @@ import (
 	"github.com/LynnfiniteOrg/doppel/internal/fakes/googleauth"
 )
 
-// BenchmarkEndlessDailySeries reads a daily meeting that never ends, with some of its instances
-// moved, over ranges up to ten years.
 func BenchmarkEndlessDailySeries(b *testing.B) {
 	now := func() time.Time { return clock }
 	auth, err := googleauth.Open(b.TempDir(), now)

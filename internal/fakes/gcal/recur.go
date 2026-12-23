@@ -316,8 +316,6 @@ func parseExdates(params, value string, start moment, out map[string]bool) error
 
 const maxPeriods = 7400
 
-// walk visits the rule's slots before to (a zero to means as far as it goes) in time order, without
-// the EXDATEs, until visit returns false.
 func (r *rule) walk(start moment, to time.Time, visit func(moment) bool) {
 	n := 0
 	add := func(m moment) bool {
