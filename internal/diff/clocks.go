@@ -2,9 +2,12 @@ package diff
 
 import (
 	"maps"
+	"math"
 	"regexp"
 	"slices"
+	"strconv"
 	"strings"
+	"time"
 )
 
 const StillClock = "still"
@@ -25,20 +28,20 @@ func (p trait) area() trait { return trait{where: withoutIDs(p.where)} }
 func (p trait) place() trait { return trait{where: withoutIDs(p.where), path: p.path} }
 
 func (p trait) spot() trait {
-	return trait{where: withoutIDs(p.where), path: p.path, on: withoutIDs(withoutNumericTimes(p.on))}
+	return trait{where: withoutIDs(p.where), path: p.path, on: withoutIDs(withoutTimes(p.on))}
 }
 
 func (p trait) exact() trait {
 	return trait{where: p.where, path: p.path, value: p.value, on: p.on, a: "exact"}
 }
 
-func (p trait) withoutNumericTimes() trait {
-	return trait{where: p.where, path: p.path, value: withoutNumericTimes(p.value), on: withoutNumericTimes(p.on), a: "times"}
+func (p trait) timeless() trait {
+	return trait{where: p.where, path: p.path, value: withoutTimes(p.value), on: withoutTimes(p.on), a: "timeless"}
 }
 
 func (p trait) masked() trait {
 	m := p.spot()
-	m.value, m.a = withoutIDs(withoutNumericTimes(p.value)), "masked"
+	m.value, m.a = withoutIDs(withoutTimes(p.value)), "masked"
 	return m
 }
 
@@ -52,46 +55,70 @@ func (p trait) sides() []trait {
 	return out
 }
 
-var (
-	randomID    = regexp.MustCompile(`(?i)\b(?:[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}|[0-9a-f]{16,})\b`)
-	numericTime = regexp.MustCompile(`\b[12]\d{9}(?:\d{3})?(?:\.\d+)?\b`)
-)
+const sameTimeSeconds = 600
 
-func withoutNumericTimes(s string) string { return numericTime.ReplaceAllString(s, "<time>") }
+var (
+	randomID   = regexp.MustCompile(`(?i)\b(?:[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}|[0-9a-f]{16,})\b`)
+	timeInText = regexp.MustCompile(`\d{4}-\d\d-\d\d(?:[T ]\d\d:\d\d(?::\d\d(?:\.\d+)?)?(?:Z|[+-]\d\d(?::?\d\d)?)?)?|(?:Mon|Tue|Wed|Thu|Fri|Sat|Sun), \d\d [A-Z][a-z]{2} \d{4} \d\d:\d\d:\d\d GMT|\b[12]\d{9}(?:\d{3})?(?:\.\d+)?\b`)
+)
 
 func withoutIDs(s string) string { return randomID.ReplaceAllString(s, "<id>") }
 
-var nothing = timeless(nil)
+func withoutTimes(s string) string { return timeInText.ReplaceAllString(s, "<time>") }
 
-var timeInText = regexp.MustCompile(`\d{4}-\d\d-\d\d[T ]\d\d:\d\d(:\d\d(\.\d+)?)?(Z|[+-]\d\d(:?\d\d)?)?|(Mon|Tue|Wed|Thu|Fri|Sat|Sun), \d\d [A-Z][a-z]{2} \d{4} \d\d:\d\d:\d\d GMT`)
-
-func withoutTimes(v any) any {
-	switch v := v.(type) {
-	case string:
-		if _, ok := parseTime(v); ok {
-			return "<time>"
-		}
-		return timeInText.ReplaceAllString(v, "<time>")
-	case []any:
-		out := make([]any, len(v))
-		for i, e := range v {
-			out[i] = withoutTimes(e)
-		}
-		return out
-	case map[string]any:
-		out := make(map[string]any, len(v))
-		for k, e := range v {
-			out[k] = withoutTimes(e)
-		}
-		return out
+func timesIn(s string) []float64 {
+	found := timeInText.FindAllString(s, -1)
+	out := make([]float64, len(found))
+	for i, m := range found {
+		out[i] = unixSeconds(m)
 	}
-	return v
+	return out
 }
 
-func timeless(vs ...any) string {
+func unixSeconds(s string) float64 {
+	if n, err := strconv.ParseFloat(s, 64); err == nil {
+		if n >= 1e12 {
+			n /= 1000
+		}
+		return n
+	}
+	layout := time.RFC1123
+	if s[4] == '-' {
+		n := 10
+		if len(s) >= 16 {
+			n = 16
+		}
+		if len(s) >= 19 && s[16] == ':' {
+			n = 19
+		}
+		layout = "2006-01-02T15:04:05"[:n]
+		s = strings.Replace(s[:n], " ", "T", 1)
+	}
+	t, err := time.Parse(layout, s)
+	if err != nil {
+		return 0
+	}
+	return float64(t.Unix())
+}
+
+func near(a, b []float64) bool {
+	if len(a) != len(b) {
+		return false
+	}
+	for i := range a {
+		if math.Abs(a[i]-b[i]) > sameTimeSeconds {
+			return false
+		}
+	}
+	return true
+}
+
+var nothing = joined(nil)
+
+func joined(vs ...any) string {
 	var out strings.Builder
 	for _, v := range vs {
-		out.WriteString(canonical(withoutTimes(v)))
+		out.WriteString(canonical(v))
 		out.WriteByte('\x00')
 	}
 	return out.String()
@@ -112,7 +139,7 @@ func viewTraits(v *ChangeView) (kind string, value any) {
 }
 
 func fieldTrait(whole trait, f Field) trait {
-	return trait{whole.where, whole.path + " " + f.Path, timeless(f.A, f.B, f.Text), whole.on, timeless(f.A), timeless(f.B)}
+	return trait{whole.where, whole.path + " " + f.Path, joined(f.A, f.B, f.Text), whole.on, joined(f.A), joined(f.B)}
 }
 
 func rowTrait(d RowDiff) trait {
@@ -122,7 +149,7 @@ func rowTrait(d RowDiff) trait {
 	for _, f := range d.References {
 		values = append(values, f.Path, f.A, f.B)
 	}
-	return trait{"database " + d.Table, aKind + ">" + bKind, timeless(values...), timeless(d.Key), timeless(a), timeless(b)}
+	return trait{"database " + d.Table, aKind + ">" + bKind, joined(values...), joined(d.Key), joined(a), joined(b)}
 }
 
 func fileTrait(d FileDiff) trait {
@@ -134,7 +161,7 @@ func fileTrait(d FileDiff) trait {
 	}
 	aKind, a := side(d.A)
 	bKind, b := side(d.B)
-	return trait{"files " + d.Path, aKind + ">" + bKind, timeless(a, b, d.Text), "", timeless(a), timeless(b)}
+	return trait{"files " + d.Path, aKind + ">" + bKind, joined(a, b, d.Text), "", joined(a), joined(b)}
 }
 
 func itemTrait(section string, d ItemDiff) trait {
@@ -148,7 +175,7 @@ func itemTrait(section string, d ItemDiff) trait {
 	for _, key := range []string{"service", "kind", "host", "method", "path"} {
 		where += " " + stringField(m, key)
 	}
-	return trait{where, d.Change, timeless(d.A, d.B), timeless(m["query"], m["request"]), timeless(d.A), timeless(d.B)}
+	return trait{where, d.Change, joined(d.A, d.B), joined(m["query"], m["request"]), joined(d.A), joined(d.B)}
 }
 
 func keepFields(fields []Field, whole trait, ok func(trait) bool) ([]Field, bool) {
@@ -202,16 +229,33 @@ func traitsOf(reports []*Report, of func(trait) trait) map[trait]bool {
 	return out
 }
 
+func (r *Report) sides() map[trait]bool {
+	out := map[trait]bool{}
+	r.keep(func(p trait) bool {
+		for _, s := range p.sides() {
+			out[s] = true
+		}
+		return true
+	})
+	return out
+}
+
+func anySide(p trait, seen map[trait]bool) bool {
+	return slices.ContainsFunc(p.sides(), func(s trait) bool { return seen[s] })
+}
+
 func (r *Report) Beyond(known ...*Report) *Report {
-	seen, sides := map[trait]int{}, map[trait]bool{}
+	seen, sides, times := map[trait]int{}, map[trait]bool{}, map[trait][][]float64{}
 	for _, k := range known {
+		maps.Copy(sides, k.sides())
 		here := map[trait]int{}
 		k.keep(func(p trait) bool {
-			for _, form := range []trait{p.exact(), p.withoutNumericTimes(), p.masked()} {
+			at := timesIn(p.value)
+			for _, form := range []trait{p.exact(), p.timeless(), p.masked()} {
 				here[form]++
-			}
-			for _, s := range p.sides() {
-				sides[s] = true
+				if len(at) > 0 && form.a != "exact" {
+					times[form] = append(times[form], at)
+				}
 			}
 			return true
 		})
@@ -228,17 +272,24 @@ func (r *Report) Beyond(known ...*Report) *Report {
 		return true
 	})
 	left = maps.Clone(seen)
+	explained := func(p trait) bool {
+		form := p.timeless()
+		if seen[form] == 0 {
+			if anySide(p, sides) {
+				return false
+			}
+			form = p.masked()
+		}
+		at := timesIn(p.value)
+		return len(at) == 0 || slices.ContainsFunc(times[form], func(known []float64) bool { return near(at, known) })
+	}
 	return r.keep(func(p trait) bool {
 		e, m := p.exact(), p.masked()
 		if left[e] > 0 {
 			left[e]--
 			return false
 		}
-		onlyTime := seen[p.withoutNumericTimes()] > 0
-		changed := seen[e] == 0 && slices.ContainsFunc(p.sides(), func(s trait) bool {
-			return sides[s] && (!onlyTime || numericTime.MatchString(s.value))
-		})
-		if spare[m] <= 0 || changed {
+		if spare[m] <= 0 || !explained(p) {
 			return true
 		}
 		spare[m]--
@@ -246,43 +297,76 @@ func (r *Report) Beyond(known ...*Report) *Report {
 	})
 }
 
-func (r *Report) Unexplained(noisy []*Report, reported ...*Report) *Report {
-	noise, areas, places := traitsOf(noisy, trait.area), traitsOf(reported, trait.area), traitsOf(reported, trait.place)
+func (r *Report) Unexplained(noisy, baseVaries []*Report, usual, found *Report) *Report {
+	varies := traitsOf(baseVaries, trait.area)
+	noise, sides := traitsOf(noisy, trait.area), usual.sides()
+	areas, changed := traitsOf([]*Report{usual, found}, trait.area), traitsOf([]*Report{usual}, trait.place)
+	confirmed := traitsOf([]*Report{found}, trait.place)
 	return r.keep(func(p trait) bool {
-		return !places[p.place()] && (areas[p.area()] || !noise[p.area()])
+		switch {
+		case confirmed[p.place()]:
+			return false
+		case changed[p.place()]:
+			return anySide(p, sides) && !varies[p.area()]
+		}
+		return areas[p.area()] || !noise[p.area()]
 	})
 }
 
 func Repeated(reports []*Report, known ...*Report) *Report {
 	places := traitsOf(known, trait.place)
 	forms := []func(trait) trait{trait.masked, trait.spot, trait.area}
-	counts := make([]map[trait]int, len(forms))
-	for i, form := range forms {
-		counts[i] = map[trait]int{}
-		for _, r := range reports {
-			for p := range traitsOf([]*Report{r}, form) {
-				counts[i][p]++
-			}
-		}
-	}
-	always := func(i int, p trait) bool { return counts[i][forms[i](p)] == len(reports) }
-	settled := map[trait]bool{}
-	for _, r := range reports {
+	times := make([]map[trait][][]float64, len(reports))
+	for i, r := range reports {
+		times[i] = map[trait][][]float64{}
 		r.keep(func(p trait) bool {
-			if always(1, p) {
-				settled[p.area()] = true
+			if at := timesIn(p.value); len(at) > 0 && places[p.place()] {
+				times[i][p.masked()] = append(times[i][p.masked()], at)
 			}
 			return true
 		})
 	}
+	steady := func(p trait) bool {
+		at := timesIn(p.value)
+		return len(at) == 0 || !slices.ContainsFunc(times, func(run map[trait][][]float64) bool {
+			return !slices.ContainsFunc(run[p.masked()], func(other []float64) bool { return near(at, other) })
+		})
+	}
+	fewest := make([]map[trait]int, len(forms))
+	for i, form := range forms {
+		for n, r := range reports {
+			here := map[trait]int{}
+			r.keep(func(p trait) bool { here[form(p)]++; return true })
+			if n == 0 {
+				fewest[i] = here
+				continue
+			}
+			for p := range fewest[i] {
+				fewest[i][p] = min(fewest[i][p], here[p])
+			}
+		}
+	}
+	settled := map[trait]bool{}
+	reports[0].keep(func(p trait) bool {
+		if fewest[1][p.spot()] > 0 {
+			settled[p.area()] = true
+		}
+		return true
+	})
 	return reports[0].keep(func(p trait) bool {
+		form := 2
 		switch {
 		case places[p.place()]:
-			return always(0, p)
+			if !steady(p) {
+				return false
+			}
+			form = 0
 		case settled[p.area()]:
-			return always(1, p)
+			form = 1
 		}
-		return always(2, p)
+		key := forms[form](p)
+		fewest[form][key]--
+		return fewest[form][key] >= 0
 	})
 }
 

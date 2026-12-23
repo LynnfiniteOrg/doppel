@@ -28,7 +28,7 @@ func TestStillClockFindings(t *testing.T) {
 	if len(kept.Responses) != 1 || itemSideMap(kept.Responses[0])["path"] != "/total" {
 		t.Fatalf("want only the difference every comparison has: %+v", kept)
 	}
-	if rest := first.Unexplained(nil, moving, kept); len(rest.Responses) != 1 || itemSideMap(rest.Responses[0])["path"] != "/race" {
+	if rest := fresh.Unexplained(nil, nil, moving, kept); len(rest.Responses) != 1 || itemSideMap(rest.Responses[0])["path"] != "/race" {
 		t.Fatalf("want only the endpoint nothing else covers: %+v", rest)
 	}
 	if none := moving.Beyond(first); !none.Equal || none.Summary != nil && len(none.Summary.Top) != 0 {
@@ -80,6 +80,7 @@ func TestStillClockFindingsCompareValues(t *testing.T) {
 	id := func(n string) string { return strings.Repeat(n, 32) }
 	ids := func(a, b string) Field { return Field{Path: "response.id", A: id(a), B: id(b)} }
 	count := func(a, b int) Field { return Field{Path: "response.id", A: a, B: b} }
+	due := func(a, b string) Field { return Field{Path: "response.due", A: a + "T00:00:00Z", B: b + "T00:00:00Z"} }
 	file := func(size int64) *Report {
 		r := &Report{Files: []FileDiff{{Path: "copy.bin", B: &FileView{Change: "added", Size: size}}}}
 		r.finish()
@@ -107,7 +108,8 @@ func TestStillClockFindingsCompareValues(t *testing.T) {
 		"one more of the same":     {mails(3), mails(2), 1},
 		"numeric times":            {call(count(1767603601, 1767603606), count(1767603601, 1767603606)), call(count(1767603601, 1767603606), count(1767603602, 1767603607)), 0},
 		"another numeric id":       {call(count(300000002, 400000001)), call(count(300000001, 400000001), count(300000002, 400000002)), 1},
-		"another long numeric id":  {call(count(1700000002, 1800000001)), call(count(1700000001, 1800000001), count(1700000002, 1800000002)), 1},
+		"seeded time, then now":    {call(count(1767000000, 1767603601)), call(count(1767000000, 1767603605)), 0},
+		"another record's date":    {call(due("2026-02-15", "2026-02-06")), call(due("2026-02-05", "2026-02-06"), due("2026-02-15", "2026-02-16")), 1},
 		"new id before a known":    {call(ids("c", "d"), ids("a", "b")), call(ids("a", "b")), 1},
 		"another file":             {file(4), file(3), 1},
 		"email to someone else":    {mail("ann@example.test"), mail("bob@example.test"), 1},
@@ -127,14 +129,26 @@ func TestStillClockFindingsCompareValues(t *testing.T) {
 	if got := Repeated([]*Report{call(user, flaky), call(user)}); len(got.Responses) != 1 || len(got.Responses[0].Fields) != 1 {
 		t.Errorf("a field that differs once is not settled by another at the same endpoint: %+v", got)
 	}
+	if got := Repeated([]*Report{mails(3), mails(1)}); len(got.Emails) != 1 {
+		t.Errorf("only as many as every run has are settled: %+v", got)
+	}
+	if got := call(wrong).Unexplained(nil, nil, call(user), call()); got.Equal {
+		t.Errorf("another value for a changed field varied, so it must be mentioned: %+v", got)
+	}
+	if got := call(wrong).Unexplained(nil, []*Report{call(user)}, call(user), call()); !got.Equal {
+		t.Errorf("a changed field that varies in base by itself needs no mention: %+v", got)
+	}
+	if got := Repeated([]*Report{call(count(1, 1147836361)), call(count(1, 1334020611))}, call(count(1, 1321527045))); !got.Equal {
+		t.Errorf("a number that only looks like a time must be the same in every run: %+v", got)
+	}
 	if got := Repeated([]*Report{call(user), call(flaky)}); got.Equal {
 		t.Errorf("an endpoint that differs every time is a change, whichever field shows it: %+v", got)
 	}
-	if got := call(user, flaky).Unexplained(nil, call(user)); got.Equal {
+	if got := call(user, flaky).Unexplained(nil, nil, call(user), call()); got.Equal {
 		t.Errorf("a known change at an endpoint must not hide another field that varied: %+v", got)
 	}
 
-	if got := call(user, flaky).Unexplained([]*Report{call(user)}, call()); !got.Equal {
+	if got := call(user, flaky).Unexplained([]*Report{call(user)}, nil, call(), call()); !got.Equal {
 		t.Errorf("an endpoint the control explained is already known to vary: %+v", got)
 	}
 

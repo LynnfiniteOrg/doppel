@@ -1422,6 +1422,7 @@
     if (!f || f.section !== sec) return false;
     const d = f.difference || {};
     if ((d.clock || "") !== (item.clock || "")) return false;
+    if (sec === "scenario") return true;
     if (sec === "database") {
       return d.table === item.table && JSON.stringify(d.key || null) === JSON.stringify(item.key || null);
     }
@@ -1796,9 +1797,11 @@
         else out.unexpected++;
       }
     }
-    const outcomes = currentScenarioOutcomes().length;
-    out.total += outcomes;
-    out.unexpected += outcomes;
+    for (const outcome of currentScenarioOutcomes()) {
+      out.total++;
+      if (ev && findingMatchedRuleIds("scenario", outcome).length > 0) out.expected++;
+      else out.unexpected++;
+    }
     return out;
   }
 

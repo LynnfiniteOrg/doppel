@@ -310,7 +310,15 @@ func (r *stillRuns) settle(s *ScenarioCheckResult, known []*diff.Report, uncontr
 	found = diff.Repeated(all, known...)
 	s.StillClock.OutcomeChanged = outcome && r.newOutcome(s)
 	s.StillClock.Differences = len(found.Findings())
-	unsettled := fresh.Unexplained(known, s.Diff, found)
+	var baseVaries []*diff.Report
+	for _, pair := range r.pairs[1:] {
+		c, err := r.compare(&first.base, &pair.base, nil)
+		if err != nil {
+			return nil, nil, err
+		}
+		baseVaries = append(baseVaries, c)
+	}
+	unsettled := fresh.Unexplained(known, baseVaries, s.Diff, found)
 	s.StillClock.Unconfirmed = len(unsettled.Findings())
 	outcomeVaried := outcome && !s.StillClock.OutcomeChanged
 	varied := topTexts(unsettled, outcomeVaried)
