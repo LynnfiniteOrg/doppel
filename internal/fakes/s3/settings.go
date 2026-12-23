@@ -39,6 +39,61 @@ const (
 	onFinish
 )
 
+type headerValues map[string]string
+
+type rawValue struct {
+	Base64 []byte `json:"base64"`
+}
+
+func (v headerValues) MarshalJSON() ([]byte, error) {
+	out := make(map[string]any, len(v))
+	for name, value := range v {
+		if utf8.ValidString(value) {
+			out[name] = value
+		} else {
+			out[name] = rawValue{[]byte(value)}
+		}
+	}
+	return json.Marshal(out)
+}
+
+func (v *headerValues) UnmarshalJSON(b []byte) error {
+	var stored map[string]json.RawMessage
+	if err := json.Unmarshal(b, &stored); err != nil {
+		return err
+	}
+	*v = make(headerValues, len(stored))
+	for name, value := range stored {
+		var text string
+		if json.Unmarshal(value, &text) != nil {
+			var raw rawValue
+			if err := json.Unmarshal(value, &raw); err != nil {
+				return fmt.Errorf("setting %s: %w", name, err)
+			}
+			text = string(raw.Base64)
+		}
+		(*v)[name] = text
+	}
+	return nil
+}
+
+func escapeBytes(v string) string {
+	var out strings.Builder
+	for len(v) > 0 {
+		r, size := utf8.DecodeRuneInString(v)
+		switch {
+		case r == utf8.RuneError && size == 1:
+			fmt.Fprintf(&out, "\\x%02x", v[0])
+		case r == '\\':
+			out.WriteString("\\\\")
+		default:
+			out.WriteString(v[:size])
+		}
+		v = v[size:]
+	}
+	return out.String()
+}
+
 type setting struct {
 	header, name string
 	returned     int
@@ -135,6 +190,8 @@ func comparedMetadata(own, stored map[string]string) map[string]string {
 		v := stored[s.header]
 		switch {
 		case v == "" || v == s.s3Default:
+		case !utf8.ValidString(v):
+			out[s.name+" (not UTF-8)"] = escapeBytes(v)
 		case s.header == tagging:
 			for _, t := range tagsOf(stored) {
 				out[s.name+" "+t.Key] = t.Value

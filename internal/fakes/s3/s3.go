@@ -51,7 +51,7 @@ type Object struct {
 	Text         bool              `json:"text,omitempty"`
 	ContentType  string            `json:"content_type"`
 	Metadata     map[string]string `json:"metadata,omitempty"`
-	Settings     map[string]string `json:"settings,omitempty"`
+	Settings     headerValues      `json:"settings,omitempty"`
 	Checksum     *Checksum         `json:"checksum,omitempty"`
 	ChecksumType string            `json:"checksum_type,omitempty"`
 }
@@ -72,7 +72,7 @@ type multipartUpload struct {
 	Key               string              `json:"key"`
 	ContentType       string              `json:"content_type"`
 	Metadata          map[string]string   `json:"metadata,omitempty"`
-	Settings          map[string]string   `json:"settings,omitempty"`
+	Settings          headerValues        `json:"settings,omitempty"`
 	ChecksumAlgorithm string              `json:"checksum_algorithm,omitempty"`
 	ChecksumType      string              `json:"checksum_type,omitempty"`
 	Initiated         string              `json:"initiated"`

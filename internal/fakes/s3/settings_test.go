@@ -206,6 +206,48 @@ func TestStoredContentEncoding(t *testing.T) {
 	}
 }
 
+func TestSettingBytesThatAreNotUTF8(t *testing.T) {
+	dir := t.TempDir()
+	h := start(t, dir, "b")
+	sent := map[string]string{
+		"e9": "a; filename=\"\xe9.csv\"", "e8": "a; filename=\"\xe8.csv\"",
+		"utf8": "a; filename=\"é.csv\"", "text": `a; filename="\xe9.csv"`, "mixed": "é\\\xe9",
+	}
+	for key, value := range sent {
+		if resp := h.do("PUT", "/b/"+key, []byte("x"), map[string]string{"Content-Disposition": value}); resp.StatusCode != 200 {
+			t.Fatalf("%s: %d %s", key, resp.StatusCode, read(t, resp))
+		}
+	}
+	h.multipart("/b/many", "x", map[string]string{"Content-Disposition": sent["e9"]})
+	sent["many"] = sent["e9"]
+	h.stop()
+	h = start(t, dir)
+	for key, want := range sent {
+		for _, method := range []string{"GET", "HEAD"} {
+			if got := h.do(method, "/b/"+key, nil, nil).Header.Get("Content-Disposition"); got != want {
+				t.Errorf("%s %s after a restart: %q, want %q", method, key, got, want)
+			}
+		}
+	}
+	h.stop()
+	objects, err := Objects(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	const raw = "ContentDisposition (not UTF-8)"
+	for key, want := range map[string]map[string]string{
+		"e9": {raw: `a; filename="\xe9.csv"`}, "e8": {raw: `a; filename="\xe8.csv"`}, "mixed": {raw: `é\\\xe9`},
+		"utf8": {"ContentDisposition": sent["utf8"]}, "text": {"ContentDisposition": sent["text"]},
+	} {
+		if got := objects["s3://b/"+key].Metadata; !maps.Equal(got, want) {
+			t.Errorf("%s compares %q, want %q", key, got, want)
+		}
+	}
+	if index, err := os.ReadFile(filepath.Join(dir, indexName)); err != nil || !strings.Contains(string(index), `filename=\"é.csv\"`) {
+		t.Errorf("a UTF-8 value is stored as text: %v %s", err, index)
+	}
+}
+
 func TestResponseOverridesReplaceStoredSettings(t *testing.T) {
 	h := start(t, t.TempDir(), "b")
 	read(t, h.do("PUT", "/b/k", []byte("x"), map[string]string{"Cache-Control": "private", "Content-Disposition": "attachment"}))
