@@ -1,4 +1,4 @@
-// Code whose bugs show only when requests share the same second. A test plants one by naming it in `bug`:
+// Code whose bugs show only when requests share the same second. A test plants them by naming them in `bug`, joined with "+":
 //
 // - tie: the newest note is picked by time alone, so notes saved in one second have no clear order.
 // - cache: a one-second cache forgets which user it was for.
@@ -8,21 +8,20 @@
 // - wait: a request waits for the clock to pass the first note's time.
 // - boot: the app doesn't start when the clock stands still.
 // - reboot: like tie, and the app starts only once when the clock stands still.
-//
-// Adding "+changed" also picks the wrong note whatever the clock does.
+// - changed: saving a note answers differently whatever the clock does.
+// - upper: the total shows the user in capitals whatever the clock does.
 import { existsSync, writeFileSync } from "node:fs";
 import { createServer } from "node:http";
 import { DatabaseSync } from "node:sqlite";
 
 const bug = "";
-const changed = bug.endsWith("+changed");
-const planted = bug.replace("+changed", "");
+const planted = (name) => bug.split("+").includes(name);
 const clockStands = !process.env.DOPPEL_CLOCK_STEP_MS;
-if (clockStands && (planted === "boot" || (planted === "reboot" && existsSync("samesecond/ran")))) process.exit(9);
-if (clockStands && planted === "reboot") writeFileSync("samesecond/ran", "");
+if (clockStands && (planted("boot") || (planted("reboot") && existsSync("samesecond/ran")))) process.exit(9);
+if (clockStands && planted("reboot")) writeFileSync("samesecond/ran", "");
 const db = new DatabaseSync(process.env.DATABASE_PATH);
 db.exec("CREATE TABLE IF NOT EXISTS notes (id INTEGER PRIMARY KEY, body TEXT, created_at TEXT)");
-const allowed = { limit: 4, strict: 1 }[planted] ?? 2;
+const allowed = planted("limit") ? 4 : planted("strict") ? 1 : 2;
 const cache = new Map();
 let window = { start: 0, n: 0 };
 let expires = 0;
@@ -48,17 +47,17 @@ createServer(async (req, res) => {
       return send(200, {});
     case "/notes":
       db.prepare("INSERT INTO notes (body, created_at) VALUES (?, ?)").run(body, new Date(now).toISOString());
-      return send(201, {});
+      return send(201, planted("changed") ? { saved: true } : {});
     case "/newest":
-      if (planted === "wait") while (Date.now() <= Date.parse(db.prepare("SELECT created_at FROM notes").get().created_at)) await new Promise((r) => setTimeout(r, 20));
-      if (changed) return send(200, { newest: "none" });
-      return send(200, { newest: newest(planted === "tie" || planted === "reboot" || (planted === "once" && firstRun()) ? "ASC" : "DESC") });
+      if (planted("wait")) while (Date.now() <= Date.parse(db.prepare("SELECT created_at FROM notes").get().created_at)) await new Promise((r) => setTimeout(r, 20));
+      return send(200, { newest: newest(planted("tie") || planted("reboot") || (planted("once") && firstRun()) ? "ASC" : "DESC") });
     case "/total": {
-      const key = planted === "cache" ? "total" : body;
+      const key = planted("cache") ? "total" : body;
+      const user = planted("upper") ? body.toUpperCase() : body;
       const hit = cache.get(key);
       if (hit && now - hit.at < 1000) return send(200, hit.value);
-      cache.set(key, { at: now, value: { user: body } });
-      return send(200, { user: body });
+      cache.set(key, { at: now, value: { user } });
+      return send(200, { user });
     }
     case "/try":
       if (now - window.start >= 1000) window = { start: now, n: 0 };

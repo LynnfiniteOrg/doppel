@@ -641,9 +641,11 @@ func (p *Project) runSession(ctx context.Context, c *config.Config, fork *ForkMe
 		if err != nil {
 			return err
 		}
+		hooks.turn(fork.Name, true)
 		setupStart := time.Now()
 		err = p.runSetup(ctx, c, n, withSetupClock(vars, clk), res.Dir)
 		setupDone()
+		hooks.turn(fork.Name, false)
 		if res.Cost != nil {
 			res.Cost.Timings.SetupMS = time.Since(setupStart).Milliseconds()
 		}
@@ -671,9 +673,7 @@ func (p *Project) runSession(ctx context.Context, c *config.Config, fork *ForkMe
 		return err
 	}
 	defer appDone()
-	if hooks != nil && hooks.appTurn != nil {
-		hooks.appTurn(fork.Name)
-	}
+	hooks.turn(fork.Name, true)
 
 	port, url, release, err := appURL()
 	if err != nil {

@@ -121,7 +121,7 @@ func markdownCode(w io.Writer, language, data string) {
 
 func renderMarkdown(w io.Writer, r *diff.Report) {
 	if r.Expectations != nil {
-		markdownExpectationVerdict(w, r.Expectations)
+		markdownExpectationVerdict(w, r.Expectations, nil)
 	} else if r.Equal {
 		fmt.Fprintln(w, "**Same behavior.**")
 	} else {
@@ -139,7 +139,7 @@ func renderCheckMarkdown(w io.Writer, r *engine.CheckResult) {
 	if checkIncomplete(r) {
 		fmt.Fprintf(w, "**Check incomplete (`%s`).**\n", r.Scenarios[0].Error.Code)
 	} else if r.Expectations != nil {
-		markdownExpectationVerdict(w, r.Expectations)
+		markdownExpectationVerdict(w, r.Expectations, r.Scenarios)
 	} else if r.Changed {
 		fmt.Fprintln(w, "**Behavior changed.**")
 	} else {
@@ -177,7 +177,7 @@ func renderChecksMarkdown(w io.Writer, r *engine.CheckResult) {
 	case failed > 0:
 		fmt.Fprintln(w, "**Check incomplete.**")
 	case r.Expectations != nil:
-		markdownExpectationVerdict(w, r.Expectations)
+		markdownExpectationVerdict(w, r.Expectations, r.Scenarios)
 	case r.Changed:
 		fmt.Fprintln(w, "**Behavior changed.**")
 	default:
@@ -221,7 +221,7 @@ func renderChecksMarkdown(w io.Writer, r *engine.CheckResult) {
 
 			fmt.Fprintf(w, "**Error: %s.** The JSON output and the kept forks' run logs have the details.\n", mdText(string(s.Error.Code)))
 		case s.Expectations != nil:
-			markdownExpectationVerdict(w, s.Expectations)
+			markdownExpectationVerdict(w, s.Expectations, []engine.ScenarioCheckResult{s})
 		case s.Changed:
 			fmt.Fprintln(w, "**Behavior changed.**")
 		default:
@@ -241,7 +241,7 @@ func markdownScenarioResult(s engine.ScenarioCheckResult) string {
 	case s.Error != nil:
 		return "Error: " + mdText(string(s.Error.Code))
 	case s.Expectations != nil && s.Expectations.AsExpected:
-		return "As expected"
+		return "As expected" + stillClockCaveat([]engine.ScenarioCheckResult{s})
 	case s.Expectations != nil:
 		return "Unexpected"
 	case s.Changed:
@@ -367,7 +367,17 @@ func markdownSectionsAtWithExtras(w io.Writer, r *diff.Report, summary *diff.Sum
 	sort.Strings(names)
 	for _, name := range names {
 		rows := tables[name]
-		fmt.Fprintf(w, "%s# %s — %d rows\n\n", h, mdText(name), len(rows))
+		still := 0
+		for _, row := range rows {
+			if row.Clock == diff.StillClock {
+				still++
+			}
+		}
+		note := ""
+		if still > 0 {
+			note = fmt.Sprintf(", %d%s", still, diff.ClockNote(diff.StillClock))
+		}
+		fmt.Fprintf(w, "%s# %s — %d rows%s\n\n", h, mdText(name), len(rows), note)
 		markdownDetailsWithDiffs(w, "Row changes in "+name, rows)
 	}
 	if len(r.Setup) > 0 {
@@ -376,7 +386,7 @@ func markdownSectionsAtWithExtras(w io.Writer, r *diff.Report, summary *diff.Sum
 	}
 	fmt.Fprintf(w, "%s Files\n\n%d file differences.\n\n", h, len(r.Files))
 	for _, f := range r.Files {
-		fmt.Fprintf(w, "%s# %s\n\n", h, mdText(f.Path))
+		fmt.Fprintf(w, "%s# %s%s\n\n", h, mdText(f.Path), diff.ClockNote(f.Clock))
 
 		metadata := f
 		metadata.Text = ""
@@ -511,9 +521,9 @@ func markdownNotes(w io.Writer, r *diff.Report, h string) {
 	}
 }
 
-func markdownExpectationVerdict(w io.Writer, r *diff.ExpectationResult) {
+func markdownExpectationVerdict(w io.Writer, r *diff.ExpectationResult, scenarios []engine.ScenarioCheckResult) {
 	if r.AsExpected {
-		fmt.Fprintln(w, "**Behavior as expected.**")
+		fmt.Fprintf(w, "**Behavior as expected%s.**\n", stillClockCaveat(scenarios))
 	} else {
 		fmt.Fprintln(w, "**Unexpected behavior.**")
 	}

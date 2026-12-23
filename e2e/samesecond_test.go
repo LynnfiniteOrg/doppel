@@ -72,11 +72,45 @@ func TestCheckSeesBugsInsideOneSecond(t *testing.T) {
 		}
 	})
 
-	t.Run("a difference in one run only", func(t *testing.T) {
+	t.Run("approving a change does not approve a bug beside it", func(t *testing.T) {
+		e, upper := sameSecondEnv(t, sameSecondApp(t, "")), sameSecondApp(t, "upper")
+		saved, code := e.doppel("check", "--code", upper, "--scenario", "cache")
+		if code != 1 {
+			t.Fatalf("exit %d: %s", code, saved)
+		}
+		approved := filepath.Join(t.TempDir(), "approved.json")
+		if err := os.WriteFile(approved, saved, 0o644); err != nil {
+			t.Fatal(err)
+		}
+		e.check(0, "--code", upper, "--scenario", "cache", "--expect", approved)
+		buggy := sameSecondApp(t, "upper+cache")
+		if c := e.check(1, "--code", buggy, "--scenario", "cache", "--expect", approved); len(c.Expectations.Unexpected) != 1 || c.StillClock.Differences != 1 {
+			t.Fatalf("want only the wrong user from the cache: %+v %+v", c.Expectations, c.StillClock)
+		}
+		both, _ := e.doppel("check", "--code", buggy, "--scenario", "cache")
+		if err := os.WriteFile(approved, both, 0o644); err != nil {
+			t.Fatal(err)
+		}
+		e.check(0, "--code", buggy, "--scenario", "cache", "--expect", approved)
+	})
+
+	for name, bugs := range map[string][2]string{"branch": {"", "once"}, "base": {"once", ""}} {
+		t.Run("a difference in one "+name+" run only", func(t *testing.T) {
+			for _, control := range []string{"off", "auto"} {
+				e := sameSecondEnv(t, sameSecondApp(t, bugs[0]))
+				c := e.check(0, "--code", sameSecondApp(t, bugs[1]), "--scenario", "tie", "--control="+control)
+				if len(c.Warnings) != 1 || !strings.Contains(c.Warnings[0], "results varied between runs of the same code") || c.StillClock.Unconfirmed != 1 {
+					t.Fatalf("control %s: want a warning instead of a change: %v %+v", control, c.Warnings, c.StillClock)
+				}
+			}
+		})
+	}
+
+	t.Run("a long scenario name", func(t *testing.T) {
 		e := sameSecondEnv(t, sameSecondApp(t, ""))
-		c := e.check(0, "--code", sameSecondApp(t, "once"), "--scenario", "tie")
-		if len(c.Warnings) != 1 || !strings.Contains(c.Warnings[0], "results varied between runs of the same code") || c.StillClock.Unconfirmed != 1 {
-			t.Fatalf("want a warning instead of a change: %v %+v", c.Warnings, c.StillClock)
+		c := e.check(1, "--code", sameSecondApp(t, "tie"), "--scenario", "tie-with-a-long-name-of-37-characters", "--scenario", "cache")
+		if !c.Scenarios[0].Changed || c.Scenarios[1].Changed {
+			t.Fatalf("want only the tie reported: %+v", c.Scenarios)
 		}
 	})
 }
@@ -97,6 +131,39 @@ func TestCheckSaysWhenOneSecondIsNotTested(t *testing.T) {
 			}
 		})
 	}
+
+	for name, limit := range map[string]struct {
+		args  []string
+		setup bool
+	}{"a run limit": {args: []string{"--max-concurrent-runs", "1"}}, "run.setup": {setup: true}} {
+		t.Run("needs time to move, with "+name, func(t *testing.T) {
+			dirs := []string{sameSecondApp(t, ""), sameSecondApp(t, "")}
+			for _, dir := range dirs {
+				editCheckConfig(t, dir, sameSecondConfig, func(c map[string]any) {
+					if limit.setup {
+						c["run"] = map[string]any{"setup": [][]string{{"node", "-e", "0"}}}
+					}
+				})
+			}
+			c := sameSecondEnv(t, dirs[0]).check(0, append([]string{"--code", dirs[1], "--scenario", "poll"}, limit.args...)...)
+			if len(c.Warnings) != 1 || !strings.Contains(c.Warnings[0], "was stopped") || c.StillClock.Compared {
+				t.Fatalf("want the hanging runs stopped: %v %+v", c.Warnings, c.StillClock)
+			}
+		})
+	}
+
+	t.Run("the scenario's own timeout", func(t *testing.T) {
+		dirs := []string{sameSecondApp(t, ""), sameSecondApp(t, "wait")}
+		for _, dir := range dirs {
+			editCheckConfig(t, dir, sameSecondConfig, func(c map[string]any) {
+				c["scenarios"].(map[string]any)["tie"].(map[string]any)["timeout"] = "5s"
+			})
+		}
+		c := sameSecondEnv(t, dirs[0]).check(0, "--code", dirs[1], "--scenario", "tie")
+		if len(c.Warnings) != 1 || !strings.Contains(c.Warnings[0], "were not tested") || !strings.Contains(c.Warnings[0], "(branch: ") || c.StillClock.Compared {
+			t.Fatalf("a scenario that times out only then keeps the verdict: %v %+v", c.Warnings, c.StillClock)
+		}
+	})
 
 	t.Run("clock_step set", func(t *testing.T) {
 		stepped := func(bug string) string {
@@ -131,7 +198,7 @@ func TestCheckKeepsItsVerdictWhenAStillRunFails(t *testing.T) {
 		{bug: "boot", exit: 2, failure: "the branch run with the clock standing still failed"},
 		{bug: "boot+changed", exit: 1, warning: "not tested, because the branch run with the clock standing still failed"},
 		{bug: "reboot", exit: 2, failure: "while confirming a difference seen with the clock standing still"},
-		{bug: "reboot+changed", exit: 1},
+		{bug: "reboot+changed", exit: 1, warning: "while confirming a difference seen with the clock standing still"},
 	} {
 		t.Run(tc.bug, func(t *testing.T) {
 			e := sameSecondEnv(t, sameSecondApp(t, ""))
@@ -150,8 +217,11 @@ func TestCheckKeepsItsVerdictWhenAStillRunFails(t *testing.T) {
 			if err := json.Unmarshal(out, &c); err != nil {
 				t.Fatal(err)
 			}
-			if c.Changed != (tc.exit == 1) || len(c.Diff.Responses) != tc.exit || !strings.Contains(strings.Join(c.Warnings, "\n"), tc.warning) {
+			if c.Changed != (tc.exit == 1) || (len(c.Diff.Responses) > 0) != c.Changed || !strings.Contains(strings.Join(c.Warnings, "\n"), tc.warning) {
 				t.Fatalf("want the normal runs' verdict and %q: %v %+v", tc.warning, c.Warnings, c.Diff)
+			}
+			if left := e.forks(); c.Kept || len(left) != 0 {
+				t.Fatalf("a check with a verdict leaves no forks: kept %v, %v", c.Kept, left)
 			}
 			if tc.warning != "" && (c.StillClock == nil || c.StillClock.Compared || c.StillClock.Reason == "") {
 				t.Fatalf("the JSON must say same-second bugs were not tested: %+v", c.StillClock)

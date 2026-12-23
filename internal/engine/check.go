@@ -200,7 +200,7 @@ func checkScenarios(c *config.Config, path string, names []string) ([]scenarioPi
 
 type checkFork struct{ base, branch, control string }
 
-var forkPart = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._-]{0,39}$`)
+var forkPart = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._-]{0,34}$`)
 
 func checkForkNames(prefix string, picks []scenarioPick) []checkFork {
 	parts := make([]string, len(picks))
@@ -505,7 +505,9 @@ func (p *Project) Check(ctx context.Context, o CheckOptions) (*CheckResult, erro
 			if s.Expectations != nil && s.Expectations.AsExpected || s.Expectations == nil && !s.Changed {
 				errs[i] = out.stillErr
 			} else {
-				out.warnings = append(out.warnings, fmt.Sprintf("scenario %q: bugs that need two requests in the same second were not tested, because %s.", s.Name, checkError(out.stillErr).Message))
+				w := fmt.Sprintf("scenario %q: bugs that need two requests in the same second were not tested, because %s.", s.Name, checkError(out.stillErr).Message)
+				out.warnings = append(out.warnings, w)
+				s.Diff.Warnings = append(s.Diff.Warnings, w)
 			}
 		}
 	}
@@ -566,6 +568,9 @@ func (p *Project) Check(ctx context.Context, o CheckOptions) (*CheckResult, erro
 			s.Coverage = s.Branch.Coverage
 		}
 		if w := clockDrift(s); w != "" {
+			res.Warnings = append(res.Warnings, w)
+		}
+		if w := stillReplayGap(s, o.Snapshot); w != "" {
 			res.Warnings = append(res.Warnings, w)
 		}
 		if w := replayGap(s, o.Snapshot); w != "" {
@@ -809,8 +814,14 @@ func (c *comparisonSaves) save(s *savedComparison) {
 type diskHooks struct {
 	enterRun func(fork, forkPath, tempDir string)
 	leaveRun func(fork string)
-	appTurn  func(fork string)
+	onTurn   func(fork string, begins bool)
 	sample   func(fork string, forkBytes, tempBytes int64)
+}
+
+func (h *diskHooks) turn(fork string, begins bool) {
+	if h != nil && h.onTurn != nil {
+		h.onTurn(fork, begins)
+	}
 }
 
 type activeRunPaths struct {
@@ -1069,12 +1080,12 @@ func (p *Project) checkScenario(ctx context.Context, cr *checkRun, i int, s *Sce
 	}
 	defer func() {
 		saved := s.Diff
-		if out.verdict != nil || err != nil {
+		if out.verdict != nil || err != nil || out.stillErr != nil && !s.Changed {
 			saved = nil
 		}
 		cr.saves.done(i, saved, out.took)
 		finalizeCost()
-		s.Kept = len(s.Forks) > 0 && (o.Keep || err != nil || out.stillErr != nil)
+		s.Kept = len(s.Forks) > 0 && (o.Keep || err != nil || out.stillErr != nil && !s.Changed)
 		if s.Kept || cr.keeper.hold(i, s.Forks) {
 			return
 		}
@@ -1125,13 +1136,15 @@ func (p *Project) checkScenario(ctx context.Context, cr *checkRun, i int, s *Sce
 	}
 	var still *stillRuns
 	if cr.still {
-		still = p.startStillRuns(ctx, cr, request, f, hooks)
+		still = p.newStillRuns(ctx, cr, request, f, hooks)
+		if !baseCheckout.setup && !branchCheckout.setup && !p.limitsRuns(o.MaxConcurrentRuns) {
+			still.start(1)
+		}
 		defer still.stop(s, out, cr.disks)
 	}
 	runStart := time.Now()
 	runScenarioExecutions(same, baseCheckout.setup, always, baseRun, branchRun, controlRun, &baseErr, &branchErr)
-	ran := time.Since(runStart)
-	runMS += ran.Milliseconds()
+	runMS += time.Since(runStart).Milliseconds()
 	recordRunCost(s.Base)
 	recordRunCost(s.Branch)
 	recordRunCost(s.Control)
@@ -1235,7 +1248,7 @@ func (p *Project) checkScenario(ctx context.Context, cr *checkRun, i int, s *Sce
 				return r, err
 			}
 		}
-		return p.addStillClock(still, ran, s, out, &runMS, uncontrolled, plain, r)
+		return p.addStillClock(still, s, out, &runMS, &diffMS, uncontrolled, plain, r)
 	}
 	return nil
 }

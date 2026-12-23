@@ -1423,6 +1423,7 @@
   function findingMatchesItem(sec, f, item) {
     if (!f || f.section !== sec) return false;
     const d = f.difference || {};
+    if ((d.clock || "") !== (item.clock || "")) return false;
     if (sec === "database") {
       return d.table === item.table && JSON.stringify(d.key || null) === JSON.stringify(item.key || null);
     }
@@ -1500,6 +1501,8 @@
       : !ev ? `${plural(total, "finding")} where the branch behaves differently from base.`
       : passes ? `All ${plural(total, "behavior change")} are expected.`
       : `${stats.unexpected} of ${plural(total, "finding")} need review${unmetCount ? `, ${plural(unmetCount, "rule")} unmet` : ""}.`;
+    const still = activeSc ? activeSc.still_clock : state.activeCheck?.still_clock;
+    const stillCaveat = !still ? "" : !still.compared ? `Same-second bugs were not tested (${still.reason}).` : still.unconfirmed ? "Results varied when requests shared the same second." : "";
     const activeJob = (state.data?.jobs || []).find((j) => j.id === state.activeJobId);
     const cover = ev && !isEqual ? `
             <div class="verdict-stats">
@@ -1514,6 +1517,7 @@
           <div class="verdict-copy">
             <div class="verdict-line">${ev && !isEqual && !passes ? `<strong title="${esc([verdictTitle, ...labelParts].join(" · "))}">${plural(stats.unexpected, "unexpected change")}</strong>${cover}` : `<strong>${verdictTitle}</strong><span class="verdict-meta">${labelParts.map(esc).join(" · ")}</span>`}</div>
             ${ev && !isEqual && !passes ? "" : `<div class="verdict-line">${ev && !isEqual ? cover : `<span>${verdictSub}</span>`}</div>`}
+            ${stillCaveat ? `<div class="verdict-line"><span>${esc(stillCaveat)}</span></div>` : ""}
           </div>
           ${isEqual || passes || !ev ? "" : `<div class="verdict-side"><div class="find-nav" role="group" aria-label="Step through unexpected changes"><button class="btn btn-sm btn-subtle" data-find-step="-1" type="button" title="Previous unexpected change" aria-label="Previous unexpected change">‹</button><span class="find-pos" id="find-pos" title="Unexpected change in view">– of ${stats.unexpected}</span><button class="btn btn-sm btn-cobalt-soft verdict-next" id="btn-review-first" data-find-step="1" type="button" title="Open the next unexpected change">Next unexpected ↓</button></div><details class="menu row-menu verdict-more"><summary class="btn btn-sm btn-subtle menu-dots" title="More review actions" aria-label="More review actions">⋯</summary><div class="menu-list" role="menu"><button class="menu-item" id="btn-expect-all" type="button" role="menuitem"><strong>Expect all ${stats.unexpected}</strong><span>Add a rule for every unexpected change</span></button></div></details></div>`}
         </div>
@@ -2965,7 +2969,7 @@
     return new Date(t).toLocaleDateString();
   }
 
-  const INTERNAL_RUN = /^(check|diff)-[0-9a-f]+-(base|branch|control)$|^ui-test-[0-9a-f]+$/;
+  const INTERNAL_RUN = /^(check|diff)-[0-9a-f]+-(base|branch|control)(-still\d?)?$|^ui-test-[0-9a-f]+$/;
   const JOB_KIND_LABEL = {
     check: "Check", diff: "Diff", snapshot: "Snapshot", fork: "Fork", rm: "Remove",
     prune: "Prune", run: "Run", scenario_test: "Scenario test",
@@ -3096,14 +3100,14 @@
     $("count-forks").textContent = state.runsTabCount || "";
 
     const runRole = (fork) => {
-      const m = String(fork).match(/-(base|branch|control)$/);
-      if (m) return { role: m[1].charAt(0).toUpperCase() + m[1].slice(1), id: fork.slice(0, -m[0].length) };
+      const m = String(fork).match(/-(base|branch|control)(-still\d?)?$/);
+      if (m) return { role: m[1].charAt(0).toUpperCase() + m[1].slice(1) + (m[2] ? " (clock standing still)" : ""), id: fork.slice(0, -m[0].length) };
       if (/^ui-test-/.test(fork)) return { role: "Scratch fork", id: fork };
       return null;
     };
     const childResult = (r, parentSt) => {
       if (r.status !== "success") return statusPresentation("run", r.status);
-      const role = runRole(r.fork)?.role;
+      const role = runRole(r.fork)?.role.replace(/ \(.*/, "");
       if (role === "Base" || role === "Control") return statusPresentation("run", "success");
       if (role === "Branch") return parentSt?.cls === "tag-spruce" ? { label: "Same as base", cls: "tag-spruce" } : { label: "Differs from base", cls: "tag-ochre" };
       return statusPresentation("run", r.status);

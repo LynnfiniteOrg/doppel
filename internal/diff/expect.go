@@ -779,6 +779,9 @@ func fastJSONObject(v any) (map[string]any, bool) {
 			}
 			m["references"] = rs
 		}
+		if v.Clock != "" {
+			m["clock"] = v.Clock
+		}
 		return m, true
 	case FileDiff:
 		m := make(map[string]any, 4)
@@ -806,6 +809,9 @@ func fastJSONObject(v any) (map[string]any, bool) {
 				return nil, false
 			}
 			m["text"] = v.Text
+		}
+		if v.Clock != "" {
+			m["clock"] = v.Clock
 		}
 		return m, true
 	case ItemDiff:
@@ -835,6 +841,9 @@ func fastJSONObject(v any) (map[string]any, bool) {
 				return nil, false
 			}
 			m["fields"] = fs
+		}
+		if v.Clock != "" {
+			m["clock"] = v.Clock
 		}
 		return m, true
 	case map[string]any:

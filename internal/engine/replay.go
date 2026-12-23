@@ -44,3 +44,21 @@ func replayGap(s *ScenarioCheckResult, snapshot string) string {
 	}
 	return fmt.Sprintf("scenario %q: no recorded reply matched %s, so the app got a 502 in %s. Send this request in the seed and rebuild with snapshot %s --replace --record. If its URL or body contains the current time, set \"clock_step\": \"0s\" first.", s.Name, first, strings.Join(sides, " and "), snapshot)
 }
+
+func stillReplayGap(s *ScenarioCheckResult, snapshot string) string {
+	c := s.StillClock
+	if c == nil || c.Base == nil || c.Branch == nil || s.Base == nil || s.Branch == nil {
+		return ""
+	}
+	fresh := func(still, moving *RunResult) *RunResult {
+		return &RunResult{unmatched: slices.DeleteFunc(slices.Clone(still.unmatched), func(u string) bool { return slices.Contains(moving.unmatched, u) })}
+	}
+	gap := replayGap(&ScenarioCheckResult{Name: s.Name, Base: fresh(c.Base, s.Base), Branch: fresh(c.Branch, s.Branch)}, snapshot)
+	if gap == "" {
+		return ""
+	}
+	if c.Differences == 0 && !c.OutcomeChanged {
+		c.notTested("a request had no recorded reply")
+	}
+	return "with the clock standing still, " + gap
+}

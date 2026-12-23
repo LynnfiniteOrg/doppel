@@ -1,7 +1,7 @@
 package diff
 
 import (
-	"fmt"
+	"regexp"
 	"slices"
 	"strings"
 )
@@ -17,61 +17,128 @@ func ClockNote(clock string) string {
 	return ""
 }
 
-type place struct{ where, what string }
+type trait struct{ where, path, value, on string }
 
-func fieldPaths(fields []Field) string {
-	paths := make([]string, len(fields))
-	for i, f := range fields {
-		paths[i] = f.Path
-		if f.Path == "status" {
-			paths[i] += fmt.Sprintf(" %v>%v", f.A, f.B)
-		}
+func (p trait) place() trait { return trait{where: p.where, path: p.path} }
+
+func (p trait) area() trait { return trait{where: p.where} }
+
+var timeInText = regexp.MustCompile(`\d{4}-\d\d-\d\d[T ]\d\d:\d\d(:\d\d(\.\d+)?)?(Z|[+-]\d\d(:?\d\d)?)?|(Mon|Tue|Wed|Thu|Fri|Sat|Sun), \d\d [A-Z][a-z]{2} \d{4} \d\d:\d\d:\d\d GMT|\b1[5-9]\d{8}(\d{3})?\b`)
+
+func withoutTimes(v any) any {
+	if _, ok := timeValue(v); ok {
+		return "<time>"
 	}
-	slices.Sort(paths)
-	return strings.Join(paths, "\x00")
+	switch v := v.(type) {
+	case string:
+		return timeInText.ReplaceAllString(v, "<time>")
+	case []any:
+		out := make([]any, len(v))
+		for i, e := range v {
+			out[i] = withoutTimes(e)
+		}
+		return out
+	case map[string]any:
+		out := make(map[string]any, len(v))
+		for k, e := range v {
+			out[k] = withoutTimes(e)
+		}
+		return out
+	}
+	return v
 }
 
-func viewKind(v *ChangeView) string {
+func timeless(vs ...any) string {
+	var out strings.Builder
+	for _, v := range vs {
+		out.WriteString(canonical(withoutTimes(v)))
+		out.WriteByte('\x00')
+	}
+	return out.String()
+}
+
+func viewTraits(v *ChangeView) (kind string, value any) {
 	if v == nil {
-		return "none"
+		return "none", nil
 	}
-	return v.Kind
+	if len(v.Columns) == 0 {
+		return v.Kind, v.Row
+	}
+	columns := map[string]any{}
+	for name, c := range v.Columns {
+		columns[name] = []any{c.From, c.To}
+	}
+	return v.Kind, []any{v.Row, columns}
 }
 
-func rowPlace(d RowDiff) place {
-	return place{"database " + d.Table, viewKind(d.A) + ">" + viewKind(d.B) + " " + fieldPaths(d.Fields)}
+func fieldTrait(whole trait, f Field) trait {
+	return trait{whole.where, whole.path + " " + f.Path, timeless(f.A, f.B, f.Text), whole.on}
 }
 
-func filePlace(d FileDiff) place {
-	change := func(v *FileView) string {
+func rowTrait(d RowDiff) trait {
+	aKind, a := viewTraits(d.A)
+	bKind, b := viewTraits(d.B)
+	values := []any{a, b}
+	for _, f := range d.References {
+		values = append(values, f.Path, f.A, f.B)
+	}
+	return trait{"database " + d.Table, aKind + ">" + bKind, timeless(values...), timeless(d.Key)}
+}
+
+func fileTrait(d FileDiff) trait {
+	side := func(v *FileView) (string, any) {
 		if v == nil {
-			return "none"
+			return "none", nil
 		}
-		return v.Change
+		return v.Change, []any{v.Symlink, v.ContentType}
 	}
-	return place{"files " + d.Path, change(d.A) + ">" + change(d.B)}
+	aKind, a := side(d.A)
+	bKind, b := side(d.B)
+	return trait{"files " + d.Path, aKind + ">" + bKind, timeless(a, b, d.Text), ""}
 }
 
-func itemPlace(section string, d ItemDiff) place {
+func itemTrait(section string, d ItemDiff) trait {
 	m, where := itemSideMap(d), section
+	switch section {
+	case "emails":
+		where += " " + emailIdentity(m)
+	case "sms":
+		where += " " + smsIdentity(m)
+	}
 	for _, key := range []string{"service", "kind", "host", "method", "path"} {
 		where += " " + stringField(m, key)
 	}
-	what := d.Change + " " + fieldPaths(d.Fields)
-	if d.Change != "changed" {
-		what += fmt.Sprint(m["status"])
-	}
-	return place{where, what}
+	return trait{where, d.Change, timeless(d.A, d.B), timeless(m["query"], m["request"])}
 }
 
-func (r *Report) keep(ok func(place) bool) *Report {
+func keepFields(fields []Field, whole trait, ok func(trait) bool) ([]Field, bool) {
+	if len(fields) == 0 {
+		return fields, ok(whole)
+	}
+	kept := slices.DeleteFunc(slices.Clone(fields), func(f Field) bool { return !ok(fieldTrait(whole, f)) })
+	return kept, len(kept) > 0
+}
+
+func (r *Report) keep(ok func(trait) bool) *Report {
 	out := *r
 	items := func(section string, list []ItemDiff) []ItemDiff {
-		return slices.DeleteFunc(slices.Clone(list), func(d ItemDiff) bool { return !ok(itemPlace(section, d)) })
+		var kept []ItemDiff
+		for _, d := range list {
+			fields, some := keepFields(d.Fields, itemTrait(section, d), ok)
+			if d.Fields = fields; some {
+				kept = append(kept, d)
+			}
+		}
+		return kept
 	}
-	out.Setup = nil
-	out.Database = slices.DeleteFunc(slices.Clone(r.Database), func(d RowDiff) bool { return !ok(rowPlace(d)) })
-	out.Files = slices.DeleteFunc(slices.Clone(r.Files), func(d FileDiff) bool { return !ok(filePlace(d)) })
+	out.Setup, out.Database = nil, nil
+	for _, d := range r.Database {
+		fields, some := keepFields(d.Fields, rowTrait(d), ok)
+		if d.Fields = fields; some {
+			out.Database = append(out.Database, d)
+		}
+	}
+	out.Files = slices.DeleteFunc(slices.Clone(r.Files), func(d FileDiff) bool { return !ok(fileTrait(d)) })
 	out.Calls, out.Emails, out.SMS = items("calls", r.Calls), items("emails", r.Emails), items("sms", r.SMS)
 	out.Responses, out.Blocked = items("responses", r.Responses), items("blocked", r.Blocked)
 	out.Extra = nil
@@ -87,37 +154,40 @@ func (r *Report) keep(ok func(place) bool) *Report {
 	return &out
 }
 
-func (r *Report) places(of func(place) place) map[place]bool {
-	out := map[place]bool{}
-	r.keep(func(p place) bool { out[of(p)] = true; return true })
+func traitsOf(reports []*Report, of func(trait) trait) map[trait]bool {
+	out := map[trait]bool{}
+	for _, r := range reports {
+		r.keep(func(p trait) bool { out[of(p)] = true; return true })
+	}
 	return out
 }
 
-func (r *Report) without(known []*Report, of func(place) place) *Report {
-	seen := map[place]bool{}
-	for _, k := range known {
-		for p := range k.places(of) {
-			seen[p] = true
-		}
-	}
-	return r.keep(func(p place) bool { return !seen[of(p)] })
-}
+func exactly(p trait) trait { return p }
 
 func (r *Report) Beyond(known ...*Report) *Report {
-	return r.without(known, func(p place) place { return p })
+	seen := traitsOf(known, exactly)
+	return r.keep(func(p trait) bool { return !seen[p] })
 }
 
-func (r *Report) Elsewhere(known ...*Report) *Report { return r.without(known, whereOnly) }
+func (r *Report) Elsewhere(known ...*Report) *Report {
+	seen := traitsOf(known, trait.area)
+	return r.keep(func(p trait) bool { return !seen[p.area()] })
+}
 
-func whereOnly(p place) place { return place{where: p.where} }
-
-func (r *Report) InAll(others []*Report) *Report {
-	seen := make([]map[place]bool, len(others))
-	for i, o := range others {
-		seen[i] = o.places(whereOnly)
+func Repeated(reports []*Report, known ...*Report) *Report {
+	places := traitsOf(known, trait.place)
+	key := func(p trait) trait {
+		if places[p.place()] {
+			return p
+		}
+		return p.area()
 	}
-	return r.keep(func(p place) bool {
-		return !slices.ContainsFunc(seen, func(s map[place]bool) bool { return !s[whereOnly(p)] })
+	seen := make([]map[trait]bool, len(reports))
+	for i, r := range reports {
+		seen[i] = traitsOf([]*Report{r}, key)
+	}
+	return reports[0].keep(func(p trait) bool {
+		return !slices.ContainsFunc(seen, func(s map[trait]bool) bool { return !s[key(p)] })
 	})
 }
 

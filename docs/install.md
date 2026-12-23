@@ -96,6 +96,7 @@ sides [with the clock standing still](config.md#requests-in-the-same-second), so
   warm a pool, double its size.
 - If your `doppel.json` sets `clock_step` to `"1s"` only because that is the
   default, remove it to get these runs.
+- To keep checks as they were, set `"clock_step": "1s"`.
 
 **The clock now moves one second per request by default.** It used to stay
 fixed unless `clock_step` was set, which could hide a change to code that

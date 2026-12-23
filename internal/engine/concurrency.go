@@ -40,6 +40,11 @@ func (p *Project) ResolveMaxConcurrentRuns(override *int) (int, error) {
 	return 0, nil
 }
 
+func (p *Project) limitsRuns(override *int) bool {
+	n, err := p.ResolveMaxConcurrentRuns(override)
+	return err != nil || n > 0
+}
+
 func (p *Project) ownStoreDir(parts ...string) (string, error) {
 	cur := p.Store
 	if err := os.MkdirAll(cur, 0o755); err != nil {

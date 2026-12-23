@@ -3,6 +3,7 @@ package cli
 import (
 	"bytes"
 	"encoding/json"
+	"io"
 	"os"
 	"path/filepath"
 	"strings"
@@ -165,6 +166,22 @@ func TestCheckTextIncludesCostSummary(t *testing.T) {
 	for _, want := range []string{"cost: 2 forks (1 pooled, copy), peak disk 4.0 KiB", "wait 25ms"} {
 		if !strings.Contains(s, want) {
 			t.Fatalf("missing %q in check output:\n%s", want, s)
+		}
+	}
+}
+
+func TestReportsSayWhenExpectedBehaviorIsNotFullyTested(t *testing.T) {
+	t.Parallel()
+	expected := &diff.ExpectationResult{AsExpected: true}
+	r := &engine.CheckResult{ControlMode: engine.ControlOff, Scenarios: []engine.ScenarioCheckResult{
+		{Name: "book", Base: &engine.RunResult{OK: true}, Branch: &engine.RunResult{OK: true}, Diff: &diff.Report{Equal: true}, StillClock: &engine.StillClock{Reason: "a run did not finish"}, Expectations: expected},
+		{Name: "cancel", Base: &engine.RunResult{OK: true}, Branch: &engine.RunResult{OK: true}, Diff: &diff.Report{Equal: true}, StillClock: &engine.StillClock{Compared: true}, Expectations: expected},
+	}, Expectations: expected}
+	for name, render := range map[string]func(io.Writer, *engine.CheckResult){"text": renderCheck, "markdown": renderCheckMarkdown} {
+		var out bytes.Buffer
+		render(&out, r)
+		if n := strings.Count(out.String(), "same-second bugs were NOT tested"); n < 2 {
+			t.Errorf("%s: want it in the overall verdict and the scenario's: %d\n%s", name, n, out.String())
 		}
 	}
 }

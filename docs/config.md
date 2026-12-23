@@ -242,14 +242,14 @@ The app's clock starts at `clock` (default `2026-01-05T09:00:00Z`). It moves by 
 
 ### Requests in the same second
 
-Some bugs show only when requests share a time: a list that lost its tie-break, a one-second cache with the wrong key, a limit that lets a burst through. A moving clock never produces them. So by default `check` runs each scenario twice on each side, at the same time and in separate forks: once with the clock moving, and once with it standing still at the scenario's first step.
+Some bugs show only when requests share a time: a list that lost its tie-break, a one-second cache with the wrong key, a limit that lets a burst through. A moving clock never produces them. So by default `check` runs each scenario twice on each side, in separate forks: once with the clock moving, and once with it standing still at the scenario's first step. The two run at the same time, unless you use `run.setup` or limit concurrent runs. Then the second waits for the first.
 
-- A difference that only the runs with the clock standing still show is marked "only when requests share the same second", and has `"clock": "still"` in the JSON. Everything else comes from the runs where it moves.
+- A difference, or a different value in the same place, that only the runs with the clock standing still show is marked "only when requests share the same second", and has `"clock": "still"` in the JSON. Everything else comes from the runs where it moves.
 - Before reporting one, `check` runs both sides twice more and compares every base run with every branch run. It counts only if all nine comparisons show it. Otherwise the exit code stays the same, and a warning says that results varied.
-- If a scenario can't get through with the clock standing still, for example because it waits for a login to expire, the report says that same-second bugs were not tested. The other runs still decide the result. A run that is still going after 10 seconds, or three times as long as the normal runs if that is longer, is stopped. If only one side's app or setup breaks, `check` exits 2, unless the normal runs already found a difference to report.
-- `still_clock` in the JSON holds these runs. Its `compared` is `false`, with a `reason`, if they couldn't be compared.
+- If a scenario can't get through with the clock standing still, for example because it waits for a login to expire, the report says that same-second bugs were not tested. The other runs still decide the result. A run that is still going after 10 seconds, or three times as long as the normal runs if that is longer, is stopped. A scenario that reaches its own `timeout` counts the same way. If only one side's app or setup breaks, `check` exits 2, unless the normal runs already found a difference to report.
+- `still_clock` in the JSON holds these runs. Its `compared` is `false`, with a `reason`, if they couldn't be compared, or if a request in them had [no recorded reply](fakes/http.md).
 
-**Setting `clock_step` turns this off**, even if you set the default `"1s"`. The report then says that same-second bugs were not tested. With `"0s"` every request already shares one time.
+**To turn this off, set `clock_step` in `doppel.json`.** `"clock_step": "1s"` keeps the default step and skips the extra runs. One checkout setting it is enough. The report then says that same-second bugs were not tested. With `"0s"` every request already shares one time.
 
 **What it can miss.** Requests a few milliseconds apart are neither tied nor a second apart, so a bug that needs that gap can pass. An example is a limit whose window became 1 ms. To look for one, run a check with a small step such as `"5ms"` in both checkouts.
 

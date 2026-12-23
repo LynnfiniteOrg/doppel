@@ -26,4 +26,13 @@ func TestReplayGap(t *testing.T) {
 	if got := replayGap(&ScenarioCheckResult{Base: &RunResult{}, Branch: nil}, "beta"); got != "" {
 		t.Errorf("nothing unmatched: %q", got)
 	}
+
+	still := &ScenarioCheckResult{Name: "default", Base: &RunResult{}, Branch: &RunResult{}, StillClock: &StillClock{Compared: true, Base: run, Branch: run}}
+	if got := stillReplayGap(still, "beta"); !strings.HasPrefix(got, "with the clock standing still, ") || still.StillClock.Compared {
+		t.Errorf("a miss only while the clock stands still leaves same-second bugs untested: %q %+v", got, still.StillClock)
+	}
+	known := &ScenarioCheckResult{Base: run, Branch: run, StillClock: &StillClock{Compared: true, Base: run, Branch: run}}
+	if got := stillReplayGap(known, "beta"); got != "" || !known.StillClock.Compared {
+		t.Errorf("the normal runs already report this miss: %q", got)
+	}
 }

@@ -36,6 +36,7 @@ type stillSide struct {
 	err  error
 
 	stopped bool
+	forkMS  int64
 }
 
 type stillPair struct{ base, branch stillSide }
@@ -55,7 +56,10 @@ type stillRuns struct {
 	limit   time.Duration
 	cut     bool
 	settled bool
-	pairs   []*stillPair
+
+	waited                int
+	forkMS, runMS, diffMS int64
+	pairs                 []*stillPair
 }
 
 func OutcomeDifference(base, branch *RunResult, still *StillClock) *diff.Finding {
@@ -73,11 +77,10 @@ func stillClockApplies(base, branch *config.Config) (run, skipped bool) {
 	return steps && !set, steps && set
 }
 
-func (p *Project) startStillRuns(parent context.Context, cr *checkRun, request string, names checkFork, hooks *diskHooks) *stillRuns {
+func (p *Project) newStillRuns(parent context.Context, cr *checkRun, request string, names checkFork, hooks *diskHooks) *stillRuns {
 	ctx, cancel := context.WithCancel(parent)
 	r := &stillRuns{p: p, parent: parent, ctx: ctx, cancel: cancel, cr: cr, request: request, names: names, running: map[string]time.Time{}}
 	r.hooks = r.track(hooks)
-	r.start(1)
 	return r
 }
 
@@ -92,9 +95,11 @@ func (r *stillRuns) start(pairs int) {
 		r.pairs = append(r.pairs, pair)
 		execute := func(s *stillSide, code string, co *checkout) func() {
 			return func() {
-				defer func() { s.stopped = s.err != nil && r.ctx.Err() != nil }()
+				defer func() { s.stopped = s.err != nil && (r.ctx.Err() != nil || hasCode(s.err, ErrScenarioTimeout)) }()
 				s.dump.keep = r.cr.o.Keep
-				if s.fork, s.err = r.p.forkBuildOf(r.ctx, r.cr.snap, s.name); s.err != nil {
+				began := time.Now()
+				s.fork, s.err = r.p.forkBuildOf(r.ctx, r.cr.snap, s.name)
+				if s.forkMS = time.Since(began).Milliseconds(); s.err != nil {
 					return
 				}
 				s.run, s.err = r.p.runCoordinatedCached(r.ctx, s.name, RunOptions{Scenario: r.request, Code: code, MaxConcurrentRuns: r.cr.o.MaxConcurrentRuns, holdClock: true}, co, &s.dump, r.hooks, r.cr.snapCache)
@@ -114,6 +119,17 @@ func (r *stillRuns) each(visit func(*stillSide)) {
 }
 
 func (r *stillRuns) wait() {
+	began := time.Now()
+	defer func() {
+		waited := time.Since(began).Milliseconds()
+		var forked int64
+		for _, pair := range r.pairs[r.waited:] {
+			forked = max(forked, pair.base.forkMS, pair.branch.forkMS)
+		}
+		r.waited, forked = len(r.pairs), min(forked, waited)
+		r.forkMS += forked
+		r.runMS += waited - forked
+	}()
 	done := make(chan struct{})
 	go func() { r.wg.Wait(); close(done) }()
 	for {
@@ -146,10 +162,14 @@ func (r *stillRuns) untilCut() time.Duration {
 func (r *stillRuns) track(hooks *diskHooks) *diskHooks {
 	return &diskHooks{
 		enterRun: hooks.enterRun,
-		appTurn: func(fork string) {
+		onTurn: func(fork string, begins bool) {
 			r.mu.Lock()
-			r.running[fork] = time.Now()
-			r.mu.Unlock()
+			defer r.mu.Unlock()
+			if begins {
+				r.running[fork] = time.Now()
+			} else {
+				delete(r.running, fork)
+			}
 		},
 		leaveRun: func(fork string) {
 			r.mu.Lock()
@@ -162,7 +182,7 @@ func (r *stillRuns) track(hooks *diskHooks) *diskHooks {
 }
 
 func (r *stillRuns) reason(side *stillSide) string {
-	if side.stopped {
+	if side.stopped && !hasCode(side.err, ErrScenarioTimeout) {
 		return fmt.Sprintf("it was stopped because a run had not finished after %s", r.limit.Round(time.Second))
 	}
 	return checkError(side.err).Message
@@ -191,6 +211,7 @@ func (r *stillRuns) unfinished() (stopped string, crash error) {
 func (c *StillClock) notTested(reason string) { c.Compared, c.Reason = false, reason }
 
 func (r *stillRuns) compare(base, branch *stillSide, control *stillSide) (*diff.Report, error) {
+	defer func(began time.Time) { r.diffMS += time.Since(began).Milliseconds() }(time.Now())
 	dumps, learnFrom := map[string]preparedFork{base.name: base.dump, branch.name: branch.dump}, ""
 	if control != nil {
 		dumps[control.name], learnFrom = control.dump, control.name
@@ -207,6 +228,9 @@ func (r *stillRuns) outcomesDiffer() bool {
 
 func (r *stillRuns) settle(s *ScenarioCheckResult, known []*diff.Report, uncontrolled func() (*diff.Report, error)) (found *diff.Report, warnings []string, err error) {
 	r.settled = true
+	if len(r.pairs) == 0 {
+		r.start(1)
+	}
 	r.wait()
 	if err := r.parent.Err(); err != nil {
 		return nil, nil, err
@@ -277,10 +301,10 @@ func (r *stillRuns) settle(s *ScenarioCheckResult, known []*diff.Report, uncontr
 			all = append(all, c.Beyond(known...))
 		}
 	}
-	found = all[0].InAll(all[1:])
+	found = diff.Repeated(all, known...)
 	s.StillClock.OutcomeChanged = outcome && r.outcomesDiffer()
 	s.StillClock.Differences = len(found.Findings())
-	unsettled := all[0].Elsewhere(append(known, found)...)
+	unsettled := fresh.Elsewhere(append(known, found)...)
 	s.StillClock.Unconfirmed = len(unsettled.Findings())
 	outcomeVaried := outcome && !s.StillClock.OutcomeChanged
 	varied := topTexts(unsettled, outcomeVaried)
@@ -313,23 +337,33 @@ func (r *stillRuns) stop(s *ScenarioCheckResult, out *scenarioOutcome, disks *di
 		if side.fork == nil {
 			return
 		}
-		if r.settled || r.p.dropFork(side.name) != nil {
-			s.Forks = append(s.Forks, side.name)
-		}
 		out.recordFork(side.fork, disks)
 		out.stillRuns = append(out.stillRuns, side.run)
 		if side.run != nil && side.run.Cost != nil {
 			out.forkBytes[side.name] = side.run.Cost.DiskAfterBytes
 			disks.set(side.name, side.run.Cost.DiskAfterBytes)
 		}
+		if r.settled || r.p.dropFork(side.name) != nil {
+			s.Forks = append(s.Forks, side.name)
+		} else {
+			disks.drop(side.name)
+		}
 	})
 }
 
-func (p *Project) addStillClock(still *stillRuns, ran time.Duration, s *ScenarioCheckResult, out *scenarioOutcome, runMS *int64, uncontrolled func() (*diff.Report, error), known ...*diff.Report) error {
-	start := time.Now()
-	still.limit = max(stillRunMinimum, 3*ran)
+func (p *Project) addStillClock(still *stillRuns, s *ScenarioCheckResult, out *scenarioOutcome, runMS, diffMS *int64, uncontrolled func() (*diff.Report, error), known ...*diff.Report) error {
+	still.limit = stillRunMinimum
+	for _, run := range []*RunResult{s.Base, s.Branch} {
+		ran := run.DurationMS
+		if run.Cost != nil {
+			ran -= run.Cost.Timings.WaitMS
+		}
+		still.limit = max(still.limit, 3*time.Duration(ran)*time.Millisecond)
+	}
 	found, warnings, err := still.settle(s, known, uncontrolled)
-	*runMS += time.Since(start).Milliseconds()
+	out.forkMS += still.forkMS
+	*runMS += still.runMS
+	*diffMS += still.diffMS
 	if err != nil {
 		if still.parent.Err() != nil {
 			return err

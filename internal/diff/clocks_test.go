@@ -19,7 +19,7 @@ func TestStillClockFindings(t *testing.T) {
 	if len(fresh.Responses) != 2 || fresh.Equal || len(first.Responses) != 3 {
 		t.Fatalf("want only what the moving clock missed: %+v", fresh)
 	}
-	kept := fresh.InAll([]*Report{report(response("/total", 200, 409)), report(response("/race", 409, 200), response("/total", 200, 409))})
+	kept := Repeated([]*Report{fresh, report(response("/total", 200, 410)), report(response("/total", 200, 409))}, moving)
 	if len(kept.Responses) != 1 || itemSideMap(kept.Responses[0])["path"] != "/total" {
 		t.Fatalf("want only the difference every comparison has: %+v", kept)
 	}
@@ -45,9 +45,56 @@ func TestStillClockFindings(t *testing.T) {
 	}
 
 	loose := &Expectations{}
-	saved := report(response("/total", 200, 409))
+	saved := report(response("/total", 200, 409), response("/list", 200, 500))
 	loose.addSaved("", saved.Findings())
-	if got := loose.Match(moving, nil); got.AsExpected {
+	if got := loose.Match(moving, nil); got.AsExpected || len(got.Unexpected) != 1 {
 		t.Fatalf("approving a difference seen as time moves must not approve one seen inside a second: %+v", got)
+	}
+}
+
+func TestStillClockFindingsCompareValues(t *testing.T) {
+	t.Parallel()
+	call := func(fields ...Field) *Report {
+		side := map[string]any{"method": "GET", "path": "/total"}
+		r := &Report{Responses: []ItemDiff{{Change: "changed", A: side, B: side, Fields: fields}}}
+		r.finish()
+		return r
+	}
+	mail := func(to string) *Report {
+		r := &Report{Emails: []ItemDiff{{Change: "only_in_b", B: map[string]any{"to": []any{to}, "subject": "Hi"}}}}
+		r.finish()
+		return r
+	}
+	user := Field{Path: "response.user", A: "bob", B: "BOB"}
+	wrong := Field{Path: "response.user", A: "bob", B: "ANN"}
+	at := func(s string) Field { return Field{Path: "response.at", A: "2025-04-01T00:00:00.000Z", B: s} }
+
+	for name, tc := range map[string]struct {
+		still, moving *Report
+		fields        int
+	}{
+		"same change":              {call(user), call(user), 0},
+		"another value":            {call(wrong), call(user), 1},
+		"one more field":           {call(user, Field{Path: "status", A: 200, B: 409}), call(user), 1},
+		"only the time is new":     {call(at("2025-04-01T00:00:01.000Z")), call(at("2025-04-01T00:00:09.000Z")), 0},
+		"email to someone else":    {mail("ann@example.test"), mail("bob@example.test"), 1},
+		"email to the same reader": {mail("ann@example.test"), mail("ann@example.test"), 0},
+	} {
+		got := tc.still.Beyond(tc.moving)
+		n := len(got.Emails)
+		for _, d := range got.Responses {
+			n += len(d.Fields)
+		}
+		if n != tc.fields || got.Equal != (tc.fields == 0) {
+			t.Errorf("%s: want %d left, got %+v", name, tc.fields, got)
+		}
+	}
+
+	other := Field{Path: "response.user", A: "bob", B: "CAT"}
+	if got := Repeated([]*Report{call(wrong), call(other)}, call(user)); !got.Equal {
+		t.Errorf("a value that varies between runs is not settled: %+v", got)
+	}
+	if got := Repeated([]*Report{call(wrong), call(wrong)}, call(user)); len(got.Responses) != 1 {
+		t.Errorf("the same new value in every run is a change: %+v", got)
 	}
 }
