@@ -34,6 +34,7 @@ type stillClockOut struct {
 	Runs        int    `json:"runs"`
 	Differences int    `json:"differences"`
 	Unconfirmed int    `json:"unconfirmed"`
+	Unclear     int    `json:"unclear"`
 	Reason      string `json:"reason"`
 }
 

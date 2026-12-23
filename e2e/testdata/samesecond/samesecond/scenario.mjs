@@ -7,6 +7,10 @@ const scenarios = {
     await post("/notes", "second");
     await post("/newest");
   },
+  async list() {
+    for (const n of ["a", "b", "c", "d", "e", "f"]) await post("/notes", n);
+    await post("/list");
+  },
   async cache() {
     await post("/total", "ann");
     await post("/total", "bob");

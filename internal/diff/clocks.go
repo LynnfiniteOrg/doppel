@@ -7,7 +7,6 @@ import (
 	"slices"
 	"strconv"
 	"strings"
-	"time"
 )
 
 const StillClock = "still"
@@ -21,96 +20,71 @@ func ClockNote(clock string) string {
 	return ""
 }
 
-type trait struct{ where, path, value, on, a, b string }
+type trait struct {
+	where, path, on, a, b, rest string
 
-func (p trait) area() trait { return trait{where: withoutIDs(p.where)} }
-
-func (p trait) place() trait { return trait{where: withoutIDs(p.where), path: p.path} }
-
-func (p trait) spot() trait {
-	return trait{where: withoutIDs(p.where), path: p.path, on: withoutIDs(withoutTimes(p.on))}
+	field bool
 }
 
-func (p trait) exact() trait {
-	return trait{where: p.where, path: p.path, value: p.value, on: p.on, a: "exact"}
-}
+func (p trait) place() trait { return trait{where: p.where, path: p.path} }
 
-func (p trait) timeless() trait {
-	return trait{where: p.where, path: p.path, value: withoutTimes(p.value), on: withoutTimes(p.on), a: "timeless"}
-}
+func (p trait) spot() trait { return trait{where: p.where, path: p.path, on: withoutTimes(p.on)} }
 
-func (p trait) masked() trait {
-	m := p.spot()
-	m.value, m.a = withoutIDs(withoutTimes(p.value)), "masked"
-	return m
-}
-
-func (p trait) sides() []trait {
-	var out []trait
-	for name, value := range map[string]string{"a": p.a, "b": p.b} {
-		if value != nothing {
-			out = append(out, trait{where: p.where, path: p.path, value: value, a: name})
-		}
+func (p trait) region() trait {
+	if !p.field {
+		return trait{where: p.where}
 	}
-	return out
+	path, _, _ := strings.Cut(p.path, "[")
+	return trait{where: p.where, path: path, field: true}
+}
+
+func (p trait) value() reading {
+	return readingOf(joined(p.on) + p.a + p.b + p.rest)
+}
+
+func (p trait) sides() []side {
+	if p.a == nothing || p.b == nothing {
+		return nil
+	}
+	return []side{{"a", readingOf(p.a)}, {"b", readingOf(p.b)}}
+}
+
+type side struct {
+	name  string
+	value reading
+}
+
+type reading struct {
+	text  string
+	times []float64
 }
 
 const sameTimeSeconds = 600
 
-var (
-	randomID   = regexp.MustCompile(`(?i)\b(?:[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}|[0-9a-f]{16,})\b`)
-	timeInText = regexp.MustCompile(`\d{4}-\d\d-\d\d(?:[T ]\d\d:\d\d(?::\d\d(?:\.\d+)?)?(?:Z|[+-]\d\d(?::?\d\d)?)?)?|(?:Mon|Tue|Wed|Thu|Fri|Sat|Sun), \d\d [A-Z][a-z]{2} \d{4} \d\d:\d\d:\d\d GMT|\b[12]\d{9}(?:\d{3})?(?:\.\d+)?\b`)
-)
-
-func withoutIDs(s string) string { return randomID.ReplaceAllString(s, "<id>") }
+var timeInText = regexp.MustCompile(`(\d{1,2}):(\d\d)(?::(\d\d)(?:\.\d+)?)?|\b[12]\d{9}(?:\d{3})?(?:\.\d+)?\b`)
 
 func withoutTimes(s string) string { return timeInText.ReplaceAllString(s, "<time>") }
 
-func timesIn(s string) []float64 {
-	found := timeInText.FindAllString(s, -1)
-	out := make([]float64, len(found))
-	for i, m := range found {
-		out[i] = unixSeconds(m)
-	}
-	return out
-}
-
-func unixSeconds(s string) float64 {
-	if n, err := strconv.ParseFloat(s, 64); err == nil {
-		if n >= 1e12 {
+func readingOf(s string) reading {
+	r := reading{text: withoutTimes(s)}
+	for _, m := range timeInText.FindAllStringSubmatch(s, -1) {
+		n, _ := strconv.ParseFloat(m[0], 64)
+		if m[1] != "" {
+			n = 0
+			for _, part := range m[1:] {
+				v, _ := strconv.Atoi(part)
+				n = n*60 + float64(v)
+			}
+		} else if n >= 1e12 {
 			n /= 1000
 		}
-		return n
+		r.times = append(r.times, n)
 	}
-	layout := time.RFC1123
-	if s[4] == '-' {
-		n := 10
-		if len(s) >= 16 {
-			n = 16
-		}
-		if len(s) >= 19 && s[16] == ':' {
-			n = 19
-		}
-		layout = "2006-01-02T15:04:05"[:n]
-		s = strings.Replace(s[:n], " ", "T", 1)
-	}
-	t, err := time.Parse(layout, s)
-	if err != nil {
-		return 0
-	}
-	return float64(t.Unix())
+	return r
 }
 
-func near(a, b []float64) bool {
-	if len(a) != len(b) {
-		return false
-	}
-	for i := range a {
-		if math.Abs(a[i]-b[i]) > sameTimeSeconds {
-			return false
-		}
-	}
-	return true
+func (r reading) same(o reading) bool {
+	return r.text == o.text && slices.EqualFunc(r.times, o.times, func(a, b float64) bool { return math.Abs(a-b) <= sameTimeSeconds })
 }
 
 var nothing = joined(nil)
@@ -139,17 +113,17 @@ func viewTraits(v *ChangeView) (kind string, value any) {
 }
 
 func fieldTrait(whole trait, f Field) trait {
-	return trait{whole.where, whole.path + " " + f.Path, joined(f.A, f.B, f.Text), whole.on, joined(f.A), joined(f.B)}
+	return trait{whole.where, whole.path + " " + f.Path, whole.on, joined(f.A), joined(f.B), f.Text, true}
 }
 
 func rowTrait(d RowDiff) trait {
 	aKind, a := viewTraits(d.A)
 	bKind, b := viewTraits(d.B)
-	values := []any{a, b}
+	var references []any
 	for _, f := range d.References {
-		values = append(values, f.Path, f.A, f.B)
+		references = append(references, f.Path, f.A, f.B)
 	}
-	return trait{"database " + d.Table, aKind + ">" + bKind, joined(values...), joined(d.Key), joined(a), joined(b)}
+	return trait{"database " + d.Table, aKind + ">" + bKind, joined(d.Key), joined(a), joined(b), joined(references...), false}
 }
 
 func fileTrait(d FileDiff) trait {
@@ -161,7 +135,7 @@ func fileTrait(d FileDiff) trait {
 	}
 	aKind, a := side(d.A)
 	bKind, b := side(d.B)
-	return trait{"files " + d.Path, aKind + ">" + bKind, joined(a, b, d.Text), "", joined(a), joined(b)}
+	return trait{"files " + d.Path, aKind + ">" + bKind, "", joined(a), joined(b), d.Text, false}
 }
 
 func itemTrait(section string, d ItemDiff) trait {
@@ -175,7 +149,7 @@ func itemTrait(section string, d ItemDiff) trait {
 	for _, key := range []string{"service", "kind", "host", "method", "path"} {
 		where += " " + stringField(m, key)
 	}
-	return trait{where, d.Change, joined(d.A, d.B), joined(m["query"], m["request"]), joined(d.A), joined(d.B)}
+	return trait{where, d.Change, joined(m["query"], m["request"]), joined(d.A), joined(d.B), "", false}
 }
 
 func keepFields(fields []Field, whole trait, ok func(trait) bool) ([]Field, bool) {
@@ -209,8 +183,8 @@ func (r *Report) keep(ok func(trait) bool) *Report {
 	out.Calls, out.Emails, out.SMS = items("calls", r.Calls), items("emails", r.Emails), items("sms", r.SMS)
 	out.Responses, out.Blocked = items("responses", r.Responses), items("blocked", r.Blocked)
 	out.Extra = nil
-	for name, list := range r.Extra {
-		if list = items(name, list); len(list) > 0 {
+	for _, name := range slices.Sorted(maps.Keys(r.Extra)) {
+		if list := items(name, r.Extra[name]); len(list) > 0 {
 			if out.Extra == nil {
 				out.Extra = map[string][]ItemDiff{}
 			}
@@ -221,153 +195,196 @@ func (r *Report) keep(ok func(trait) bool) *Report {
 	return &out
 }
 
-func traitsOf(reports []*Report, of func(trait) trait) map[trait]bool {
+func (r *Report) traits() []trait {
+	var out []trait
+	r.keep(func(p trait) bool { out = append(out, p); return true })
+	return out
+}
+
+func (r *Report) pick(ok []bool) *Report {
+	i := -1
+	return r.keep(func(trait) bool { i++; return ok[i] })
+}
+
+func setOf(reports []*Report, of func(trait) trait) map[trait]bool {
 	out := map[trait]bool{}
 	for _, r := range reports {
-		r.keep(func(p trait) bool { out[of(p)] = true; return true })
+		for _, p := range r.traits() {
+			out[of(p)] = true
+		}
 	}
 	return out
 }
 
-func (r *Report) sides() map[trait]bool {
-	out := map[trait]bool{}
-	r.keep(func(p trait) bool {
-		for _, s := range p.sides() {
-			out[s] = true
-		}
-		return true
-	})
-	return out
+type usual struct {
+	values map[trait][]reading
+	sides  map[trait][]side
+	places map[trait]int
 }
 
-func anySide(p trait, seen map[trait]bool) bool {
-	return slices.ContainsFunc(p.sides(), func(s trait) bool { return seen[s] })
-}
-
-func (r *Report) Beyond(known ...*Report) *Report {
-	seen, sides, times := map[trait]int{}, map[trait]bool{}, map[trait][][]float64{}
+func usualOf(known []*Report) usual {
+	u := usual{map[trait][]reading{}, map[trait][]side{}, map[trait]int{}}
 	for _, k := range known {
-		maps.Copy(sides, k.sides())
-		here := map[trait]int{}
-		k.keep(func(p trait) bool {
-			at := timesIn(p.value)
-			for _, form := range []trait{p.exact(), p.timeless(), p.masked()} {
-				here[form]++
-				if len(at) > 0 && form.a != "exact" {
-					times[form] = append(times[form], at)
+		here := map[trait][]reading{}
+		for _, p := range k.traits() {
+			here[p.place()] = append(here[p.place()], p.value())
+			u.sides[p.place()] = append(u.sides[p.place()], p.sides()...)
+		}
+		for place, values := range here {
+			u.places[place] = max(u.places[place], len(values))
+			spare := slices.Clone(u.values[place])
+			for _, v := range values {
+				if !take(&spare, v) {
+					u.values[place] = append(u.values[place], v)
 				}
 			}
-			return true
-		})
-		for p, n := range here {
-			seen[p] = max(seen[p], n)
 		}
 	}
-	left, spare := maps.Clone(seen), maps.Clone(seen)
-	r.keep(func(p trait) bool {
-		if e := p.exact(); left[e] > 0 {
-			left[e]--
-			spare[p.masked()]--
-		}
-		return true
+	return u
+}
+
+func take(from *[]reading, v reading) bool {
+	i := slices.IndexFunc(*from, v.same)
+	if i == 0 {
+		*from = (*from)[1:]
+	} else if i > 0 {
+		*from = slices.Delete(*from, i, i+1)
+	}
+	return i >= 0
+}
+
+func (u usual) seen(p trait) bool {
+	return slices.ContainsFunc(p.sides(), func(s side) bool {
+		return slices.ContainsFunc(u.sides[p.place()], func(o side) bool { return s.name == o.name && s.value.same(o.value) })
 	})
-	left = maps.Clone(seen)
-	explained := func(p trait) bool {
-		form := p.timeless()
-		if seen[form] == 0 {
-			if anySide(p, sides) {
-				return false
-			}
-			form = p.masked()
-		}
-		at := timesIn(p.value)
-		return len(at) == 0 || slices.ContainsFunc(times[form], func(known []float64) bool { return near(at, known) })
+}
+
+func (r *Report) Against(known ...*Report) (fresh, unclear *Report) {
+	u, traits := usualOf(known), r.traits()
+	isKnown, isFresh, isUnclear := make([]bool, len(traits)), make([]bool, len(traits)), make([]bool, len(traits))
+	values := map[trait][]reading{}
+	for place, v := range u.values {
+		values[place] = slices.Clone(v)
 	}
-	return r.keep(func(p trait) bool {
-		e, m := p.exact(), p.masked()
-		if left[e] > 0 {
-			left[e]--
-			return false
+	for i, p := range traits {
+		rest := values[p.place()]
+		if isKnown[i] = take(&rest, p.value()); isKnown[i] {
+			values[p.place()] = rest
+			u.places[p.place()]--
 		}
-		if spare[m] <= 0 || !explained(p) {
-			return true
+	}
+	for i, p := range traits {
+		switch {
+		case isKnown[i]:
+		case u.places[p.place()] <= 0 || u.seen(p):
+			isFresh[i] = true
+		default:
+			u.places[p.place()]--
+			isUnclear[i] = true
 		}
-		spare[m]--
+	}
+	return r.pick(isFresh), r.pick(isUnclear)
+}
+
+type totals struct{ a, b map[string]int }
+
+func totalsOf(r *Report) map[trait]totals {
+	out := map[trait]totals{}
+	for _, p := range r.traits() {
+		t, ok := out[p.region()]
+		if !ok {
+			t = totals{map[string]int{}, map[string]int{}}
+			out[p.region()] = t
+		}
+		a, b := withoutTimes(p.a), withoutTimes(p.b)
+		if t.b[a] > 0 {
+			t.b[a]--
+		} else {
+			t.a[a]++
+		}
+		if t.a[b] > 0 {
+			t.a[b]--
+		} else {
+			t.b[b]++
+		}
+	}
+	for region, t := range out {
+		none := func(_ string, n int) bool { return n == 0 }
+		maps.DeleteFunc(t.a, none)
+		maps.DeleteFunc(t.b, none)
+		if len(t.a)+len(t.b) == 0 {
+			delete(out, region)
+		}
+	}
+	return out
+}
+
+func changedTotals(reports, baseVaries []*Report) map[trait]totals {
+	out := totalsOf(reports[0])
+	for _, r := range reports[1:] {
+		next := totalsOf(r)
+		maps.DeleteFunc(out, func(region trait, t totals) bool {
+			return !maps.Equal(t.a, next[region].a) || !maps.Equal(t.b, next[region].b)
+		})
+	}
+	for _, r := range baseVaries {
+		for region := range totalsOf(r) {
+			delete(out, region)
+		}
+	}
+	return out
+}
+
+func (t totals) takes(p trait) bool {
+	a, b := withoutTimes(p.a), withoutTimes(p.b)
+	if t.a[a] <= 0 || t.b[b] <= 0 {
 		return false
-	})
+	}
+	t.a[a]--
+	t.b[b]--
+	return true
 }
 
-func (r *Report) Unexplained(noisy, baseVaries []*Report, usual, found *Report) *Report {
-	varies := traitsOf(baseVaries, trait.area)
-	noise, sides := traitsOf(noisy, trait.area), usual.sides()
-	areas, changed := traitsOf([]*Report{usual, found}, trait.area), traitsOf([]*Report{usual}, trait.place)
-	confirmed := traitsOf([]*Report{found}, trait.place)
-	return r.keep(func(p trait) bool {
-		switch {
-		case confirmed[p.place()]:
-			return false
-		case changed[p.place()]:
-			return anySide(p, sides) && !varies[p.area()]
-		}
-		return areas[p.area()] || !noise[p.area()]
-	})
-}
-
-func Repeated(reports []*Report, known ...*Report) *Report {
-	places := traitsOf(known, trait.place)
-	forms := []func(trait) trait{trait.masked, trait.spot, trait.area}
-	times := make([]map[trait][][]float64, len(reports))
+func Confirmed(reports, baseVaries, known []*Report) *Report {
+	total := changedTotals(reports, baseVaries)
+	places, varies := setOf(known, trait.place), setOf(baseVaries, trait.region)
+	left := make([]map[trait][]reading, len(reports))
 	for i, r := range reports {
-		times[i] = map[trait][][]float64{}
-		r.keep(func(p trait) bool {
-			if at := timesIn(p.value); len(at) > 0 && places[p.place()] {
-				times[i][p.masked()] = append(times[i][p.masked()], at)
-			}
-			return true
-		})
-	}
-	steady := func(p trait) bool {
-		at := timesIn(p.value)
-		return len(at) == 0 || !slices.ContainsFunc(times, func(run map[trait][][]float64) bool {
-			return !slices.ContainsFunc(run[p.masked()], func(other []float64) bool { return near(at, other) })
-		})
-	}
-	fewest := make([]map[trait]int, len(forms))
-	for i, form := range forms {
-		for n, r := range reports {
-			here := map[trait]int{}
-			r.keep(func(p trait) bool { here[form(p)]++; return true })
-			if n == 0 {
-				fewest[i] = here
-				continue
-			}
-			for p := range fewest[i] {
-				fewest[i][p] = min(fewest[i][p], here[p])
-			}
+		left[i] = map[trait][]reading{}
+		for _, p := range r.traits() {
+			left[i][p.spot()] = append(left[i][p.spot()], p.value())
 		}
 	}
-	settled := map[trait]bool{}
-	reports[0].keep(func(p trait) bool {
-		if fewest[1][p.spot()] > 0 {
-			settled[p.area()] = true
+	return reports[0].keep(func(p trait) bool {
+		if varies[trait{where: p.where}] {
+			return false
+		}
+		if varies[p.region()] {
+			return !places[p.place()] && total[p.region()].takes(p)
+		}
+		for _, run := range left {
+			rest := run[p.spot()]
+			if places[p.place()] {
+				if !take(&rest, p.value()) {
+					return false
+				}
+			} else if len(rest) == 0 {
+				return false
+			} else {
+				rest = rest[1:]
+			}
+			run[p.spot()] = rest
 		}
 		return true
 	})
-	return reports[0].keep(func(p trait) bool {
-		form := 2
-		switch {
-		case places[p.place()]:
-			if !steady(p) {
-				return false
-			}
-			form = 0
-		case settled[p.area()]:
-			form = 1
-		}
-		key := forms[form](p)
-		fewest[form][key]--
-		return fewest[form][key] >= 0
-	})
+}
+
+func (r *Report) Unsettled(confirmed *Report, baseVaries, known []*Report) (varied, unclear *Report) {
+	endpoint := func(p trait) trait { return trait{where: p.where} }
+	done, changed, varies := setOf([]*Report{confirmed}, trait.place), setOf(known, endpoint), setOf(baseVaries, endpoint)
+	noise := func(p trait) bool { return changed[endpoint(p)] && varies[endpoint(p)] }
+	varied = r.keep(func(p trait) bool { return !done[p.place()] && !noise(p) })
+	return varied, r.keep(func(p trait) bool { return !done[p.place()] && noise(p) })
 }
 
 func (r *Report) Add(o *Report, clock string) {

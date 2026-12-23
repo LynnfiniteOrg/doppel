@@ -8,6 +8,7 @@
     "ready": { "path": "/health", "timeout": "30s" }
   },
   "scenarios": {
+    "list": { "command": ["node", "--no-warnings", "samesecond/scenario.mjs", "list"] },
     "exit": { "command": ["node", "--no-warnings", "samesecond/scenario.mjs", "exit"] },
     "tie": { "command": ["node", "--no-warnings", "samesecond/scenario.mjs", "tie"] },
     "cache": { "command": ["node", "--no-warnings", "samesecond/scenario.mjs", "cache"] },

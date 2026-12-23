@@ -11,7 +11,10 @@
 // - changed: saving a note answers differently whatever the clock does.
 // - exit3: the scenario exits 3 whatever the clock does.
 // - exit4: the scenario exits 4 when the clock stands still.
+// - shuffle: notes with equal times are listed in an order doppel can't repeat, like a Go map's.
+// - stamp: saving a note also answers with the time, in two formats doppel doesn't read as one.
 // - upper: the total shows the user in capitals whatever the clock does.
+import { createHash } from "node:crypto";
 import { existsSync, writeFileSync } from "node:fs";
 import { createServer } from "node:http";
 import { DatabaseSync } from "node:sqlite";
@@ -49,7 +52,13 @@ createServer(async (req, res) => {
       return send(200, {});
     case "/notes":
       db.prepare("INSERT INTO notes (body, created_at) VALUES (?, ?)").run(body, new Date(now).toISOString());
-      return send(201, planted("changed") ? { saved: true } : {});
+      return send(201, planted("changed") ? { saved: true } : planted("stamp") ? { token: Buffer.from(String(now)).toString("base64url"), hex: now.toString(16) } : {});
+    case "/list": {
+      const salt = new Map(db.prepare("SELECT id FROM notes").all().map(({ id }) => [id, createHash("sha256").update(`${process.pid} ${process.hrtime()} ${id}`).digest("hex")]));
+      const tie = (a, b) => (planted("shuffle") ? (salt.get(a.id) < salt.get(b.id) ? -1 : 1) : b.id - a.id);
+      const notes = db.prepare("SELECT id, body, created_at FROM notes").all();
+      return send(200, notes.sort((a, b) => (a.created_at < b.created_at ? 1 : a.created_at > b.created_at ? -1 : tie(a, b))).map((n) => n.body));
+    }
     case "/newest":
       if (planted("wait")) while (Date.now() <= Date.parse(db.prepare("SELECT created_at FROM notes").get().created_at)) await new Promise((r) => setTimeout(r, 20));
       return send(200, { newest: newest(planted("tie") || planted("reboot") || (planted("once") && firstRun()) ? "ASC" : "DESC") });

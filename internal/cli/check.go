@@ -383,6 +383,10 @@ func stillClockSummary(v checkView) string {
 		return ""
 	}
 	const ran = "same-second check: ran both sides again with the clock standing still"
+	unclear := ""
+	if n := v.still.Unclear; n > 0 {
+		unclear = fmt.Sprintf("; %d of the changed values %s different from the usual runs, which time or chance alone can cause", n, pluralForm(n, "was", "were"))
+	}
 	n := v.still.Differences
 	if v.still.OutcomeChanged {
 		n++
@@ -393,11 +397,11 @@ func stillClockSummary(v checkView) string {
 	case !v.still.Compared:
 		return ran + ", but " + v.still.Reason + "; same-second bugs were not tested"
 	case n > 0:
-		return fmt.Sprintf("%s; %d more %s (marked below)", ran, n, pluralForm(n, "difference", "differences"))
+		return fmt.Sprintf("%s; %d more %s (marked below)%s", ran, n, pluralForm(n, "difference", "differences"), unclear)
 	case v.still.Unconfirmed > 0:
-		return ran + "; results varied between runs of the same code"
+		return ran + "; results varied between runs of the same code" + unclear
 	}
-	return ran + "; nothing more differed"
+	return ran + "; nothing more differed" + unclear
 }
 
 func controlSummary(r *engine.CheckResult) string { return viewControlSummary(singleView(r)) }

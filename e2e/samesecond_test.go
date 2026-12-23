@@ -89,6 +89,29 @@ func TestCheckSeesBugsInsideOneSecond(t *testing.T) {
 		e.check(0, "--code", buggy, "--scenario", "cache", "--expect", approve(t, e, "--code", buggy, "--scenario", "cache"))
 	})
 
+	t.Run("unchanged code with an order of its own", func(t *testing.T) {
+		e := sameSecondEnv(t, sameSecondApp(t, "shuffle"))
+		c := e.check(0, "--code", sameSecondApp(t, "shuffle"), "--scenario", "list")
+		if len(c.Warnings) != 1 || !strings.Contains(c.Warnings[0], "results varied between runs of the same code") || c.StillClock.Differences != 0 {
+			t.Fatalf("where base differs from itself nothing can be confirmed: %v %+v", c.Warnings, c.StillClock)
+		}
+	})
+
+	t.Run("a bug beside an order of its own", func(t *testing.T) {
+		e := sameSecondEnv(t, sameSecondApp(t, "shuffle"))
+		if c := e.check(1, "--code", sameSecondApp(t, "shuffle+limit"), "--scenario", "list", "--scenario", "limit"); c.Scenarios[0].Changed || !c.Scenarios[1].Changed {
+			t.Fatalf("want only the limit reported: %+v", c.Scenarios)
+		}
+	})
+
+	t.Run("a change that contains the time", func(t *testing.T) {
+		e := sameSecondEnv(t, sameSecondApp(t, ""))
+		c := e.check(1, "--code", sameSecondApp(t, "stamp"), "--scenario", "list")
+		if c.StillClock.Differences != 0 || c.StillClock.Unclear == 0 || c.StillClock.Runs != 1 || len(c.Warnings) != 0 {
+			t.Fatalf("the usual runs already report this change: %+v %v", c.StillClock, c.Warnings)
+		}
+	})
+
 	for name, bugs := range map[string][2]string{"branch": {"", "once"}, "base": {"once", ""}} {
 		t.Run("a difference in one "+name+" run only", func(t *testing.T) {
 			for _, control := range []string{"off", "auto"} {

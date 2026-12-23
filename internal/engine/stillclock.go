@@ -26,6 +26,7 @@ type StillClock struct {
 	Differences    int        `json:"differences"`
 	OutcomeChanged bool       `json:"outcome_changed,omitempty"`
 	Unconfirmed    int        `json:"unconfirmed,omitempty"`
+	Unclear        int        `json:"unclear,omitempty"`
 }
 
 type stillSide struct {
@@ -224,12 +225,25 @@ func (r *stillRuns) compare(base, branch *stillSide, control *stillSide) (*diff.
 }
 
 func (r *stillRuns) newOutcome(s *ScenarioCheckResult) bool {
-	return !slices.ContainsFunc(r.pairs, func(a *stillPair) bool {
+	steady := func(pair *stillPair) bool { return sameOutcome(pair.base.run, r.pairs[0].base.run) }
+	return !slices.ContainsFunc(r.pairs, func(pair *stillPair) bool { return !steady(pair) }) && !slices.ContainsFunc(r.pairs, func(a *stillPair) bool {
 		return slices.ContainsFunc(r.pairs, func(b *stillPair) bool {
 			known := sameOutcome(a.base.run, s.Base) && sameOutcome(b.branch.run, s.Branch)
 			return known || sameOutcome(a.base.run, b.branch.run)
 		})
 	})
+}
+
+func (r *stillRuns) baseVaries() ([]*diff.Report, error) {
+	var out []*diff.Report
+	for i := range r.pairs {
+		c, err := r.compare(&r.pairs[i].base, &r.pairs[(i+1)%len(r.pairs)].base, nil)
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, c)
+	}
+	return out, nil
 }
 
 func (r *stillRuns) settle(s *ScenarioCheckResult, known []*diff.Report, uncontrolled func() (*diff.Report, error)) (found *diff.Report, warnings []string, err error) {
@@ -267,15 +281,16 @@ func (r *stillRuns) settle(s *ScenarioCheckResult, known []*diff.Report, uncontr
 		return nil, nil, err
 	}
 	outcome := r.newOutcome(s)
-	fresh := report.Beyond(known...)
+	fresh, unclear := report.Against(known...)
 	if !fresh.Equal && uncontrolled != nil {
 		moving, err := uncontrolled()
 		if err != nil {
 			return nil, nil, err
 		}
 		known = append(known, moving)
-		fresh = report.Beyond(known...)
+		fresh, unclear = report.Against(known...)
 	}
+	s.StillClock.Unclear = len(unclear.Findings())
 	if fresh.Equal && !outcome {
 		return nil, nil, nil
 	}
@@ -304,21 +319,19 @@ func (r *stillRuns) settle(s *ScenarioCheckResult, known []*diff.Report, uncontr
 			if err != nil {
 				return nil, nil, err
 			}
-			all = append(all, c.Beyond(known...))
+			again, _ := c.Against(known...)
+			all = append(all, again)
 		}
 	}
-	found = diff.Repeated(all, known...)
+	baseVaries, err := r.baseVaries()
+	if err != nil {
+		return nil, nil, err
+	}
+	found = diff.Confirmed(all, baseVaries, known)
 	s.StillClock.OutcomeChanged = outcome && r.newOutcome(s)
 	s.StillClock.Differences = len(found.Findings())
-	var baseVaries []*diff.Report
-	for _, pair := range r.pairs[1:] {
-		c, err := r.compare(&first.base, &pair.base, nil)
-		if err != nil {
-			return nil, nil, err
-		}
-		baseVaries = append(baseVaries, c)
-	}
-	unsettled := fresh.Unexplained(known, baseVaries, s.Diff, found)
+	unsettled, unclear := fresh.Unsettled(found, baseVaries, known)
+	s.StillClock.Unclear += len(unclear.Findings())
 	s.StillClock.Unconfirmed = len(unsettled.Findings())
 	outcomeVaried := outcome && !s.StillClock.OutcomeChanged
 	varied := topTexts(unsettled, outcomeVaried)
