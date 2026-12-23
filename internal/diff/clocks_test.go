@@ -146,7 +146,9 @@ func TestStillClockFindingsCompareValues(t *testing.T) {
 		want              int
 	}{
 		"a field that differs once beside one that always does": {[]*Report{call(user, flaky), call(user)}, nil, nil, 1},
-		"another field each time":                               {[]*Report{call(user), call(flaky)}, nil, nil, 0},
+		"another field each time, base steady":                  {[]*Report{call(user), call(flaky)}, nil, nil, 1},
+		"another field each time, base varies beside it":        {[]*Report{call(user), call(flaky)}, one(call(allowed)), nil, 0},
+		"another field each time beside a change":               {[]*Report{call(user), call(flaky)}, nil, one(call(user)), 0},
 		"as many as every run has":                              {[]*Report{mails(3), mails(1)}, nil, nil, 1},
 		"another value of a changed field each time":            {[]*Report{call(wrong), call(Field{Path: user.Path, A: "bob", B: "CAT"})}, nil, one(call(user)), 0},
 		"the same new value of a changed field":                 {[]*Report{call(wrong), call(wrong)}, nil, one(call(user)), 1},

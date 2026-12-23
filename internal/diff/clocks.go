@@ -28,6 +28,8 @@ type trait struct {
 
 func (p trait) place() trait { return trait{where: p.where, path: p.path} }
 
+func (p trait) endpoint() trait { return trait{where: p.where} }
+
 func (p trait) spot() trait { return trait{where: p.where, path: p.path, on: withoutTimes(p.on)} }
 
 func (p trait) region() trait {
@@ -355,9 +357,25 @@ func Confirmed(reports, baseVaries, known []*Report) *Report {
 			left[i][p.spot()] = append(left[i][p.spot()], p.value())
 		}
 	}
+	apart := setOf(reports[:1], trait.endpoint)
+	for _, r := range reports {
+		here := setOf([]*Report{r}, trait.endpoint)
+		maps.DeleteFunc(apart, func(p trait, _ bool) bool { return !here[p] })
+	}
+	for p := range setOf(baseVaries, trait.endpoint) {
+		delete(apart, p)
+	}
+	for _, p := range reports[0].traits() {
+		if !slices.ContainsFunc(left, func(run map[trait][]reading) bool { return len(run[p.spot()]) == 0 }) {
+			delete(apart, p.endpoint())
+		}
+	}
 	return reports[0].keep(func(p trait) bool {
-		if varies[trait{where: p.where}] {
+		if varies[p.endpoint()] {
 			return false
+		}
+		if apart[p.endpoint()] && !places[p.place()] {
+			return true
 		}
 		if varies[p.region()] {
 			return !places[p.place()] && total[p.region()].takes(p)
@@ -380,9 +398,8 @@ func Confirmed(reports, baseVaries, known []*Report) *Report {
 }
 
 func (r *Report) Unsettled(confirmed *Report, baseVaries, known []*Report) (varied, unclear *Report) {
-	endpoint := func(p trait) trait { return trait{where: p.where} }
-	done, changed, varies := setOf([]*Report{confirmed}, trait.place), setOf(known, endpoint), setOf(baseVaries, endpoint)
-	noise := func(p trait) bool { return changed[endpoint(p)] && varies[endpoint(p)] }
+	done, changed, varies := setOf([]*Report{confirmed}, trait.place), setOf(known, trait.endpoint), setOf(baseVaries, trait.endpoint)
+	noise := func(p trait) bool { return changed[p.endpoint()] && varies[p.endpoint()] }
 	varied = r.keep(func(p trait) bool { return !done[p.place()] && !noise(p) })
 	return varied, r.keep(func(p trait) bool { return !done[p.place()] && noise(p) })
 }
