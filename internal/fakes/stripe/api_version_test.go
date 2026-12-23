@@ -66,7 +66,7 @@ func TestStripeGoAcceptsOurWebhooks(t *testing.T) {
 	pay := func() {
 		t.Helper()
 		_, err := client.V1PaymentIntents.Create(t.Context(), &stripego.PaymentIntentCreateParams{Amount: stripego.Int64(500),
-			Currency: stripego.String("usd"), Confirm: stripego.Bool(true), PaymentMethod: stripego.String("pm_card_visa")})
+			Currency: stripego.String("usd"), Confirm: stripego.Bool(true), ReturnURL: stripego.String("http://x"), PaymentMethod: stripego.String("pm_card_visa")})
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -95,7 +95,7 @@ func TestStripeGoAcceptsOurWebhooks(t *testing.T) {
 		t.Fatal(err)
 	}
 	app.secret = endpoint.Secret
-	h.ok("POST", "/v1/payment_intents", "amount", "500", "currency", "usd", "confirm", "true", "payment_method", "pm_card_visa")
+	h.ok("POST", "/v1/payment_intents", "amount", "500", "currency", "usd", "confirm", "true", "allowed_payment_method_types[0]", "card", "payment_method", "pm_card_visa")
 	if versions, refused := app.take(h); versions != stripego.APIVersion || refused != nil {
 		t.Fatalf("an endpoint registered with stripe-go's version: %q %v", versions, refused)
 	}
@@ -107,7 +107,7 @@ func TestWebhookVersionFollowsTheApp(t *testing.T) {
 	send := func(version string) string {
 		t.Helper()
 		req, _ := http.NewRequest("POST", h.srv.URL+"/v1/payment_intents",
-			strings.NewReader("amount=5&currency=usd&confirm=true&payment_method=pm_card_visa"))
+			strings.NewReader("amount=5&currency=usd&confirm=true&return_url=http://x&payment_method=pm_card_visa"))
 		req.Header.Set("Authorization", "Bearer sk_test_doppel")
 		req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
 		if version != "" {

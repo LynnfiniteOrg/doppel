@@ -288,6 +288,7 @@ func (f *Fake) createAccount(p map[string]any) (object, *apiError) {
 		hidden + "capabilities": object{},
 	}
 	f.applyAccount(a, values)
+	f.fillStatementDescriptor(a, p)
 	if _, ok := p["capabilities"]; !ok && typ == "standard" {
 		a[hidden+"capabilities"] = object{"card_payments": object{"requested": true, "requested_at": f.now()},
 			"transfers": object{"requested": true, "requested_at": f.now()}}
@@ -493,6 +494,7 @@ func (f *Fake) updateAccount(id string, p map[string]any) (object, *apiError) {
 	}
 	before := f.views(a)
 	f.applyAccount(a, values)
+	f.fillStatementDescriptor(a, p)
 	mergeMetadata(a, p)
 	if f.changedSince(before, a) {
 		f.emitChange("account.updated", a, before)

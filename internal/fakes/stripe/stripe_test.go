@@ -286,7 +286,7 @@ func TestListPagination(t *testing.T) {
 	h.fails(400, "parameter_invalid_integer", "GET", "/v1/customers", "limit", "101")
 	h.fails(400, "resource_missing", "GET", "/v1/customers", "starting_after", "cus_nope")
 	h.fails(400, "", "GET", "/v1/customers", "starting_after", id("1"), "ending_before", id("2"))
-	h.ok("POST", "/v1/payment_intents", "amount", "500", "currency", "usd", "confirm", "true", "payment_method", "pm_card_visa", "customer", id("1"))
+	h.ok("POST", "/v1/payment_intents", "amount", "500", "currency", "usd", "confirm", "true", "allowed_payment_method_types[0]", "card", "payment_method", "pm_card_visa", "customer", id("1"))
 	if got := ids(h.ok("GET", "/v1/payment_intents", "customer", id("1"))); got != "pi_doppel00000000000001" {
 		t.Fatalf("payment intents: %s", got)
 	}

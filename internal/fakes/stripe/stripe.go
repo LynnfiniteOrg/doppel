@@ -237,7 +237,7 @@ func (f *Fake) route(method, path string, p map[string]any) (object, *apiError) 
 		}
 		return f.get("cus", "customer", rest[0])
 	case resource == "payment_intents" && len(rest) == 0 && method == "POST":
-		return f.createIntent(p)
+		return f.requestIntent(p)
 	case resource == "payment_intents" && len(rest) == 1 && method == "GET":
 		if err := check(p, retrieveParams); err != nil {
 			return nil, err
@@ -246,7 +246,7 @@ func (f *Fake) route(method, path string, p map[string]any) (object, *apiError) 
 	case resource == "payment_intents" && len(rest) == 1 && method == "POST":
 		return f.updateIntent(rest[0], p)
 	case resource == "payment_intents" && len(rest) == 2 && rest[1] == "confirm" && method == "POST":
-		return f.confirmIntent(rest[0], p)
+		return f.requestConfirmation(rest[0], p)
 	case resource == "payment_intents" && len(rest) == 2 && rest[1] == "cancel" && method == "POST":
 		return f.cancelIntent(rest[0], p)
 	case resource == "payment_intents" && len(rest) == 2 && rest[1] == "capture" && method == "POST":
@@ -378,8 +378,17 @@ func (f *Fake) createIntent(p map[string]any) (object, *apiError) {
 		"currency": currency, "status": "requires_payment_method", "client_secret": id + "_secret_doppel",
 		"metadata": metadata(p), "payment_method": nil, "latest_charge": nil, "created": f.now(),
 		"livemode": false, "customer": nullable(str(p, "customer")), "description": nullable(str(p, "description")),
-		"capture_method": "automatic", "confirmation_method": "automatic",
+		"capture_method": "automatic_async", "confirmation_method": "automatic",
 		"payment_method_types": []any{"card"}, "last_payment_error": nil, "next_action": nil,
+	}
+	if !f.since(v2024Apr) {
+		pi["capture_method"] = "automatic"
+	}
+	if automatic := mapParam(p, "automatic_payment_methods"); automatic["enabled"] == true {
+		pi["automatic_payment_methods"] = automatic
+	}
+	if v, ok := p[mayRedirectKey]; ok {
+		pi[mayRedirectKey] = v
 	}
 	if pm != "" {
 		pi["payment_method"] = pm
@@ -465,7 +474,8 @@ func (f *Fake) createRefund(p map[string]any) (object, *apiError) {
 		return nil, err
 	}
 	total := capturedAmount(charge)
-	refunded, _ := integer(charge["amount_refunded"])
+	released := jsonInt(charge[releasedKey])
+	refunded := jsonInt(charge["amount_refunded"]) - released
 	amount := total - refunded
 	if v, ok := integer(p["amount"]); ok {
 		amount = v
@@ -491,7 +501,7 @@ func (f *Fake) createRefund(p map[string]any) (object, *apiError) {
 		"reason": nullable(str(p, "reason")), "metadata": metadata(p), "created": f.now(),
 	}
 	f.data.Objects[refund["id"].(string)] = refund
-	charge["amount_refunded"] = refunded + amount
+	charge["amount_refunded"] = released + refunded + amount
 	charge["refunded"] = refunded+amount == total
 	f.emit("charge.refunded", charge)
 	connected(amount)

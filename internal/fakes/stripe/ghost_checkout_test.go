@@ -341,7 +341,7 @@ func TestIdempotencyKeyReusedForAnotherRequest(t *testing.T) {
 
 func TestIdempotentFailureReplay(t *testing.T) {
 	h := ghostHarness(t, t.TempDir())
-	params := []string{"amount", "500", "currency", "usd", "confirm", "true", "payment_method", "pm_card_chargeDeclined"}
+	params := []string{"amount", "500", "currency", "usd", "confirm", "true", "allowed_payment_method_types[0]", "card", "payment_method", "pm_card_chargeDeclined"}
 	status, _, first := h.callKeyed("decline", "POST", "/v1/payment_intents", params...)
 	status2, hdr, second := h.callKeyed("decline", "POST", "/v1/payment_intents", params...)
 	if status != 402 || status2 != status || !equalJSON(first, second) || hdr.Get("Idempotent-Replayed") != "true" {

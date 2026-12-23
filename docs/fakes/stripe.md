@@ -42,7 +42,7 @@ Any `Bearer` or `Basic` key works (`Authorization` missing/invalid returns `401`
 
 ## API versions
 
-The fake supports the 35 versions that Stripe's official SDKs have sent since 2020: `2020-08-27`, and every version from `2022-08-01` to `2026-12-16.endive`, without previews. Answers and events have the shape Stripe documents for the version, for the fields listed in [what changes by version](#what-changes-by-version).
+The fake supports the 35 versions that Stripe's official SDKs have sent since 2020: `2020-08-27`, and every version from `2022-08-01` to `2026-12-16.endive`, without previews. Answers and events have the shape Stripe documents for the version, for the fields listed in [what changes by version](#what-changes-by-version). Defaults, refused parameters and side effects follow it too.
 
 | `Stripe-Version` | Answered as |
 |---|---|
@@ -88,6 +88,24 @@ If the app sends two versions and `api_version` isn't set, a warning names both,
 
 Tests check the answers of all 35 versions against [Stripe's OpenAPI files](https://github.com/stripe/openapi). [`schema-gaps.txt`](../../internal/fakes/stripe/testdata/schema-gaps.txt) lists the fields that still don't match.
 
+### What works differently by version
+
+| From | Change |
+|---|---|
+| `2022-08-01` | Checkout in `payment` mode creates a customer only if needed (`customer_creation` defaults to `if_required`) |
+| `2022-11-15` | Checkout refuses `subscription_data[items]` |
+| `2023-08-16` | Payment intents take automatic payment methods by default. Confirming one needs a `return_url`, unless you send `off_session=true`, `automatic_payment_methods[allow_redirects]=never`, `payment_method_types` or `allowed_payment_method_types`. `error_on_requires_action` needs one of the last two. Checkout `payment_method_collection` defaults to `if_required` in `payment` mode |
+| `2023-10-16` | A connected account's statement descriptor is filled from its business name, URL or person's name |
+| `2024-04-10` | `capture_method` defaults to `automatic_async`; products refuse `features` |
+| `2025-03-31.basil` | Cancelling a hold or capturing part of it makes no refund and no `charge.refunded`; Checkout creates the subscription after the payment; subscriptions and customers refuse `coupon` (use `discounts` on subscriptions); lists refuse `expand[]=total_count` |
+| `2025-09-30.clover` | New subscriptions are `flexible`, unless you send `billing_mode[type]=classic`. The fake only shows the mode: it bills both like `classic` |
+| `2026-03-25.dahlia` | Checkout refuses `ui_mode=hosted`, use `hosted_page` |
+| `2026-09-30.endive` | Payment intents and Checkout refuse `payment_method_types`, use `allowed_payment_method_types` |
+
+A session's or payment's own version decides what happens on its hosted page. A parameter Stripe added later is accepted in every version. An upgrade across one of these dates can be a real difference, and `check` reports it.
+
+Not covered: before `2022-08-01`, Stripe created a Checkout Session's payment intent with the session. The fake always creates it when the customer pays.
+
 ## Test cards
 
 Use the `pm_card_…` names from [Stripe's testing page](https://docs.stripe.com/testing?testing-method=payment-methods) as `payment_method`, or attach one to a customer. A `pm_…` that doesn't exist gets `400 resource_missing`. A declined payment answers `402` with the failed charge's ID in `error.charge`, and emits `payment_intent.payment_failed`.
@@ -110,7 +128,7 @@ Use the `pm_card_…` names from [Stripe's testing page](https://docs.stripe.com
 
 Cards that need something the fake doesn't simulate are refused with `400`: disputes, early fraud warnings, pending or failed refunds, failed address or CVC checks, Radar settings (including `pm_card_riskLevelHighest`), and bank debits.
 
-**3D Secure:** the payment becomes `requires_action` and emits `payment_intent.requires_action`. `GET {DOPPEL_FAKE_STRIPE_URL}/3d_secure/{payment_intent}` stands in for the customer's bank: it finishes the payment, or fails it with `?outcome=fail` (`payment_intent_authentication_failure`). With a `return_url`, the link is in `next_action.redirect_to_url.url` and the page redirects to `return_url` with `payment_intent` and `payment_intent_client_secret` added. Without one, `next_action.type` is `use_stripe_sdk`, the link is in `use_stripe_sdk.stripe_js` and the page answers `200`. With `off_session=true` or `error_on_requires_action=true` the payment fails at once with `402 authentication_required`. The fake never asks for a `return_url`, though Stripe does by default since API version `2023-08-16`.
+**3D Secure:** the payment becomes `requires_action` and emits `payment_intent.requires_action`. `GET {DOPPEL_FAKE_STRIPE_URL}/3d_secure/{payment_intent}` stands in for the customer's bank: it finishes the payment, or fails it with `?outcome=fail` (`payment_intent_authentication_failure`). With a `return_url`, the link is in `next_action.redirect_to_url.url` and the page redirects to `return_url` with `payment_intent` and `payment_intent_client_secret` added. Without one, `next_action.type` is `use_stripe_sdk`, the link is in `use_stripe_sdk.stripe_js` and the page answers `200`. With `off_session=true` or `error_on_requires_action=true` the payment fails at once with `402 authentication_required`. Most payments need a `return_url` [since `2023-08-16`](#what-works-differently-by-version).
 
 **Subscriptions:** when the first payment is declined or needs 3D Secure, the subscription is `incomplete` and its invoice `open`. Finishing 3D Secure, or confirming the invoice's payment intent with another card, makes them `active` and `paid`. `payment_behavior=error_if_incomplete` refuses with `402` instead. An update to a subscription whose payment would fail or need 3D Secure is always refused with `402` and changes nothing.
 
@@ -120,7 +138,7 @@ With `capture_method=manual` (or `payment_method_options[card][capture_method]=m
 
 - `POST /v1/payment_intents/{id}/capture` takes all of it, or `amount_to_capture`. A payment can be captured once, and the rest is released. Transfers and application fees are made at capture, and never exceed the captured amount. `final_capture=false` is refused.
 - `POST /v1/payment_intents/{id}/cancel` releases the hold.
-- Releasing money makes no refund and no refund event, as in Stripe since API version [`2025-03-31.basil`](https://docs.stripe.com/changelog/basil/2025-03-31/remove-refund-from-partial-capture-and-payment-cancellation-flow), whatever version the app uses.
+- Releasing money makes no refund and no refund event since API version [`2025-03-31.basil`](https://docs.stripe.com/changelog/basil/2025-03-31/remove-refund-from-partial-capture-and-payment-cancellation-flow). With an older version, it makes a refund and sends `charge.refunded`.
 - Capturing in any other status, confirming a held payment, or changing its amount gives `400 payment_intent_unexpected_state`. Capturing too much gives `400 amount_too_large`. Refunding a held payment is refused; cancel it.
 - Holds don't expire. Checkout's `payment_intent_data[capture_method]` is refused.
 

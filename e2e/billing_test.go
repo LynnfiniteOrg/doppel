@@ -36,8 +36,8 @@ func TestStripeBilling(t *testing.T) {
 		want := strings.Join([]string{
 			"POST /v1/checkout/sessions 200",
 			"GET /checkout/cs_doppel00000000000001 303",
-			"webhook customer.subscription.created 200",
 			"webhook payment_intent.succeeded 200",
+			"webhook customer.subscription.created 200",
 			"webhook invoice.paid 200",
 			"webhook invoice.payment_succeeded 200",
 			"webhook checkout.session.completed 200",
@@ -107,8 +107,8 @@ func TestStripeVersionUpgrade(t *testing.T) {
 	}
 	const note = "Stripe API version: "
 	for _, format := range []string{"--json", "--format=markdown", "--format=text"} {
-		text, code := e.checkText("--code", upgraded(`{ apiVersion: "2024-06-20" }`), format)
-		if code != 0 || !strings.Contains(text, note) || !strings.Contains(text, "before, 2024-06-20 after") {
+		text, code := e.checkText("--code", upgraded(`{ apiVersion: "2025-09-30.clover" }`), format)
+		if code != 0 || !strings.Contains(text, note) || !strings.Contains(text, "before, 2025-09-30.clover after") {
 			t.Fatalf("%s: exit %d\n%s", format, code, text)
 		}
 	}
@@ -134,13 +134,14 @@ func TestStripeVersionUpgrade(t *testing.T) {
 		}
 		return app
 	}
-	old := []string{"stripeClient();", `stripeClient({ apiVersion: "2024-06-20" });`}
+	old := []string{"stripeClient();", `stripeClient({ apiVersion: "2025-09-30.clover" });`}
 	bug := edited(append(old, `plus: "plus_monthly"`, `plus: "base_monthly"`)...)
 	if out, code := e.checkText("--code", bug, "--format=text"); code != 1 || !strings.Contains(out, note) {
 		t.Fatalf("an upgrade with a bug: exit %d\n%s", code, out)
 	}
 	reads := []string{"return { plan: price.product.name,", "return { ends: subscription.current_period_end ?? null, plan: price.product.name,"}
-	e.app = edited(append(old, reads...)...)
+	older := []string{"stripeClient();", `stripeClient({ apiVersion: "2024-06-20" });`}
+	e.app = edited(append(older, reads...)...)
 	out, code := e.checkText("--code", edited(reads...), "--format=text", "--allow-stale")
 	if code != 1 || !strings.Contains(out, "ends") || !strings.Contains(out, "2024-06-20 before") {
 		t.Fatalf("an upgrade that loses the end of the period: exit %d\n%s", code, out)

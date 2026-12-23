@@ -10,7 +10,7 @@ import (
 
 func (h *harness) pay(card string, params ...string) (int, map[string]any) {
 	h.t.Helper()
-	return h.call("POST", "/v1/payment_intents", append([]string{"amount", "1000", "currency", "usd", "confirm", "true",
+	return h.call("POST", "/v1/payment_intents", append([]string{"amount", "1000", "currency", "usd", "confirm", "true", "allowed_payment_method_types[0]", "card",
 		"payment_method", card}, params...)...)
 }
 

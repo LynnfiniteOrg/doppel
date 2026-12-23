@@ -473,7 +473,7 @@ func (f *Fake) balance() object {
 		switch o["object"] {
 		case "charge":
 			if f.ownerOf(o) == me && o["status"] == "succeeded" {
-				add(o["currency"], capturedAmount(o)-jsonInt(o["amount_refunded"]))
+				add(o["currency"], capturedAmount(o)-jsonInt(o["amount_refunded"])+jsonInt(o[releasedKey]))
 			}
 		case "transfer":
 			net := jsonInt(o["amount"]) - jsonInt(o["amount_reversed"])

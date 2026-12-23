@@ -28,7 +28,11 @@ func (f *Fake) answer(method, path string, params map[string]any, key string) (s
 			return prior.status, prior.body, prior.newest, true
 		}
 	}
-	stored, apiErr := f.route(method, path, params)
+	var stored object
+	apiErr := f.adaptParams(method, path, params)
+	if apiErr == nil {
+		stored, apiErr = f.route(method, path, params)
+	}
 	var obj object
 	if apiErr == nil {
 		obj, apiErr = f.present(stored, params)

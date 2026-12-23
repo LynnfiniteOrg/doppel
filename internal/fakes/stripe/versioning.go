@@ -155,11 +155,14 @@ func (f *Fake) beginRequest(v apiVersion, sent bool) func() {
 }
 
 func (f *Fake) beginPage(id string) func() {
-	v, ok := createdWith(f.data.Objects[id])
-	if !ok {
-		return func() {}
+	if v, ok := createdWith(f.data.Objects[id]); ok {
+		return f.beginRequest(v, true)
 	}
-	return f.beginRequest(v, true)
+	v, from := f.knownVersion()
+	if from == "" {
+		v = f.guessedVersion()
+	}
+	return f.beginRequest(v, false)
 }
 
 func (f *Fake) shape() string {

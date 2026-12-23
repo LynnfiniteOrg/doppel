@@ -17,6 +17,15 @@ The fake now answers in the shape of the Stripe API version your app asks for, a
 
 These are bugs your app would have on real Stripe too. [What changes by version](fakes/stripe.md#what-changes-by-version) has the full list.
 
+Some requests are refused, as on real Stripe:
+
+| If your app sends | From | Do this instead |
+|---|---|---|
+| A payment intent to confirm, without a `return_url` | `2023-08-16` | Send `return_url`, or `automatic_payment_methods[allow_redirects]=never` |
+| `coupon` on a subscription or customer | `2025-03-31.basil` | Send `discounts` on the subscription |
+| `ui_mode=hosted` to Checkout | `2026-03-25.dahlia` | Send `hosted_page` |
+| `payment_method_types` to a payment intent or Checkout | `2026-09-30.endive` | Leave it out, or send `allowed_payment_method_types` |
+
 **What to do**
 
 - If your app uses an official SDK, nothing. The SDK sends its version.
@@ -25,4 +34,4 @@ These are bugs your app would have on real Stripe too. [What changes by version]
 
 **Webhooks keep their version.** Upgrading the SDK doesn't upgrade your webhook endpoint, on real Stripe or in doppel. To test upgrading both, set `api_version` in the branch's `doppel.json`. See [API versions](fakes/stripe.md#api-versions).
 
-**An SDK upgrade alone is not a difference.** `doppel check` compares Stripe's answers by what they say and names both versions in the report.
+**An SDK upgrade alone is usually not a difference.** `doppel check` compares Stripe's answers by what they say, not by how each version arranges them, and names both versions in the report. It still reports what works differently in the new version, such as a new default.

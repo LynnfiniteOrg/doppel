@@ -698,6 +698,9 @@ func (f *Fake) createSession(p map[string]any) (object, *apiError) {
 	}
 	if creation == "" && mode == "payment" && customer == "" {
 		creation = "if_required"
+		if !f.since(v2022Aug) {
+			creation = "always"
+		}
 	}
 	if _, ok := p["subscription_data"]; ok && mode != "subscription" {
 		return nil, fail(400, "invalid_request_error", "", "subscription_data", "You can not pass `subscription_data` in `payment` mode.")
@@ -713,6 +716,10 @@ func (f *Fake) createSession(p map[string]any) (object, *apiError) {
 			return nil, fail(400, "invalid_request_error", "parameter_invalid_integer", "subscription_data[trial_period_days]", "Trial period must be between 1 and 730 days.")
 		}
 		trial = days
+	}
+	billingMode, err := f.billingMode(mapParam(p, "subscription_data"), "subscription_data[billing_mode]")
+	if err != nil {
+		return nil, err
 	}
 	fromPlan, err := trialFromPlan(mapParam(p, "subscription_data"))
 	if err != nil {
@@ -830,6 +837,12 @@ func (f *Fake) createSession(p map[string]any) (object, *apiError) {
 		hidden + "subscription_data":   mapParam(p, "subscription_data"),
 		hidden + "payment_intent_data": mapParam(p, "payment_intent_data"),
 		hidden + "trial_from_plan":     fromPlan,
+	}
+	if mode == "subscription" {
+		s[billingModeKey] = billingMode
+	}
+	if mode == "payment" && f.since(v2023Aug) {
+		s["payment_method_collection"] = "if_required"
 	}
 	if err := f.applyCheckoutExtras(s, extras); err != nil {
 		return nil, err
@@ -977,7 +990,7 @@ func (f *Fake) completeSession(s object, v visitor) *apiError {
 				}
 			}
 		}
-		sub, inv, err := f.newSubscription(customer, items, subOptions{trialDays: trial, pm: pmID, defaultPM: pmID,
+		sub, inv, err := f.newSubscription(customer, items, subOptions{mode: str(s, billingModeKey), payFirst: f.since(basil), trialDays: trial, pm: pmID, defaultPM: pmID,
 			metadata: metadataOrEmpty(sd), description: str(sd, "description"), coupon: mapParam(s, hidden+"coupon")})
 		if err != nil {
 			return err
@@ -1012,6 +1025,8 @@ type subItem struct {
 }
 
 type subOptions struct {
+	mode              string
+	payFirst          bool
 	coupon            object
 	trialDays         int64
 	pm, defaultPM     string
@@ -1038,7 +1053,9 @@ func addInterval(t time.Time, interval string, count int64) time.Time {
 var subscriptionSpec = spec{"customer": nil, "items": []spec{{"price": nil, "quantity": nil, "metadata": free}},
 	"default_payment_method": nil, "trial_period_days": nil, "metadata": free, "cancel_at_period_end": nil,
 	"payment_behavior": nil, "collection_method": nil, "description": nil, "off_session": nil,
-	"proration_behavior": nil, "currency": nil}
+	"proration_behavior": nil, "currency": nil, "coupon": nil, "discounts": subscriptionDiscountSpec, "billing_mode": billingModeSpec}
+
+var subscriptionDiscountSpec = []spec{{"coupon": nil, "promotion_code": nil, "discount": nil}}
 
 func (f *Fake) createSubscription(p map[string]any) (object, *apiError) {
 	if err := check(p, subscriptionSpec); err != nil {
@@ -1097,6 +1114,19 @@ func (f *Fake) createSubscription(p map[string]any) (object, *apiError) {
 	if err != nil {
 		return nil, err
 	}
+	mode, err := f.billingMode(p, "billing_mode")
+	if err != nil {
+		return nil, err
+	}
+	coupon, _, err := f.subscriptionCoupon(p)
+	if err != nil {
+		return nil, err
+	}
+	if price := f.data.Objects[items[0].price]; price != nil {
+		if err := couponCurrency(coupon, price["currency"]); err != nil {
+			return nil, err
+		}
+	}
 	pm, defaultPM := "", str(p, "default_payment_method")
 	if defaultPM == "" {
 		if is, ok := cus["invoice_settings"].(map[string]any); ok {
@@ -1109,7 +1139,7 @@ func (f *Fake) createSubscription(p map[string]any) (object, *apiError) {
 		}
 		pm, defaultPM = obj["id"].(string), obj["id"].(string)
 	}
-	sub, _, err := f.newSubscription(customer, items, subOptions{trialDays: trial, pm: pm, defaultPM: defaultPM, metadata: metadata(p),
+	sub, _, err := f.newSubscription(customer, items, subOptions{mode: mode, coupon: coupon, trialDays: trial, pm: pm, defaultPM: defaultPM, metadata: metadata(p),
 		description: str(p, "description"), cancelAtPeriodEnd: cape, offSession: offSession(p), mustPay: behavior == "error_if_incomplete"})
 	return sub, err
 }
@@ -1189,6 +1219,9 @@ func (f *Fake) newSubscription(customer string, items []subItem, o subOptions) (
 	if o.cancelAtPeriodEnd {
 		sub["cancel_at"], sub["canceled_at"] = end.Unix(), f.now()
 	}
+	if o.mode != "" {
+		sub[billingModeKey] = o.mode
+	}
 	f.data.Objects[id] = sub
 	if o.coupon != nil {
 		sub["discount"] = f.newDiscount(o.coupon, customer, id)
@@ -1209,7 +1242,9 @@ func (f *Fake) newSubscription(customer string, items []subItem, o subOptions) (
 		}
 		inv["payment_intent"] = pi["id"]
 	}
-	f.emit("customer.subscription.created", sub)
+	if !o.payFirst || pi == nil {
+		f.emit("customer.subscription.created", sub)
+	}
 	if pi != nil {
 		_, err := f.confirmIntent(pi["id"].(string), map[string]any{"payment_method": o.pm, "off_session": o.offSession})
 		if unpaid != nil {
@@ -1219,6 +1254,9 @@ func (f *Fake) newSubscription(customer string, items []subItem, o subOptions) (
 			return nil, nil, err
 		}
 		inv["charge"] = f.data.Objects[pi["id"].(string)]["latest_charge"]
+		if o.payFirst {
+			f.emit("customer.subscription.created", sub)
+		}
 	}
 	f.emit("invoice.paid", inv)
 	f.emit("invoice.payment_succeeded", inv)
@@ -1306,7 +1344,7 @@ func (f *Fake) subscriptionHasPrice(sub object, price string) bool {
 var updateSubscriptionSpec = spec{"items": []spec{{"id": nil, "price": nil, "quantity": nil, "metadata": free, "deleted": nil}},
 	"cancel_at_period_end": nil, "metadata": free, "default_payment_method": nil, "proration_behavior": nil,
 	"description": nil, "payment_behavior": nil, "cancellation_details": spec{"comment": nil, "feedback": nil},
-	"trial_end": nil, "coupon": nil}
+	"trial_end": nil, "coupon": nil, "discounts": subscriptionDiscountSpec}
 
 func (f *Fake) updateSubscription(id string, p map[string]any) (object, *apiError) {
 	sub, err := f.getKind("subscription", id)
