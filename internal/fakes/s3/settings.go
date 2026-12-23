@@ -110,8 +110,7 @@ var settings = []setting{
 	{header: "X-Amz-Website-Redirect-Location", name: "WebsiteRedirectLocation", returned: onRead},
 	{header: storageClass, name: "StorageClass", returned: onRead, s3Default: defaultClass, check: checkStorageClass},
 	{header: tagging, name: "Tagging", check: checkTags},
-	{header: encryption, name: "ServerSideEncryption", returned: onRead | onUpload | onPart | onFinish, s3Default: defaultAlgorithm,
-		check: oneOf("InvalidEncryptionAlgorithmError", defaultAlgorithm, "aws:kms", "aws:kms:dsse")},
+	{header: encryption, name: "ServerSideEncryption", returned: onRead | onUpload | onPart | onFinish, s3Default: defaultAlgorithm, check: checkEncryption},
 	{header: kmsKey, name: "SSEKMSKeyId", returned: onRead | onUpload | onPart | onFinish, s3Default: "alias/aws/s3"},
 	{header: kmsContext, name: "SSEKMSEncryptionContext", returned: onUpload, check: checkContext},
 	{header: bucketKey, name: "BucketKeyEnabled", returned: onRead | onUpload | onPart | onFinish, s3Default: "false", check: oneOf("InvalidArgument", "true", "false")},
@@ -219,6 +218,13 @@ func oneOf(code string, values ...string) func(string) (string, *apiError) {
 		}
 		return v, nil
 	}
+}
+
+func checkEncryption(v string) (string, *apiError) {
+	if v == "aws:fsx" || v == "aws:backup" {
+		return "", notImplemented("the " + v + " encryption, which general purpose buckets don't have")
+	}
+	return oneOf("InvalidEncryptionAlgorithmError", defaultAlgorithm, "aws:kms", "aws:kms:dsse")(v)
 }
 
 func checkStorageClass(v string) (string, *apiError) {

@@ -282,6 +282,8 @@ func TestRefusedSettings(t *testing.T) {
 		{"X-Amz-Storage-Class", "CHEAP", 400, "InvalidStorageClass"},
 		{"X-Amz-Storage-Class", "EXPRESS_ONEZONE", 501, "NotImplemented"},
 		{"X-Amz-Server-Side-Encryption", "rot13", 400, "InvalidEncryptionAlgorithmError"},
+		{"X-Amz-Server-Side-Encryption", "aws:fsx", 501, "NotImplemented"},
+		{"X-Amz-Server-Side-Encryption", "aws:backup", 501, "NotImplemented"},
 		{"X-Amz-Server-Side-Encryption-Context", "{}", 400, "InvalidArgument"},
 		{"X-Amz-Server-Side-Encryption-Bucket-Key-Enabled", "yes", 400, "InvalidArgument"},
 		{lock + "Mode", "FOREVER", 400, "InvalidArgument"},
