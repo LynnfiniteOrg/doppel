@@ -68,7 +68,7 @@ As on real Stripe, upgrading the SDK doesn't upgrade the webhook endpoint, and s
 
 If the app sends two versions and `api_version` isn't set, a warning names both, because on real Stripe all webhooks without a version of their own use your account's.
 
-**Comparing versions:** if the two sides use different versions, `check` and `diff` compare the fake's answers and events in the newest shape, so an upgrade alone counts as the same behavior. The report's `notes` name both versions. The app's own requests, responses and data are always compared as they are.
+**Comparing versions:** `check` and `diff` pair each call and event with its counterpart on the other side. If the two have different versions, they are compared in the newest shape, so an upgrade alone counts as the same behavior. If they have the same version, they are compared exactly as sent. The report's `notes` name both versions when those of the calls or of the webhooks change. The app's own requests, responses and data are always compared as they are.
 
 ## Test cards
 

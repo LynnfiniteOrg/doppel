@@ -111,3 +111,117 @@ func TestVersionWarningsReachTheReport(t *testing.T) {
 		t.Fatalf("equal %v, warnings %q", r.Equal, r.Warnings)
 	}
 }
+
+func TestPinnedEndpointHidesNothing(t *testing.T) {
+	versionedFake(t)
+	side := func(call, hook string) *Side {
+		return &Side{Name: "s", Calls: []record.Call{
+			versionedCall(1, "1.0", map[string]any{"end": call}, map[string]any{}),
+			versionedHook(2, "2.0", "endpoint", 200, map[string]any{"type": "paid", "end": hook}, map[string]any{"type": "paid"}),
+		}}
+	}
+	for _, c := range []struct{ call, hook string }{{"6", "5"}, {"5", "6"}} {
+		a, b := side("5", "5"), side(c.call, c.hook)
+		if r := Compare(a, b, nil); r.Equal || SidesEqual(a, b) || len(r.Calls) != 1 || len(r.Notes) != 0 {
+			t.Errorf("%+v: equal %v, calls %+v, notes %q", c, r.Equal, r.Calls, r.Notes)
+		}
+		if r := Compare(a, b, side("5", "5")); r.Equal {
+			t.Errorf("%+v: equal with a control", c)
+		}
+	}
+	if r := Compare(side("5", "5"), side("5", "5"), nil); !r.Equal || len(r.Notes) != 0 {
+		t.Errorf("the same twice: %v %q", r.Equal, r.Notes)
+	}
+}
+
+func TestOnlyCallsThatChangedVersionUseTheNewestShape(t *testing.T) {
+	versionedFake(t)
+	side := func(upgraded, kept string) *Side {
+		first := versionedCall(1, upgraded, map[string]any{"end": upgraded}, map[string]any{"name": "Ada"})
+		second := versionedCall(2, "1.0", map[string]any{"end": kept}, map[string]any{"name": "Bo"})
+		first.Request, second.Request = map[string]any{"name": "Ada"}, map[string]any{"name": "Bo"}
+		return &Side{Name: "s", Calls: []record.Call{first, second}}
+	}
+	if a, b := side("1.0", "5"), side("2.0", "5"); !Compare(a, b, nil).Equal || !SidesEqual(a, b) || !Compare(a, b, side("1.0", "5")).Equal {
+		t.Error("an upgrade of one program wasn't the same")
+	}
+	if a, b := side("1.0", "5"), side("2.0", "6"); Compare(a, b, nil).Equal || SidesEqual(a, b) {
+		t.Error("the upgrade hid a change in the program that kept its version")
+	}
+}
+
+func TestWebhookVersionChangeIsNamed(t *testing.T) {
+	versionedFake(t)
+	side := func(hook, from string, status int) *Side {
+		return &Side{Name: "s", Calls: []record.Call{versionedCall(1, "1.0", "ok", nil),
+			versionedHook(2, hook, from, status, map[string]any{"type": "paid", "api_version": hook}, map[string]any{"type": "paid", "api_version": "3.0"})}}
+	}
+	for _, status := range []int{200, 400} {
+		a, b := side("1.0", "snapshot", 200), side("2.0", "setting", status)
+		r := Compare(a, b, nil)
+		if r.Equal != (status == 200) || SidesEqual(a, b) != r.Equal || len(r.Notes) != 1 || !strings.Contains(r.Notes[0], "Shop webhook version: 1.0 before, 2.0 after") {
+			t.Errorf("status %d: equal %v, notes %q, calls %+v", status, r.Equal, r.Notes, r.Calls)
+		}
+	}
+}
+
+func TestTradedVersionsAreNamed(t *testing.T) {
+	versionedFake(t)
+	side := func(ada, bo string, swap bool) *Side {
+		var calls []record.Call
+		for _, p := range [][2]string{{"Ada", ada}, {"Bo", bo}} {
+			c := versionedCall(0, p[1], map[string]any{"shape": p[1]}, map[string]any{})
+			c.Request = map[string]any{"name": p[0]}
+			event := func(v string) map[string]any {
+				return map[string]any{"type": "paid", "api_version": v, "data": map[string]any{"object": map[string]any{"id": p[0]}}}
+			}
+			calls = append(calls, c, versionedHook(0, p[1], "app", 200, event(p[1]), event("3.0")))
+		}
+		if swap {
+			calls = append(calls[2:], calls[:2]...)
+		}
+		return &Side{Name: "s", Calls: calls}
+	}
+	a, b := side("1.0", "2.0", false), side("2.0", "1.0", false)
+	r := Compare(a, b, nil)
+	notes := strings.Join(r.Notes, "\n")
+	if !r.Equal || !SidesEqual(a, b) || !strings.Contains(notes, "Some Shop calls changed version: 1.0 to 2.0, 2.0 to 1.0") || !strings.Contains(notes, "Some Shop webhooks changed version") {
+		t.Fatalf("equal %v, notes %q", r.Equal, r.Notes)
+	}
+	if r := Compare(a, side("1.0", "2.0", true), nil); len(r.Notes) != 0 {
+		t.Fatalf("the same programs in another order: %q", r.Notes)
+	}
+}
+
+func TestSameRequestFromTwoVersionsInAnyOrder(t *testing.T) {
+	versionedFake(t)
+	side := func(versions ...string) *Side {
+		s := &Side{Name: "s"}
+		for i, v := range versions {
+			s.Calls = append(s.Calls, versionedCall(i+1, v, map[string]any{"shape": v}, map[string]any{}))
+		}
+		return s
+	}
+	a, b := side("1.0", "2.0", "1.0"), side("2.0", "1.0", "1.0")
+	if r := Compare(a, b, nil); !r.Equal || !SidesEqual(a, b) || len(r.Notes) != 0 {
+		t.Fatalf("equal %v, notes %q, calls %+v", r.Equal, r.Notes, r.Calls)
+	}
+}
+
+func TestNoiseIsLearnedInTheComparedShape(t *testing.T) {
+	versionedFake(t)
+	side := func(version, at, end string) *Side {
+		newest := map[string]any{"items": map[string]any{"at": at, "end": end}}
+		wire := newest
+		if version == "1.0" {
+			wire = map[string]any{"at": at, "end": end}
+		}
+		return &Side{Name: "s", Calls: []record.Call{versionedCall(1, version, wire, newest)}}
+	}
+	if r := Compare(side("1.0", "t1", "5"), side("2.0", "t3", "5"), side("1.0", "t2", "5")); !r.Equal {
+		t.Fatalf("a noisy upgrade: %+v", r.Calls)
+	}
+	if r := Compare(side("1.0", "t1", "5"), side("2.0", "t3", "6"), side("1.0", "t2", "5")); r.Equal {
+		t.Fatal("a noisy upgrade hid a change")
+	}
+}
