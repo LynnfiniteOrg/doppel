@@ -28,3 +28,23 @@ func TestJunctionsInACopyAreRefused(t *testing.T) {
 		}
 	}
 }
+
+func TestHardLinksAreCountedAlikeBothWays(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "a")
+	if err := os.WriteFile(path, nil, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	for want := uint64(1); want <= 3; want++ {
+		fast, fastID, err := hardLinks(path)
+		if err != nil || fast != want {
+			t.Fatalf("by name: %d, %v, want %d", fast, err, want)
+		}
+		opened, id, err := openedHardLinks(path)
+		if err != nil || opened != want || id.index != fastID.index {
+			t.Fatalf("opened: %d %v, %v, want %d %v", opened, id, err, want, fastID)
+		}
+		if err := os.Link(path, path+string(rune('0'+want))); err != nil {
+			t.Fatal(err)
+		}
+	}
+}

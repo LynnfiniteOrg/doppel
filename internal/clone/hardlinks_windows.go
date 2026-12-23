@@ -27,7 +27,32 @@ func longPath(path string) string {
 	return `\\?\` + path
 }
 
+type fileStatBasicInfo struct {
+	fileID                                                                                  uint64
+	creationTime, lastAccessTime, lastWriteTime, changeTime, allocationSize, endOfFile      int64
+	attributes, reparseTag, numberOfLinks, deviceType, deviceCharacteristics, reservedField uint32
+	volumeSerialNumber                                                                      uint64
+	fileID128                                                                               [2]uint64
+}
+
+const fileStatBasicByNameInfo = 3
+
+var getFileInformationByName = windows.NewLazySystemDLL("kernelbase.dll").NewProc("GetFileInformationByName")
+
 func hardLinks(path string) (uint64, fileID, error) {
+	if getFileInformationByName.Find() == nil {
+		if name, err := windows.UTF16PtrFromString(longPath(path)); err == nil {
+			var info fileStatBasicInfo
+			ok, _, _ := getFileInformationByName.Call(uintptr(unsafe.Pointer(name)), fileStatBasicByNameInfo, uintptr(unsafe.Pointer(&info)), unsafe.Sizeof(info))
+			if ok != 0 && info.numberOfLinks > 0 {
+				return uint64(info.numberOfLinks), fileID{info.volumeSerialNumber, info.fileID}, nil
+			}
+		}
+	}
+	return openedHardLinks(path)
+}
+
+func openedHardLinks(path string) (uint64, fileID, error) {
 	h, err := openPath(path, 0)
 	if err != nil {
 		return 0, fileID{}, err
