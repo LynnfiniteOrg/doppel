@@ -10,10 +10,12 @@ import (
 	"testing"
 )
 
+const testLineLimit = 1 << 20
+
 func readOneByOne(data []byte, entries map[int]largeLine) ([]Call, error) {
 	var calls []Call
 	sc := bufio.NewScanner(bytes.NewReader(data))
-	sc.Buffer(make([]byte, 32<<10), 64<<20)
+	sc.Buffer(make([]byte, 32<<10), testLineLimit)
 	for sc.Scan() {
 		c, err := decodeLine(sc.Bytes(), len(calls)+1, entries)
 		if err != nil {
@@ -45,7 +47,7 @@ func callLog(t testing.TB, n int) []byte {
 
 func readWith(data []byte, entries map[int]largeLine, workers int) ([]Call, error) {
 	sc := bufio.NewScanner(bytes.NewReader(data))
-	sc.Buffer(make([]byte, 32<<10), 64<<20)
+	sc.Buffer(make([]byte, 32<<10), testLineLimit)
 	return decodeLines(sc, entries, workers)
 }
 
@@ -68,7 +70,7 @@ func TestBatchedReadMatchesReadingLineByLine(t *testing.T) {
 		"bad line late":          join(join(lines[:4100]...), []byte("{\"seq\": nope}\n"), join(lines[4100:]...)),
 		"two bad lines":          join(join(lines[:700]...), []byte("[1]\n"), join(lines[700:3000]...), []byte("{\"seq\": nope}\n"), join(lines[3000:]...)),
 		"truncated last line":    log[:len(log)-40],
-		"bad line then too long": join(join(lines[:900]...), []byte("[1]\n"), bytes.Repeat([]byte("x"), 65<<20)),
+		"bad line then too long": join(join(lines[:900]...), []byte("[1]\n"), bytes.Repeat([]byte("x"), testLineLimit+1)),
 	}
 	for name, data := range cases {
 		want, wantErr := readOneByOne(data, nil)
@@ -89,7 +91,7 @@ func TestBatchedReadMatchesReadingLineByLine(t *testing.T) {
 
 func TestBatchedReadKeepsCallsBeforeALineThatIsTooLong(t *testing.T) {
 	log := callLog(t, 2000)
-	data := append(bytes.Clone(log), bytes.Repeat([]byte("x"), 65<<20)...)
+	data := append(bytes.Clone(log), bytes.Repeat([]byte("x"), testLineLimit+1)...)
 	want, wantErr := readOneByOne(data, nil)
 	if wantErr == nil || len(want) != 2000 {
 		t.Fatalf("reference read: %d calls, error %v", len(want), wantErr)
