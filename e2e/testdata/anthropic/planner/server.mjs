@@ -13,7 +13,7 @@ const TOOLS = [{
 }];
 const EXTRACT = {
   type: "object",
-  properties: { destination: { type: "string" }, nights: { type: "integer", minimum: 1 } },
+  properties: { destination: { type: "string" }, nights: { type: "integer" } },
   required: ["destination", "nights"], additionalProperties: false,
 };
 

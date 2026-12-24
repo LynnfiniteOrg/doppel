@@ -57,6 +57,7 @@ type Report struct {
 	Blocked      []ItemDiff         `json:"blocked"`
 	Noise        []string           `json:"noise"`
 	Warnings     []string           `json:"warnings"`
+	Notes        []string           `json:"notes,omitempty"`
 	Expectations *ExpectationResult `json:"expectations,omitempty"`
 	Cost         *ReportCost        `json:"cost,omitempty"`
 	Summary      *Summary           `json:"summary,omitempty"`
@@ -132,6 +133,7 @@ func Compare(a, b, control *Side) *Report {
 	r.checkReferences()
 	sort.Strings(r.Noise)
 	r.finish()
+	r.noteVersions(a, b)
 	return r
 }
 
@@ -142,10 +144,11 @@ func identicalCall(a, b record.Call) bool {
 }
 
 func (r *Report) compareCalls(a, b, control *Side) {
-	aSec, bSec := split(a.Calls), split(b.Calls)
+	aCalls, bCalls, controlCalls := comparableCalls(a, b, control)
+	aSec, bSec := split(aCalls), split(bCalls)
 	var cSec sections
 	if control != nil {
-		cSec = split(control.Calls)
+		cSec = split(controlCalls)
 	}
 	r.Calls = r.compareItems("calls", aSec.calls, bSec.calls, cSec.calls, control != nil, callIdentity)
 	r.Emails = r.compareItems("emails", aSec.emails, bSec.emails, cSec.emails, control != nil, emailIdentity)

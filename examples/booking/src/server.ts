@@ -120,6 +120,7 @@ async function book(body: Row): Promise<[number, unknown]> {
   const intent = await stripe.paymentIntents.create({
     amount: booking.amount_cents,
     currency: "usd",
+    automatic_payment_methods: { enabled: true, allow_redirects: "never" },
     metadata: { booking_id: booking.id },
   });
   await db.run("UPDATE bookings SET payment_intent_id = ? WHERE id = ?", [intent.id, booking.id]);

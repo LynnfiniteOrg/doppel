@@ -34,6 +34,7 @@ type poolEntryMeta struct {
 	CreatedAt         time.Time    `json:"created_at"`
 	DiskBytes         int64        `json:"disk_bytes"`
 	ConfigPath        string       `json:"config_path,omitempty"`
+	LinksChecked      bool         `json:"links_checked,omitempty"`
 }
 
 type PoolStatus struct {
@@ -433,7 +434,7 @@ func (p *Project) claimPoolEntry(snap *SnapshotMeta, forkName, dir string) (*For
 
 	metaPath := filepath.Join(claimingDir, poolEntryMetaFile)
 	var pm poolEntryMeta
-	if rerr := readJSON(metaPath, &pm); rerr != nil || pm.Snapshot != snap.Name || !pm.SnapshotCreatedAt.Equal(snap.CreatedAt) {
+	if rerr := readJSON(metaPath, &pm); rerr != nil || pm.Snapshot != snap.Name || !pm.SnapshotCreatedAt.Equal(snap.CreatedAt) || !pm.LinksChecked {
 		_, _, _ = p.movePoolEntryToTrash(claimingDir)
 		return nil, false, stale, staleInputs, true, nil
 	}
@@ -630,7 +631,7 @@ func (p *Project) warmOneStep(ctx context.Context, snapshot string, target int) 
 	method, entryBytes, err = clone.DirWithSize(snap.Path, buildDir, forkCloneOptions(snap.State.Type))
 	if err != nil {
 		_, _, _ = p.movePoolEntryToTrash(buildDir)
-		return false, false, "", 0, len(readyNames), inv, err
+		return false, false, "", 0, len(readyNames), inv, snapshotLinkProblem(snap.Name, err)
 	}
 	if rerr := os.Remove(filepath.Join(buildDir, files.ManifestName)); rerr != nil && !errors.Is(rerr, os.ErrNotExist) {
 		_, _, _ = p.movePoolEntryToTrash(buildDir)
@@ -651,6 +652,7 @@ func (p *Project) warmOneStep(ctx context.Context, snapshot string, target int) 
 		CreatedAt:         time.Now().UTC(),
 		DiskBytes:         entryBytes,
 		ConfigPath:        cfgPath,
+		LinksChecked:      true,
 	}
 	if werr := writeJSON(filepath.Join(buildDir, poolEntryMetaFile), pm); werr != nil {
 		_, _, _ = p.movePoolEntryToTrash(buildDir)

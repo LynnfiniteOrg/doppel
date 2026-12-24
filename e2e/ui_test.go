@@ -6,7 +6,6 @@ import (
 	"encoding/json"
 	"io"
 	"net/http"
-	"net/http/cookiejar"
 	"net/url"
 	"os"
 	"path/filepath"
@@ -47,11 +46,11 @@ func uiRequest(t *testing.T, client *http.Client, method, targetURL, token strin
 	return resp.StatusCode, out
 }
 
-func waitForJob(t *testing.T, client *http.Client, baseURL, jobID string) map[string]any {
+func waitForJob(t *testing.T, client *http.Client, baseURL, token, jobID string) map[string]any {
 	t.Helper()
 	deadline := time.Now().Add(60 * time.Second)
 	for time.Now().Before(deadline) {
-		code, st := uiRequest(t, client, http.MethodGet, baseURL+"/api/state", "", nil)
+		code, st := uiRequest(t, client, http.MethodGet, baseURL+"/api/state", token, nil)
 		if code != http.StatusOK {
 			t.Fatalf("GET /api/state = %d", code)
 		}
@@ -115,34 +114,24 @@ func TestUIEndToEnd(t *testing.T) {
 	}
 	baseURL := u.Scheme + "://" + u.Host
 
-	unauthResp, err := http.Get(baseURL + "/")
-	if err != nil {
-		t.Fatalf("unauthenticated GET /: %v", err)
+	token, ok := strings.CutPrefix(u.Fragment, "token=")
+	if !ok {
+		t.Fatalf("startup url has no token after #: %q", startup.URL)
 	}
-	_ = unauthResp.Body.Close()
-	if unauthResp.StatusCode != http.StatusUnauthorized {
-		t.Fatalf("expected 401 without launch token, got %d", unauthResp.StatusCode)
+	client := &http.Client{}
+	if code, _ := uiRequest(t, client, http.MethodGet, baseURL+"/", "", nil); code != http.StatusOK {
+		t.Fatalf("GET / = %d", code)
+	}
+	if code, _ := uiRequest(t, client, http.MethodGet, baseURL+"/api/state", "", nil); code != http.StatusUnauthorized {
+		t.Fatalf("GET /api/state without token = %d", code)
 	}
 
-	jar, _ := cookiejar.New(nil)
-	client := &http.Client{Jar: jar}
-	resp, err := client.Get(startup.URL)
+	sseReq, err := http.NewRequest(http.MethodGet, baseURL+"/api/events", nil)
 	if err != nil {
-		t.Fatalf("GET launch url: %v", err)
+		t.Fatal(err)
 	}
-	htmlBytes, _ := io.ReadAll(resp.Body)
-	_ = resp.Body.Close()
-	if resp.StatusCode != http.StatusOK {
-		t.Fatalf("GET launch url status = %d", resp.StatusCode)
-	}
-	marker := `<meta name="doppel-token" content="`
-	idx := strings.Index(string(htmlBytes), marker)
-	if idx < 0 {
-		t.Fatal("missing csrf token in served HTML")
-	}
-	token, _, _ := strings.Cut(string(htmlBytes)[idx+len(marker):], `"`)
-
-	sseResp, err := client.Get(baseURL + "/api/events")
+	sseReq.Header.Set("X-Doppel-Token", token)
+	sseResp, err := client.Do(sseReq)
 	if err != nil {
 		t.Fatalf("GET /api/events: %v", err)
 	}
@@ -159,7 +148,7 @@ func TestUIEndToEnd(t *testing.T) {
 	if code != http.StatusAccepted {
 		t.Fatalf("start snapshot job: %d %v", code, snapJob)
 	}
-	doneSnap := waitForJob(t, client, baseURL, snapJob["id"].(string))
+	doneSnap := waitForJob(t, client, baseURL, token, snapJob["id"].(string))
 	if doneSnap["status"] != "done" {
 		t.Fatalf("snapshot job failed: %v", doneSnap)
 	}
@@ -168,7 +157,7 @@ func TestUIEndToEnd(t *testing.T) {
 	if code != http.StatusAccepted {
 		t.Fatalf("start fork job: %d", code)
 	}
-	if done := waitForJob(t, client, baseURL, fkJob["id"].(string)); done["status"] != "done" {
+	if done := waitForJob(t, client, baseURL, token, fkJob["id"].(string)); done["status"] != "done" {
 		t.Fatalf("fork job failed: %v", done)
 	}
 
@@ -176,7 +165,7 @@ func TestUIEndToEnd(t *testing.T) {
 	if code != http.StatusAccepted {
 		t.Fatalf("start run job: %d", code)
 	}
-	if done := waitForJob(t, client, baseURL, runJob["id"].(string)); done["status"] != "done" {
+	if done := waitForJob(t, client, baseURL, token, runJob["id"].(string)); done["status"] != "done" {
 		t.Fatalf("run job failed: %v", done)
 	}
 
@@ -207,7 +196,7 @@ func TestUIEndToEnd(t *testing.T) {
 	if code != http.StatusAccepted {
 		t.Fatalf("start scenario test: %d %v", code, testJob)
 	}
-	doneTest := waitForJob(t, client, baseURL, testJob["id"].(string))
+	doneTest := waitForJob(t, client, baseURL, token, testJob["id"].(string))
 	if doneTest["status"] != "done" {
 		t.Fatalf("exported replay scenario test failed: %v", doneTest)
 	}
@@ -219,7 +208,7 @@ func TestUIEndToEnd(t *testing.T) {
 	if code != http.StatusAccepted {
 		t.Fatalf("start check job: %d %v", code, chkJob)
 	}
-	doneChk := waitForJob(t, client, baseURL, chkJob["id"].(string))
+	doneChk := waitForJob(t, client, baseURL, token, chkJob["id"].(string))
 	if doneChk["status"] != "done" {
 		t.Fatalf("multi-scenario check job expected identical behavior (done), got: %v", doneChk)
 	}

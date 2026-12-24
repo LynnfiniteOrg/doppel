@@ -16,23 +16,29 @@ func (f *Fake) subscriptionPayer(sub object) string {
 	return ""
 }
 
-func (f *Fake) checkPayer(sub object, due int64) *apiError {
+func (f *Fake) checkPayer(sub object, p map[string]any, due int64) (unpaid bool, err *apiError) {
 	if due <= 0 {
-		return nil
+		return false, nil
 	}
-	pm := f.subscriptionPayer(sub)
+	pm := str(p, "default_payment_method")
 	if pm == "" {
-		return fail(400, "invalid_request_error", "resource_missing", "",
+		pm = f.subscriptionPayer(sub)
+	}
+	if pm == "" {
+		return false, fail(400, "invalid_request_error", "resource_missing", "",
 			"This customer has no attached payment source or default payment method. Please consider adding a default payment method.")
 	}
-	if code, declined := declines[pm]; declined {
-		return &apiError{status: 402, body: object{"error": object{"type": "card_error", "code": "card_declined",
-			"decline_code": code, "message": "Your card was declined."}}}
+	refusal, err := f.firstPayment(pm, false)
+	if err != nil {
+		return false, err
 	}
-	return nil
+	if refusal != nil && str(p, "payment_behavior") == "error_if_incomplete" {
+		return false, refusal
+	}
+	return refusal != nil, nil
 }
 
-func (f *Fake) payInvoice(sub, inv object, due int64) (func(), *apiError) {
+func (f *Fake) payInvoice(sub, inv object, due int64, unpaid bool) (func(), *apiError) {
 	var pi object
 	if due > 0 {
 		created, err := f.createIntent(map[string]any{"amount": due, "currency": sub["currency"], "customer": sub["customer"],
@@ -42,13 +48,18 @@ func (f *Fake) payInvoice(sub, inv object, due int64) (func(), *apiError) {
 		}
 		pi = created
 		inv["payment_intent"] = pi["id"]
+		if unpaid {
+			holdInvoice(sub, inv, pi, "past_due")
+		}
 	}
 	pm := f.subscriptionPayer(sub)
 	return func() {
 		if pi != nil {
-			if _, err := f.confirmIntent(pi["id"].(string), map[string]any{"payment_method": pm}); err == nil {
-				inv["charge"] = f.data.Objects[pi["id"].(string)]["latest_charge"]
+			f.confirmIntent(pi["id"].(string), map[string]any{"payment_method": pm})
+			if pi["status"] != "succeeded" {
+				return
 			}
+			inv["charge"] = pi["latest_charge"]
 		}
 		f.emit("invoice.paid", inv)
 		f.emit("invoice.payment_succeeded", inv)
@@ -226,10 +237,12 @@ func (f *Fake) checkTrialEnd(sub object, p map[string]any) (func() (func(), *api
 	if v == "now" {
 		amount := f.subscriptionAmount(sub)
 		due := amount - couponAmount(mapParam(mapParam(sub, "discount"), "coupon"), amount)
-		if err := f.checkPayer(sub, due); err != nil {
+		unpaid, err := f.checkPayer(sub, p, due)
+		if err != nil {
 			return nil, err
 		}
 		return func() (func(), *apiError) {
+			f.noteFlexibleBilling(sub)
 			start := f.clock().UTC()
 			end := addInterval(start, interval, count)
 			f.setPeriod(sub, start.Unix(), end.Unix())
@@ -237,7 +250,7 @@ func (f *Fake) checkTrialEnd(sub object, p map[string]any) (func() (func(), *api
 			inv := f.newInvoice(sub, due, start.Unix(), end.Unix())
 			inv["billing_reason"] = "subscription_update"
 			sub["latest_invoice"] = inv["id"]
-			return f.payInvoice(sub, inv, due)
+			return f.payInvoice(sub, inv, due, unpaid)
 		}, nil
 	}
 	at, isInt := integer(v)
@@ -281,23 +294,15 @@ func (f *Fake) setPeriod(sub object, start, end int64) {
 }
 
 func (f *Fake) checkSubscriptionCoupon(sub object, p map[string]any) (func(), *apiError) {
-	v, ok := p["coupon"]
-	if !ok {
-		return nil, nil
-	}
-	id, _ := v.(string)
-	if id == "" {
-		return func() { sub["discount"], sub["discounts"] = nil, []any{} }, nil
-	}
-	c, err := f.ref("coupon", id, "coupon")
-	if err != nil {
+	c, given, err := f.subscriptionCoupon(p)
+	if err != nil || !given {
 		return nil, err
 	}
-	if !f.couponValid(c) {
-		return nil, fail(400, "invalid_request_error", "coupon_expired", "coupon", "This coupon is no longer valid.")
+	if c == nil {
+		return func() { sub["discount"], sub["discounts"] = nil, []any{} }, nil
 	}
-	if c["currency"] != nil && c["currency"] != sub["currency"] {
-		return nil, fail(400, "invalid_request_error", "", "coupon", "Coupon and subscription must have the same currency.")
+	if err := couponCurrency(c, sub["currency"]); err != nil {
+		return nil, err
 	}
 	return func() {
 		d := f.newDiscount(c, fmt.Sprint(sub["customer"]), sub["id"].(string))

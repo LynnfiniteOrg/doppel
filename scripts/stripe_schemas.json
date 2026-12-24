@@ -1,0 +1,177 @@
+{
+ "2020-08-27": {
+  "commit": "eb6acd7da71782e1890c0018ff07b622e6b8e8f6",
+  "path": "openapi/spec3.json",
+  "sha256": "9a5a33e4ee1c96cbd9f6c6231b81bc282abbfc544b75613066a40f3f7b51a489"
+ },
+ "2022-08-01": {
+  "commit": "da4ef11c8691eb41e6b2a8d86c13343a973633e4",
+  "path": "openapi/spec3.json",
+  "sha256": "b3cc0093e33c24deca89483353bd35f0bd98b0201791115c593bc9d898eacafd"
+ },
+ "2022-11-15": {
+  "commit": "a1e2bbd3fdc47d78f13c9eab12a9390c8ceafe49",
+  "path": "openapi/spec3.json",
+  "sha256": "f51db9eab36509ff44d762226636f4d0060841ff9e803d119382737d01c17f83"
+ },
+ "2023-08-16": {
+  "commit": "72a4af383c5689b6ded338fdc36a86abfe32de67",
+  "path": "openapi/spec3.json",
+  "sha256": "4c183ee902624fd2d161e3ed8bb5e42ea680c07606b99e6f3520a922ac4e2719"
+ },
+ "2023-10-16": {
+  "commit": "516eaa9733d281c671f9d46a56f82714a3d7c55b",
+  "path": "openapi/spec3.json",
+  "sha256": "409265f12bae41ed434000698e106e4a2aa61413c0058cb524b414d34df0266c"
+ },
+ "2024-04-10": {
+  "commit": "167690e89aae6261fdba2880be17909b8712df9b",
+  "path": "openapi/spec3.json",
+  "sha256": "99b7dcd9c9417b2b0a8e85edffdecbc750b99d5765b53272770a148fc5d8d10c"
+ },
+ "2024-06-20": {
+  "commit": "5b109bff953a60ed3e50bd797dfeddb3e7dafe92",
+  "path": "openapi/spec3.json",
+  "sha256": "89c6bac0ef106b45c548f9a1084c285d509362f3ed2891e8728f0abc4d435d7e"
+ },
+ "2024-09-30.acacia": {
+  "commit": "16014e560d26b8f426612bf3d2bb1de977795efd",
+  "path": "openapi/spec3.json",
+  "sha256": "0bcd6e41aa90ef35335c8a4484afcb512d3fdd6666c30cde37d2d8721cb80a3a"
+ },
+ "2024-10-28.acacia": {
+  "commit": "90562cb4a4974c272f4f063c92e7f901e99c1775",
+  "path": "openapi/spec3.json",
+  "sha256": "960f3b8effd57d21232d6e2a3c13f819be9815b9a408dcbba0f0d848a68ad7b5"
+ },
+ "2024-11-20.acacia": {
+  "commit": "7ad98dc0f5a62a726cc5cc15cd98af6ffca2ee9e",
+  "path": "openapi/spec3.json",
+  "sha256": "e970df54dcb94a3c0f232a5daf56cdb0a0bafb5ae04352978c04938a83b954f2"
+ },
+ "2024-12-18.acacia": {
+  "commit": "f0a1a3ef6a1f0deb7ddeb7ff8a65d36283477c5a",
+  "path": "openapi/spec3.json",
+  "sha256": "46de54073359ee0a38e7fb37ea7582d503defd5b45465a8eb812bb104670e3f9"
+ },
+ "2025-01-27.acacia": {
+  "commit": "d157c2e946b078c996be4bee7411b12d45f89c19",
+  "path": "openapi/spec3.json",
+  "sha256": "b8a91ebdacb7fc8b8717c837b1ff0a7f48f7146084124f8be479fc9010015dd8"
+ },
+ "2025-02-24.acacia": {
+  "commit": "5a411d0d1e527229cdb4d6633197ab8009899ce6",
+  "path": "openapi/spec3.json",
+  "sha256": "1199cc3c55746cb73b7be5c67b6e41f9b30b6ac428ca6c6d5ac904fa0f7b6acd"
+ },
+ "2025-03-31.basil": {
+  "commit": "072fe51d85959b0ca71c1296b32725c14a78f4a8",
+  "path": "openapi/spec3.json",
+  "sha256": "5582327458972d9128a7a5f6e824d5fec72c1b934c6b5972b7e6e3e4ed1bbfaa"
+ },
+ "2025-04-30.basil": {
+  "commit": "46e685e34c4fc7f56e8696936db2554e0c5b0fc1",
+  "path": "openapi/spec3.json",
+  "sha256": "9a22ca25ad2f2f92499bf0d7a2af780dcac3c9e1801d2ebfc1a16b6e6ec1c7da"
+ },
+ "2025-05-28.basil": {
+  "commit": "6c7b45018fdeb279042e6f74c5141efe1e90b3d6",
+  "path": "openapi/spec3.json",
+  "sha256": "2df8ec106d35fe6f0a9695a4b0ac4033cc63ec8ac3f49108fa6ba83a029eaae8"
+ },
+ "2025-06-30.basil": {
+  "commit": "1729cb1360263b054abb3c5146548630a86fb68c",
+  "path": "openapi/spec3.json",
+  "sha256": "c55f77e7fe6a49149b4318c58191d22eed77f7c62650bd8a8db174dfe6b8ed1f"
+ },
+ "2025-07-30.basil": {
+  "commit": "805a9b8cc62f35d2673b28c34ca5fa27d0650b8b",
+  "path": "openapi/spec3.json",
+  "sha256": "c4dc6dbe947e8e9987bb305ba304e6872f5566fcf5c8ea78c28cf5ebd4017e7d"
+ },
+ "2025-08-27.basil": {
+  "commit": "62fbe0713198e910b8843f70fdcd351be3ec979c",
+  "path": "openapi/spec3.json",
+  "sha256": "7b79777e9bbdf01a378bdf2747833f6b0982f8af945a21eb76f70ab584bdda42"
+ },
+ "2025-09-30.clover": {
+  "commit": "053c4b35b25fdb4b8f2afa4294a046026715f820",
+  "path": "openapi/spec3.json",
+  "sha256": "20e0363d60832a0a77795736c124f997b4b24804a4bee14c3dc1b21ab4a058fd"
+ },
+ "2025-10-29.clover": {
+  "commit": "260f91c74e44bcd2a819bac9428f6c9e57360105",
+  "path": "openapi/spec3.json",
+  "sha256": "4f9b7631e3070845f9ed9febb9984c044b7141e07532d88b1d07c2b5f0e89495"
+ },
+ "2025-11-17.clover": {
+  "commit": "8820133ae30a4b968ea20d803c51f639ab5461c6",
+  "path": "openapi/spec3.json",
+  "sha256": "50bcf1f9e61e94e4d2555c79622460f927518eb7825f2f320369cdcef3a29856"
+ },
+ "2025-12-15.clover": {
+  "commit": "ed93b94259c55782b8b04e01f4ffdaa2872e9bcd",
+  "path": "openapi/spec3.json",
+  "sha256": "f83e93720259f3ab3f20136afafa457145bf4c59e9a7497e5ed0815adf3f7860"
+ },
+ "2026-01-28.clover": {
+  "commit": "d0f9e4c144d0927877afa13586f6efc78da5b0fc",
+  "path": "latest/openapi.spec3.json",
+  "sha256": "5565665ef30a61da90b70b0af40215ef82a88a0fda1913df8c795c3936c5bc2e"
+ },
+ "2026-02-25.clover": {
+  "commit": "d608561910d9b3a8c36da7bb503a51d8c201618f",
+  "path": "latest/openapi.spec3.json",
+  "sha256": "9e73797a7863005fbd8aebb56e999517182a426fbb8974845732ba3e40888f8e"
+ },
+ "2026-03-25.dahlia": {
+  "commit": "5146460c7a0c6dfcf9d4c92d1b0abab58719c6ff",
+  "path": "latest/openapi.spec3.json",
+  "sha256": "1d741f34b58702290268d910d8842ef111f60b186c9ece3af4a31c82d6f31e3d"
+ },
+ "2026-04-22.dahlia": {
+  "commit": "0ed1633f1840f4d46b6b7d938a5b8c8662924495",
+  "path": "latest/openapi.spec3.json",
+  "sha256": "1cc007b65dc8adb11c5f922efdfac17795eea7f98d98dfb6e64b27576966be01"
+ },
+ "2026-05-27.dahlia": {
+  "commit": "eebb74e2089c37baf2d3ccf322e7a30927dd4abf",
+  "path": "latest/openapi.spec3.json",
+  "sha256": "f00242857c84b56ec6cfab86cbb487b7a84611bc447bc2cbd56e1dac7f86fabe"
+ },
+ "2026-06-24.dahlia": {
+  "commit": "a2de9917ac9c7be3ba11abd5151b5c2df3add59e",
+  "path": "latest/openapi.spec3.json",
+  "sha256": "7ea610cb020aca3f8e7cd7a93ffcc19584553c50d70561ac3394eb1360e26af0"
+ },
+ "2026-07-29.dahlia": {
+  "commit": "19be337d65af244fed355eaeb144de6dbeea82f1",
+  "path": "latest/openapi.spec3.json",
+  "sha256": "6f3623aece40493eec2f5e3e631219f8c6bffa4f477e3807a4bf785ad377f237"
+ },
+ "2026-08-26.dahlia": {
+  "commit": "9ac29c7795ab21c7711b4bc25bb2dd739552a5fa",
+  "path": "latest/openapi.spec3.json",
+  "sha256": "2c31317cdff103e4495b5b3501004d9ddc0af61f43b0ab819e2db392eef008f6"
+ },
+ "2026-09-30.endive": {
+  "commit": "969d8c308ea65b6dbdef4b6b4a71904027a010b8",
+  "path": "latest/openapi.spec3.json",
+  "sha256": "9119e72c7ff8ad142e94f7efa9cf49d8e6eec69df3592e17e8fba15099726ed7"
+ },
+ "2026-10-28.endive": {
+  "commit": "51610f5f061c9723730582a7638b8cc0e646640d",
+  "path": "latest/openapi.spec3.json",
+  "sha256": "27e7f9681bfe4423708023338fd14096600581718fc2e15efd0d946d6a522c25"
+ },
+ "2026-11-18.endive": {
+  "commit": "0f6d4dfafe157c10df393ce8a27d00b186ab3955",
+  "path": "latest/openapi.spec3.json",
+  "sha256": "e1fd0c9ed163b6ec53594ac30d60b251d7cef5a0ee911760bc89cdceafbe227b"
+ },
+ "2026-12-16.endive": {
+  "commit": "900f92cf551018fb93f1151eb710e43f2442c529",
+  "path": "latest/openapi.spec3.json",
+  "sha256": "7f66515eac9a601c2f225668e855618191ee680aee6a711c33dfeed5e5b62777"
+ }
+}

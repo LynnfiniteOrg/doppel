@@ -17,6 +17,8 @@ def stripe_create_payment_intent(order_id: str, amount_cents: int) -> Dict[str, 
             "currency": "usd",
             "confirm": "true",
             "payment_method": "pm_card_visa",
+            "automatic_payment_methods[enabled]": "true",
+            "automatic_payment_methods[allow_redirects]": "never",
             "metadata[order_id]": order_id,
         }
     ).encode("utf-8")

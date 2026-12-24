@@ -87,7 +87,7 @@ func (f *Fake) chargeConnect(pi, charge object) {
 	if td == nil && !hasFee && obo == "" {
 		return
 	}
-	amount := jsonInt(charge["amount"])
+	amount := capturedAmount(charge)
 	group, _ := pi["transfer_group"].(string)
 	if td != nil && group == "" {
 		group = "group_" + pi["id"].(string)
@@ -103,7 +103,7 @@ func (f *Fake) chargeConnect(pi, charge object) {
 		dest := td["destination"].(string)
 		sent := amount
 		if n, ok := integer(td["amount"]); ok {
-			sent = n
+			sent = min(n, amount)
 		}
 		charge["transfer_data"] = object{"destination": dest, "amount": td["amount"]}
 		transfer = f.newTransfer(sent, charge["currency"].(string), dest, charge["id"].(string), group, object{}, nil)
@@ -114,7 +114,7 @@ func (f *Fake) chargeConnect(pi, charge object) {
 		if td != nil {
 			account = td["destination"].(string)
 		}
-		fee = f.newApplicationFee(jsonInt(pi["application_fee_amount"]), charge, account)
+		fee = f.newApplicationFee(min(jsonInt(pi["application_fee_amount"]), amount), charge, account)
 		charge["application_fee"], charge["application_fee_amount"] = fee["id"], fee["amount"]
 	}
 	if transfer != nil {
@@ -123,6 +123,13 @@ func (f *Fake) chargeConnect(pi, charge object) {
 	if fee != nil {
 		f.emit("application_fee.created", fee)
 	}
+}
+
+func capturedAmount(charge object) int64 {
+	if n, ok := integer(charge["amount_captured"]); ok {
+		return n
+	}
+	return jsonInt(charge["amount"])
 }
 
 func (f *Fake) refundConnect(charge object, p map[string]any) (func(amount int64), *apiError) {
@@ -142,7 +149,7 @@ func (f *Fake) refundConnect(charge object, p map[string]any) (func(amount int64
 	if refundFee && feeID == "" {
 		return nil, fail(400, "invalid_request_error", "", "refund_application_fee", fmt.Sprintf("Charge %s has no application fee to refund.", charge["id"]))
 	}
-	total := jsonInt(charge["amount"])
+	total := capturedAmount(charge)
 	return func(amount int64) {
 		if reverse {
 			tr := f.data.Objects[trID]
@@ -391,14 +398,14 @@ func (f *Fake) updateMoney(kind, id string, p map[string]any, s spec, event stri
 	if err := check(p, s); err != nil {
 		return nil, err
 	}
-	before := f.render(obj)
+	before := f.views(obj)
 	if d, ok := p["description"]; ok {
 		obj["description"] = nullable(fmt.Sprint(d))
 	}
 	mergeMetadata(obj, p)
 	if event != "" {
-		if previous := changed(before, f.render(obj)); len(previous) > 0 {
-			f.emitChange(event, obj, previous)
+		if f.changedSince(before, obj) {
+			f.emitChange(event, obj, before)
 		}
 	}
 	return obj, nil
@@ -432,12 +439,7 @@ func (f *Fake) listChildren(parentKind, parent, prefix, kind, field, suffix stri
 }
 
 func (f *Fake) children(prefix, kind, field, parent, url string) object {
-	var items []object
-	for _, o := range f.allOfKind(prefix, kind) {
-		if o[field] == parent {
-			items = append(items, o)
-		}
-	}
+	items := f.byField(prefix, kind, field)[parent]
 	l, _ := list(url, items, map[string]any{"limit": "10"})
 	l["total_count"] = int64(len(items))
 	return f.render(l)
@@ -466,7 +468,7 @@ func (f *Fake) balance() object {
 		switch o["object"] {
 		case "charge":
 			if f.ownerOf(o) == me && o["status"] == "succeeded" {
-				add(o["currency"], jsonInt(o["amount"])-jsonInt(o["amount_refunded"]))
+				add(o["currency"], capturedAmount(o)-jsonInt(o["amount_refunded"])+jsonInt(o[releasedKey]))
 			}
 		case "transfer":
 			net := jsonInt(o["amount"]) - jsonInt(o["amount_reversed"])

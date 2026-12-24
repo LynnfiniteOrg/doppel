@@ -112,6 +112,7 @@ func (f *Fake) deleteCoupon(id string, p object) (object, *apiError) {
 		return nil, err
 	}
 	delete(f.data.Objects, id)
+	f.markCouponDeleted(id)
 	return object{"id": id, "object": "coupon", "deleted": true}, nil
 }
 

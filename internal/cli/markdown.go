@@ -351,7 +351,7 @@ func markdownSectionsAtWithExtras(w io.Writer, r *diff.Report, summary *diff.Sum
 		markdownExpectations(w, r.Expectations, h)
 		if coverage != nil && !coverage.Empty() {
 			markdownCoverage(w, coverage, h)
-			if len(r.Noise) > 0 || len(r.Warnings) > 0 {
+			if len(r.Noise) > 0 || len(r.Warnings) > 0 || len(r.Notes) > 0 {
 				fmt.Fprintln(w)
 			}
 		}
@@ -437,12 +437,12 @@ func markdownSectionsAtWithExtras(w io.Writer, r *diff.Report, summary *diff.Sum
 			if it.Change == "only_in_b" {
 				label = "Added in branch: " + s.label(it.B)
 			}
-			markdownDetailsWithDiffs(w, label+diff.ClockNote(it.Clock), it)
+			markdownDetailsWithDiffs(w, label+diff.NotSentNote(it.A, it.B)+diff.ClockNote(it.Clock), it)
 		}
 	}
 	if coverage != nil && !coverage.Empty() {
 		markdownCoverage(w, coverage, h)
-		if len(r.Noise) > 0 || len(r.Warnings) > 0 {
+		if len(r.Noise) > 0 || len(r.Warnings) > 0 || len(r.Notes) > 0 {
 			fmt.Fprintln(w)
 		}
 	}
@@ -523,6 +523,13 @@ func markdownNotes(w io.Writer, r *diff.Report, h string) {
 	if len(r.Noise) > 0 {
 		fmt.Fprintf(w, "%s Ignored noise\n\n", h)
 		markdownDetails(w, "Fields differing in the control run", r.Noise)
+	}
+	if len(r.Notes) > 0 {
+		fmt.Fprintf(w, "%s Notes\n\n", h)
+		for _, note := range r.Notes {
+			fmt.Fprintf(w, "- %s\n", mdText(note))
+		}
+		fmt.Fprintln(w)
 	}
 	if len(r.Warnings) > 0 {
 		fmt.Fprintf(w, "%s Warnings\n\n", h)

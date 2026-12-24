@@ -344,7 +344,7 @@ func TestConnectStripeAccount(t *testing.T) {
 	}
 
 	pi := c.okAs(a, "POST", "/v1/payment_intents", "amount", "2000", "currency", "usd", "customer", id,
-		"payment_method", "pm_card_visa", "confirm", "true", "application_fee_amount", "150")
+		"payment_method", "pm_card_visa", "confirm", "true", "allowed_payment_method_types[0]", "card", "application_fee_amount", "150")
 	if pi["status"] != "succeeded" || pi["application_fee_amount"] != 150.0 {
 		t.Fatalf("direct charge: %v", pi)
 	}
@@ -379,7 +379,7 @@ func TestConnectDestinationCharges(t *testing.T) {
 		t.Fatalf("intent: %v", pi)
 	}
 	c.fails(400, "", "POST", "/v1/payment_intents/"+pi["id"].(string), "application_fee_amount", "200")
-	pi = c.ok("POST", "/v1/payment_intents/"+pi["id"].(string)+"/confirm", "payment_method", "pm_card_visa")
+	pi = c.ok("POST", "/v1/payment_intents/"+pi["id"].(string)+"/confirm", "payment_method", "pm_card_visa", "return_url", "http://x")
 	ch := c.ok("GET", "/v1/charges/"+pi["latest_charge"].(string), "expand[0]", "transfer")
 	tr := ch["transfer"].(map[string]any)
 	if tr["object"] != "transfer" || tr["amount"] != 1000.0 || tr["destination"] != seller || tr["source_transaction"] != ch["id"] ||
@@ -408,7 +408,7 @@ func TestConnectDestinationCharges(t *testing.T) {
 	if bal := c.okAs(seller, "GET", "/v1/balance"); bal["available"].([]any)[0].(map[string]any)["amount"] != 450.0 {
 		t.Fatalf("seller's balance after the refund: %v", bal)
 	}
-	plain := c.ok("POST", "/v1/payment_intents", "amount", "300", "currency", "usd", "payment_method", "pm_card_visa", "confirm", "true")
+	plain := c.ok("POST", "/v1/payment_intents", "amount", "300", "currency", "usd", "payment_method", "pm_card_visa", "confirm", "true", "allowed_payment_method_types[0]", "card")
 	c.fails(400, "", "POST", "/v1/refunds", "payment_intent", plain["id"].(string), "reverse_transfer", "true")
 
 	s := c.ok("POST", "/v1/checkout/sessions", "mode", "payment", "success_url", "https://market.example/paid",
@@ -483,7 +483,7 @@ func TestConnectTransfers(t *testing.T) {
 		"/webhooks/stripe transfer.reversed")
 
 	pi := c.ok("POST", "/v1/payment_intents", "amount", "1000", "currency", "usd", "transfer_data[destination]", seller,
-		"application_fee_amount", "100", "payment_method", "pm_card_visa", "confirm", "true")
+		"application_fee_amount", "100", "payment_method", "pm_card_visa", "confirm", "true", "allowed_payment_method_types[0]", "card")
 	fee := c.ok("GET", "/v1/charges/"+pi["latest_charge"].(string))["application_fee"].(string)
 	fr := c.ok("POST", "/v1/application_fees/"+fee+"/refunds", "amount", "30")
 	if fr["object"] != "fee_refund" || fr["fee"] != fee || fr["amount"] != 30.0 {
@@ -579,7 +579,7 @@ func TestConnectWebhookEndpoints(t *testing.T) {
 		"type", "account_onboarding", "return_url", "https://market.example/return")
 	c.visit(link["url"].(string))
 	c.ok("POST", "/v1/payment_intents", "amount", "500", "currency", "usd", "transfer_data[destination]", seller,
-		"payment_method", "pm_card_visa", "confirm", "true")
+		"payment_method", "pm_card_visa", "confirm", "true", "allowed_payment_method_types[0]", "card")
 	got := c.take()
 	want := []string{"/hooks/connect account.updated acct_doppel00000000000002",
 		"/hooks/platform payment_intent.succeeded", "/hooks/platform transfer.created"}

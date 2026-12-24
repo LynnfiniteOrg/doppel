@@ -28,7 +28,7 @@ func compact(v any) string {
 
 func findingLabel(f diff.Finding) string {
 	clock, _ := f.Difference["clock"].(string)
-	return findingText(f) + diff.ClockNote(clock)
+	return findingText(f) + notSentNote(f.Difference["a"], f.Difference["b"]) + diff.ClockNote(clock)
 }
 
 func findingText(f diff.Finding) string {
@@ -241,11 +241,11 @@ func renderDiffWithSummary(w io.Writer, r *diff.Report, summary *diff.Summary) {
 		for _, it := range section.items {
 			switch it.Change {
 			case "only_in_a":
-				fmt.Fprintf(w, "  only in %s: %s%s\n", r.A, section.label(it.A), diff.ClockNote(it.Clock))
+				fmt.Fprintf(w, "  only in %s: %s%s\n", r.A, section.label(it.A)+notSentNote(it.A, it.B), diff.ClockNote(it.Clock))
 			case "only_in_b":
-				fmt.Fprintf(w, "  only in %s: %s%s\n", r.B, section.label(it.B), diff.ClockNote(it.Clock))
+				fmt.Fprintf(w, "  only in %s: %s%s\n", r.B, section.label(it.B)+notSentNote(it.A, it.B), diff.ClockNote(it.Clock))
 			default:
-				fmt.Fprintf(w, "  changed: %s%s\n", section.label(it.A), diff.ClockNote(it.Clock))
+				fmt.Fprintf(w, "  changed: %s%s\n", section.label(it.A)+notSentNote(it.A, it.B), diff.ClockNote(it.Clock))
 				for _, f := range it.Fields {
 					writeFieldLines(w, fieldLines(f.Path, f.A, f.B, f.Text))
 				}
@@ -289,6 +289,9 @@ func writeFieldLines(w io.Writer, lines []string) {
 func renderNotes(w io.Writer, r *diff.Report) {
 	if len(r.Noise) > 0 {
 		fmt.Fprintf(w, "\nignored as noise (differs between %s and control %s):\n  %s\n", r.A, r.Control, strings.Join(r.Noise, "\n  "))
+	}
+	for _, note := range r.Notes {
+		fmt.Fprintf(w, "\nnote: %s\n", note)
 	}
 	for _, warning := range r.Warnings {
 		fmt.Fprintf(w, "\nwarning: %s\n", warning)
@@ -538,3 +541,5 @@ func emailLabel(v any) string {
 	m, _ := v.(map[string]any)
 	return fmt.Sprintf("to %s: %s", compact(m["to"]), compact(m["subject"]))
 }
+
+func notSentNote(a, b any) string { return terminalName(diff.NotSentNote(a, b)) }

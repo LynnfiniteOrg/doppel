@@ -402,7 +402,7 @@ func TestSavedReportWithExpectationsRoundTrips(t *testing.T) {
 func TestSavedReportsWithStalenessParse(t *testing.T) {
 	stale := `"stale":true,"stale_inputs":[{"kind":"file","name":"src/seed.ts","change":"changed"}]`
 	for name, data := range map[string]string{
-		"diff": `{"equal":true,` + stale + `,"warnings":["snapshot base is stale"]}`,
+		"diff": `{"equal":true,` + stale + `,"warnings":["snapshot base is stale"],"notes":["two versions"]}`,
 		"check": `{"changed":false,"snapshot":"base","snapshot_built":true,"snapshot_rebuilt_reason":"src/seed.ts changed",` + stale +
 			`,"warnings":["w"],"base":{"ok":true,"exit_code":0},"branch":{"ok":true,"exit_code":0},"diff":{"equal":true,"stale":"unknown"},"forks":[],"kept":false,"duration_ms":1}`,
 	} {

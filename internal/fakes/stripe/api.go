@@ -252,7 +252,7 @@ func list(url string, items []object, p map[string]any) (object, *apiError) {
 	for i, o := range page {
 		data[i] = o
 	}
-	return object{"object": "list", "data": data, "has_more": hasMore, "url": url}, nil
+	return object{"object": "list", "data": data, "has_more": hasMore, "url": url, listTotalKey: int64(len(items))}, nil
 }
 
 func (f *Fake) lookup(id string) (object, bool) {
@@ -262,12 +262,23 @@ func (f *Fake) lookup(id string) (object, bool) {
 	if strings.HasPrefix(id, "pm_card_") {
 		return f.testPaymentMethod(id, nil), true
 	}
+	if strings.HasPrefix(id, "di_") {
+		return f.findDiscount(id)
+	}
 	return nil, false
 }
 
 func (f *Fake) present(obj object, p map[string]any) (object, *apiError) {
+	defer f.onlyReading()()
 	out := f.render(obj)
 	for _, path := range strings_(p["expand"]) {
+		if path == "total_count" && obj["object"] == "list" {
+			if f.since(basil) {
+				return nil, fail(400, "invalid_request_error", "property_forbidden", "expand", "This property cannot be expanded because it is no longer available (total_count).")
+			}
+			out[path] = obj[listTotalKey]
+			continue
+		}
 		parts := strings.Split(path, ".")
 		if len(parts) > 4 {
 			return nil, fail(400, "invalid_request_error", "", "expand",
@@ -286,14 +297,13 @@ func notExpandable(path string) *apiError {
 
 func (f *Fake) expand(obj object, parts []string, path string) *apiError {
 	field := parts[0]
+	f.keepDeletedCoupon(obj, parts)
 	v, ok := obj[field]
 	if !ok {
-		if virtual := f.virtual(obj, field); virtual != nil {
-			obj[field] = virtual
-			v = virtual
-		} else {
+		if v, ok = f.virtual(obj, field); !ok {
 			return notExpandable(path)
 		}
+		obj[field] = v
 	}
 	switch x := v.(type) {
 	case nil:
@@ -318,6 +328,22 @@ func (f *Fake) expand(obj object, parts []string, path string) *apiError {
 		}
 		return f.expand(x, parts[1:], path)
 	case []any:
+		if field == "discounts" && obj["object"] != "checkout.session" {
+			for i, item := range x {
+				id, isID := item.(string)
+				if !isID {
+					continue
+				}
+				d, ok := f.lookup(id)
+				if !ok {
+					return notExpandable(path)
+				}
+				x[i] = f.render(d)
+			}
+			if len(parts) == 1 {
+				return nil
+			}
+		}
 		if len(parts) == 1 {
 			return notExpandable(path)
 		}
@@ -355,13 +381,28 @@ func copyValue(v any) any {
 
 const hidden = "_doppel_"
 
-func (f *Fake) render(obj object) object {
-	out := object{}
-	for k, v := range obj {
-		if !strings.HasPrefix(k, hidden) {
-			out[k] = copyValue(v)
+func visible(v any) any {
+	switch v := v.(type) {
+	case map[string]any:
+		out := make(map[string]any, len(v))
+		for k, x := range v {
+			if !strings.HasPrefix(k, hidden) {
+				out[k] = visible(x)
+			}
 		}
+		return out
+	case []any:
+		out := make([]any, len(v))
+		for i, x := range v {
+			out[i] = visible(x)
+		}
+		return out
 	}
+	return v
+}
+
+func (f *Fake) render(obj object) object {
+	out := visible(obj).(map[string]any)
 	switch out["object"] {
 	case "list", "search_result":
 		for i, item := range out["data"].([]any) {
@@ -392,6 +433,7 @@ func (f *Fake) render(obj object) object {
 		f.renderCustomer(out)
 	}
 	f.renderExtras(out)
+	f.reshape(out, obj)
 	return out
 }
 
@@ -403,7 +445,9 @@ func (f *Fake) renderItems(v any) {
 	items, _ := m["data"].([]any)
 	for _, item := range items {
 		if it, ok := item.(map[string]any); ok {
+			stored := copyValue(it).(object)
 			f.embedPrice(it)
+			f.reshape(it, stored)
 		}
 	}
 	m["total_count"] = int64(len(items))
@@ -420,36 +464,48 @@ func (f *Fake) embedPrice(item object) {
 	}
 	item["price"] = f.render(price)
 	if item["object"] == "subscription_item" || item["object"] == "line_item" {
-		item["plan"] = planOf(price)
+		item["plan"] = f.planOf(price)
 	}
 }
 
-func planOf(price object) any {
+func (f *Fake) planOf(price object) any {
 	rec, ok := price["recurring"].(map[string]any)
 	if !ok {
 		return nil
 	}
-	return object{
-		"id": price["id"], "object": "plan", "active": price["active"], "amount": price["unit_amount"],
+	plan := object{
+		"id": price["id"], "object": planShape, "active": price["active"], "amount": price["unit_amount"],
 		"amount_decimal": price["unit_amount_decimal"], "billing_scheme": "per_unit", "created": price["created"],
 		"currency": price["currency"], "interval": rec["interval"], "interval_count": rec["interval_count"],
 		"livemode": false, "metadata": copyValue(price["metadata"]), "nickname": price["nickname"],
 		"product": price["product"], "trial_period_days": rec["trial_period_days"], "usage_type": rec["usage_type"],
 		"aggregate_usage": nil, "meter": nil, "tiers_mode": nil, "transform_usage": nil,
 	}
+	f.reshape(plan, plan)
+	return plan
 }
 
-func (f *Fake) virtual(obj object, field string) any {
+func (f *Fake) virtual(obj object, field string) (any, bool) {
 	if obj["object"] == "checkout.session" && field == "line_items" {
 		stored := f.data.Objects[obj["id"].(string)]
 		items, _ := f.lineItems(stored)
 		l, _ := list("/v1/checkout/sessions/"+obj["id"].(string)+"/line_items", items, map[string]any{"limit": "100"})
-		return f.render(l)
+		return f.render(l), true
+	}
+	stored := f.data.Objects[str(obj, "id")]
+	switch {
+	case stored == nil:
+	case obj["object"] == "charge" && field == "refunds":
+		return f.refundsOf(str(obj, "id")), true
+	case obj["object"] == "invoice" && field == "payments" && f.shape() >= basil:
+		return f.invoicePayments(stored), true
+	case obj["object"] == "invoice" && field == "confirmation_secret" && f.shape() >= basil:
+		return f.confirmationSecret(stored), true
 	}
 	if obj["object"] == "customer" && field == "subscriptions" {
-		return f.customerSubscriptions(obj["id"].(string))
+		return f.customerSubscriptions(obj["id"].(string)), true
 	}
-	return nil
+	return nil, false
 }
 
 func jsonInt(v any) int64 {

@@ -8,6 +8,8 @@ import (
 	"sort"
 	"strings"
 	"time"
+
+	"github.com/LynnfiniteOrg/doppel/internal/ownfile"
 )
 
 type PruneResult struct {
@@ -114,6 +116,9 @@ const usedFile = "last_used"
 
 func (p *Project) touchFork(name string) {
 	path := filepath.Join(p.forkDir(name), usedFile)
+	if ownfile.Check(path) != nil {
+		return
+	}
 	now := time.Now()
 	if err := os.Chtimes(path, now, now); err != nil {
 		_ = os.WriteFile(path, nil, 0o644)
