@@ -19,6 +19,7 @@ import (
 	"github.com/LynnfiniteOrg/doppel/internal/clock"
 	"github.com/LynnfiniteOrg/doppel/internal/config"
 	"github.com/LynnfiniteOrg/doppel/internal/envvars"
+	"github.com/LynnfiniteOrg/doppel/internal/ownfile"
 	"github.com/LynnfiniteOrg/doppel/internal/proc"
 	"github.com/LynnfiniteOrg/doppel/internal/record"
 	"github.com/LynnfiniteOrg/doppel/internal/shim"
@@ -180,7 +181,7 @@ func (p *Project) stateEnv(c *config.Config, clk *clock.Clock) []string {
 }
 
 func runCommand(ctx context.Context, argv []string, dir string, env []string, logPath string, timeout time.Duration) error {
-	log, err := os.Create(logPath)
+	log, err := ownfile.Create(logPath)
 	if err != nil {
 		return err
 	}
@@ -268,7 +269,7 @@ func (p *Project) startApp(ctx context.Context, c *config.Config, role string, v
 	if err != nil {
 		return nil, err
 	}
-	log, err := os.Create(logPath)
+	log, err := ownfile.Create(logPath)
 	if err != nil {
 		return nil, err
 	}

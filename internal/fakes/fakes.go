@@ -9,6 +9,8 @@ import (
 	"maps"
 	"net/http"
 	"os"
+	"path"
+	"path/filepath"
 	"regexp"
 	"slices"
 	"strings"
@@ -16,6 +18,7 @@ import (
 	"time"
 
 	"github.com/LynnfiniteOrg/doppel/internal/certs"
+	"github.com/LynnfiniteOrg/doppel/internal/clone"
 	"github.com/LynnfiniteOrg/doppel/internal/fakes/fake"
 	"github.com/LynnfiniteOrg/doppel/internal/fakes/httpfake"
 	"github.com/LynnfiniteOrg/doppel/internal/fakes/webhook"
@@ -404,6 +407,7 @@ func RealHosts(c Configs) map[string][]string {
 }
 
 type Set struct {
+	dir     string
 	host    *fake.Host
 	running []fake.Instance
 	hooks   *webhook.Queue
@@ -416,7 +420,7 @@ func Start(c Configs, dir string, clock func() time.Time, rec *record.Recorder, 
 	if err := os.MkdirAll(dir, 0o755); err != nil {
 		return nil, err
 	}
-	s := &Set{env: map[string]string{}, hooks: webhook.New(act, gate), clock: clock}
+	s := &Set{dir: dir, env: map[string]string{}, hooks: webhook.New(act, gate), clock: clock}
 	hosts := fake.NewHosts(dir, clock, rec, act, s.hooks, recordHTTP)
 	s.host = hosts("")
 	routed := map[string]bool{}
@@ -485,8 +489,35 @@ func (s *Set) Close() error {
 	defer cancel()
 	errs := []error{s.host.StopServers(ctx)}
 	s.hooks.Close()
+	if err := noLinks(s.dir); err != nil {
+		return errors.Join(append(errs, err)...)
+	}
 	for _, f := range s.running {
 		errs = append(errs, f.Close())
 	}
 	return errors.Join(errs...)
+}
+
+func noLinks(dir string) error {
+	links, unlisted := []string{"."}, []string(nil)
+	info, err := os.Lstat(dir)
+	if err != nil {
+		return err
+	}
+	if !clone.IsLink(info.Mode()) {
+		found := clone.Look(dir)
+		links, unlisted = found.Links, found.Unlisted
+	}
+	name := func(rel string) string { return path.Join(filepath.Base(dir), filepath.ToSlash(rel)) }
+	for _, rel := range links {
+		target, err := os.Readlink(filepath.Join(dir, rel))
+		if err != nil {
+			return err
+		}
+		return &clone.LinkError{Link: name(rel), Target: target, Final: filepath.Clean(target)}
+	}
+	if len(unlisted) > 0 {
+		return fmt.Errorf("doppel can't list its own folder %s, so it didn't save the fakes", name(unlisted[0]))
+	}
+	return nil
 }

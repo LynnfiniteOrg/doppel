@@ -26,6 +26,7 @@ import (
 	"github.com/LynnfiniteOrg/doppel/internal/files"
 	"github.com/LynnfiniteOrg/doppel/internal/inputs"
 	"github.com/LynnfiniteOrg/doppel/internal/outbound"
+	"github.com/LynnfiniteOrg/doppel/internal/ownfile"
 	"github.com/LynnfiniteOrg/doppel/internal/proxy"
 	"github.com/LynnfiniteOrg/doppel/internal/record"
 	"github.com/LynnfiniteOrg/doppel/internal/state"
@@ -174,6 +175,9 @@ type RunResult struct {
 
 	Warnings []string `json:"warnings,omitempty"`
 
+	OutsideLinks    []string `json:"outside_links,omitempty"`
+	UnlistedFolders []string `json:"unlisted_folders,omitempty"`
+
 	ticks     int64
 	step      time.Duration
 	unmatched []string
@@ -312,11 +316,31 @@ func (p *Project) runCoordinatedCached(ctx context.Context, forkName string, opt
 	if err != nil {
 		return nil, err
 	}
-	beforeBytes := dirBytes(fork.Path)
-	n := len(runs) + 1
-	dir := filepath.Join(fork.Path, "runs", fmt.Sprintf("%04d", n))
-	if err := os.MkdirAll(dir, 0o755); err != nil {
+	what, remedy := fmt.Sprintf("fork %q can't run", forkName), "Delete the fork and make a new one. If the link comes from snapshot.setup, change that to copy the data first."
+	if len(runs) > 0 {
+		if err := prepareForkFiles(fork.Path, snap.State, what, remedy); err != nil {
+			return nil, err
+		}
+	}
+	beforeBytes, links := dirBytesAndLinks(fork.Path)
+	if err := checkForkLinks(fork.Path, links, snap.State, what, remedy); err != nil {
 		return nil, err
+	}
+	n := 1
+	for _, run := range runs {
+		if number, err := strconv.Atoi(filepath.Base(run)); err == nil {
+			n = max(n, number+1)
+		}
+	}
+	dir := filepath.Join(fork.Path, "runs", fmt.Sprintf("%04d", n))
+	if err := os.MkdirAll(filepath.Dir(dir), 0o755); err != nil {
+		return nil, err
+	}
+	if err := ownfile.Check(dir); err != nil {
+		return nil, errorf(ErrOutsideLink, "fork %q can't run: %v. Delete the fork and make a new one.", forkName, err)
+	}
+	if err := os.Mkdir(dir, 0o755); err != nil {
+		return nil, fmt.Errorf("make a folder for the run: %w", err)
 	}
 	res := &RunResult{
 		Fork:         forkName,
@@ -352,7 +376,8 @@ func (p *Project) runCoordinatedCached(ctx context.Context, forkName string, opt
 	if p.isEphemeral(forkName) {
 		res.Dir = filepath.Join(p.forksRoot(), forkName, "runs", filepath.Base(dir))
 	}
-	afterBytes := dirBytes(fork.Path)
+	afterBytes, links := dirBytesAndLinks(fork.Path)
+	res.noteLinks(fork.Path, links)
 	res.Cost.DiskAfterBytes = afterBytes
 	res.Cost.DiskDeltaBytes = afterBytes - beforeBytes
 	res.Cost.PeakDiskBytes = max(res.Cost.PeakDiskBytes, beforeBytes, afterBytes)
@@ -413,7 +438,7 @@ func (p *Project) run(ctx context.Context, c *config.Config, snap SnapshotMeta, 
 	if err != nil {
 		return err
 	}
-	stateLog, err := os.Create(filepath.Join(res.Dir, "state.log"))
+	stateLog, err := ownfile.Create(filepath.Join(res.Dir, "state.log"))
 	if err != nil {
 		return err
 	}
@@ -500,6 +525,9 @@ func (p *Project) run(ctx context.Context, c *config.Config, snap SnapshotMeta, 
 				var derr error
 				afterTables, derr = dumpState(ctx, dumpAdapter, forkStateDir)
 				afterOK = derr == nil
+				if hasCode(derr, ErrOutsideLink) {
+					return derr
+				}
 			}
 		}
 	} else {
@@ -580,7 +608,7 @@ func (p *Project) runSession(ctx context.Context, c *config.Config, fork *ForkMe
 		return err
 	}
 	defer func() {
-		if ferr := fk.Close(); err == nil && ferr != nil {
+		if ferr := closeFakes(fk); err == nil && ferr != nil {
 			err = ferr
 		}
 	}()
@@ -653,6 +681,9 @@ func (p *Project) runSession(ctx context.Context, c *config.Config, fork *ForkMe
 			res.Cost.Timings.SetupMS = time.Since(setupStart).Milliseconds()
 		}
 		if err != nil {
+			return err
+		}
+		if err := prepareForkFiles(fork.Path, c.State, "after run.setup, the fork can't run", "Change run.setup to copy the data instead of linking to it."); err != nil {
 			return err
 		}
 	}

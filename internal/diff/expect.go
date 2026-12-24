@@ -616,7 +616,7 @@ func (e *Expectation) validateItem(m map[string]any) error {
 		}
 		v := object(m[side])
 		if e.Section == "emails" {
-			if err := onlyKeys(v, "from", "to", "cc", "bcc", "subject", "text", "html", "attachments", "headers", "tags", "scheduled_at", "reply_to"); err != nil {
+			if err := onlyKeys(v, "from", "to", "cc", "bcc", "not_sent_to", "subject", "text", "html", "attachments", "headers", "tags", "scheduled_at", "reply_to"); err != nil {
 				return err
 			}
 			to, _ := v["to"].([]any)
