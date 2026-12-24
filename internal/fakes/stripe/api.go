@@ -355,13 +355,28 @@ func copyValue(v any) any {
 
 const hidden = "_doppel_"
 
-func (f *Fake) render(obj object) object {
-	out := object{}
-	for k, v := range obj {
-		if !strings.HasPrefix(k, hidden) {
-			out[k] = copyValue(v)
+func visible(v any) any {
+	switch v := v.(type) {
+	case map[string]any:
+		out := make(map[string]any, len(v))
+		for k, x := range v {
+			if !strings.HasPrefix(k, hidden) {
+				out[k] = visible(x)
+			}
 		}
+		return out
+	case []any:
+		out := make([]any, len(v))
+		for i, x := range v {
+			out[i] = visible(x)
+		}
+		return out
 	}
+	return v
+}
+
+func (f *Fake) render(obj object) object {
+	out := visible(obj).(map[string]any)
 	switch out["object"] {
 	case "list", "search_result":
 		for i, item := range out["data"].([]any) {
@@ -392,6 +407,7 @@ func (f *Fake) render(obj object) object {
 		f.renderCustomer(out)
 	}
 	f.renderExtras(out)
+	f.downgrade(out, obj)
 	return out
 }
 
@@ -403,7 +419,9 @@ func (f *Fake) renderItems(v any) {
 	items, _ := m["data"].([]any)
 	for _, item := range items {
 		if it, ok := item.(map[string]any); ok {
+			stored := copyValue(it).(object)
 			f.embedPrice(it)
+			f.downgrade(it, stored)
 		}
 	}
 	m["total_count"] = int64(len(items))

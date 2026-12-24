@@ -98,6 +98,38 @@ func TestStripeBilling(t *testing.T) {
 	}
 }
 
+func TestStripeVersionUpgrade(t *testing.T) {
+	t.Parallel()
+	e := &env{t: t, b: backend{"sqlite", "doppel.billing.json"}, app: fixtureApp(t, "billing", "", "", ""), store: filepath.Join(t.TempDir(), "store")}
+	e.snapshot("base")
+	upgraded := func(options string) string {
+		return fixtureApp(t, "billing", "billing/server.mjs", "const stripe = stripeClient();", "const stripe = stripeClient("+options+");")
+	}
+	const note = "Stripe API version: "
+	for _, format := range []string{"--json", "--format=markdown", "--format=text"} {
+		text, code := e.checkText("--code", upgraded(`{ apiVersion: "2024-06-20" }`), format)
+		if code != 0 || !strings.Contains(text, note) || !strings.Contains(text, "before, 2024-06-20 after") {
+			t.Fatalf("%s: exit %d\n%s", format, code, text)
+		}
+	}
+	if out, code := e.checkText("--code", upgraded(""), "--format=text"); code != 0 || strings.Contains(out, note) {
+		t.Fatalf("the same version: exit %d\n%s", code, out)
+	}
+	bug := fixtureApp(t, "billing", "billing/server.mjs", `plus: "plus_monthly"`, `plus: "base_monthly"`)
+	server := filepath.Join(bug, "billing", "server.mjs")
+	b, err := os.ReadFile(server)
+	if err != nil {
+		t.Fatal(err)
+	}
+	b = []byte(strings.Replace(string(b), "const stripe = stripeClient();", `const stripe = stripeClient({ apiVersion: "2024-06-20" });`, 1))
+	if err := os.WriteFile(server, b, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if out, code := e.checkText("--code", bug, "--format=text"); code != 1 || !strings.Contains(out, note) {
+		t.Fatalf("an upgrade with a bug: exit %d\n%s", code, out)
+	}
+}
+
 func TestStripeBillingLegacy(t *testing.T) {
 	t.Parallel()
 	b := backend{"sqlite", "doppel.legacy.json"}

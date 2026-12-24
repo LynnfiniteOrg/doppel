@@ -40,14 +40,14 @@ type Fake struct {
 	idempotent       map[string]*idempotentResult
 	conn             connectRequest
 	connectWebhook   string
-	requestVersion   string
-	highestVersion   string
+	versions         versioning
 }
 
 type data struct {
-	Counters   map[string]int            `json:"counters"`
-	Objects    map[string]map[string]any `json:"objects"`
-	APIVersion string                    `json:"api_version,omitempty"`
+	Counters    map[string]int            `json:"counters"`
+	Objects     map[string]map[string]any `json:"objects"`
+	APIVersion  string                    `json:"api_version,omitempty"`
+	APIVersions []string                  `json:"api_versions,omitempty"`
 }
 
 type object = map[string]any
@@ -71,6 +71,7 @@ func New(file string, clock func() time.Time, rec *record.Recorder, act *record.
 	} else if !os.IsNotExist(err) {
 		return nil, err
 	}
+	f.loadVersions()
 	return f, nil
 }
 
@@ -98,9 +99,6 @@ func (f *Fake) baseURL() string {
 func (f *Fake) Close() error {
 	f.mu.Lock()
 	defer f.mu.Unlock()
-	if f.data.APIVersion == "" {
-		f.data.APIVersion = f.highestVersion
-	}
 	b, err := json.MarshalIndent(f.data, "", "  ")
 	if err != nil {
 		return err
@@ -187,9 +185,18 @@ func (f *Fake) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 	f.mu.Lock()
 	f.recorded = recorded
-	call.APIVersion = f.startRequest(r.Header.Get("Stripe-Version"))
-	acting, status, body, replayed := f.answerAs(r.Header.Get("Stripe-Account"), r.Header.Get("Authorization"), r.Method, r.URL.Path, params, key)
-	f.requestVersion = ""
+	version, warnings, refused := f.requestVersion(r.Header.Get("Stripe-Version"))
+	if refused != nil {
+		f.recorded = nil
+		f.mu.Unlock()
+		call.Status = refused.status
+		call.Response = record.Body("application/json", writeJSON(w, refused.status, refused.body))
+		f.rec.Add(call)
+		return
+	}
+	endRequest := f.beginRequest(version, strings.TrimSpace(r.Header.Get("Stripe-Version")) != "")
+	acting, status, body, newest, replayed := f.answerAs(r.Header.Get("Stripe-Account"), r.Header.Get("Authorization"), r.Method, r.URL.Path, params, key)
+	endRequest()
 	f.recorded = nil
 	f.mu.Unlock()
 	if acting != "" {
@@ -205,6 +212,7 @@ func (f *Fake) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	writeBody(w, status, body)
 	call.Status = status
 	call.Response = record.Body("application/json", body)
+	f.noteOnCall(&call, version, warnings, newest)
 	f.rec.Add(call)
 }
 
@@ -274,7 +282,11 @@ func unsupported(method, path string) *apiError {
 
 func (f *Fake) newID(prefix string) string {
 	f.data.Counters[prefix]++
-	return fmt.Sprintf("%s_doppel%014d", prefix, f.data.Counters[prefix])
+	id := fmt.Sprintf("%s_doppel%014d", prefix, f.data.Counters[prefix])
+	if f.versions.request.asked != "" {
+		f.versions.created = append(f.versions.created, id)
+	}
+	return id
 }
 
 func (f *Fake) now() int64 { return f.clock().Unix() }
@@ -499,14 +511,10 @@ func (f *Fake) emit(typ string, obj object) {
 	f.emitChange(typ, obj, nil)
 }
 
-func (f *Fake) emitChange(typ string, obj object, previous object) {
-	data := object{"object": f.render(obj)}
-	if previous != nil {
-		data["previous_attributes"] = previous
-	}
+func (f *Fake) emitChange(typ string, obj object, before views) {
 	event := object{
 		"id": f.newID("evt"), "object": "event", "api_version": nil, "created": f.now(),
-		"type": typ, "data": data, "livemode": false,
+		"type": typ, "livemode": false,
 		"request": object{"id": nil, "idempotency_key": nil},
 	}
 	account := f.eventAccount(obj)
@@ -517,16 +525,21 @@ func (f *Fake) emitChange(typ string, obj object, previous object) {
 	recipients := f.eventRecipients(typ, account)
 	event["pending_webhooks"] = len(recipients)
 	for _, recipient := range recipients {
-		event["api_version"] = f.eventAPIVersion(recipient.version)
-		payload, err := json.Marshal(event)
-		if err != nil {
-			return
+		version, from := f.eventVersion(recipient.version, obj)
+		event["api_version"] = version.asked
+		payload := f.eventPayload(event, obj, before, version.shape)
+		var newest []byte
+		if latest := latestVersion().shape; version.asked != latest {
+			event["api_version"] = latest
+			newest = f.eventPayload(event, obj, before, latest)
 		}
+		call := record.Call{Service: "stripe", Kind: record.Webhook, APIVersionFrom: from}
+		f.noteOnCall(&call, version, version.warnings(), newest)
 		f.hooks.Push(func() {
 			if recorded != nil {
 				<-recorded
 			}
-			f.deliverTo(payload, recipient.url, recipient.secret)
+			f.deliverTo(call, payload, recipient.url, recipient.secret)
 		})
 	}
 }
@@ -538,7 +551,7 @@ func Sign(payload []byte, secret string, t time.Time) string {
 	return fmt.Sprintf("t=%d,v1=%s", t.Unix(), hex.EncodeToString(mac.Sum(nil)))
 }
 
-func (f *Fake) deliverTo(payload []byte, url, secret string) {
+func (f *Fake) deliverTo(call record.Call, payload []byte, url, secret string) {
 	f.webhookMu.Lock()
 	client := &http.Client{Timeout: f.client.Timeout, Transport: f.client.Transport, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
 	f.webhookMu.Unlock()
@@ -549,7 +562,7 @@ func (f *Fake) deliverTo(payload []byte, url, secret string) {
 	if err != nil {
 		return
 	}
-	call := record.Call{Service: "stripe", Kind: record.Webhook, Method: "POST", Path: req.URL.Path, Request: record.Body("application/json", payload)}
+	call.Method, call.Path, call.Request = "POST", req.URL.Path, record.Body("application/json", payload)
 	req.Header.Set("Content-Type", "application/json; charset=utf-8")
 	req.Header.Set("User-Agent", "Stripe/1.0 (+https://stripe.com/docs/webhooks)")
 	req.Header.Set("Stripe-Signature", Sign(payload, secret, f.clock()))

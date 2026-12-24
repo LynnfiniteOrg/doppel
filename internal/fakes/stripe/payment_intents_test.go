@@ -385,7 +385,7 @@ func TestStateFromBeforeThesePaymentsStillOpens(t *testing.T) {
 	h.ok("POST", "/v1/subscriptions/"+sub["id"].(string), "trial_end", "now")
 	h.takeEvents()
 	h.paid("pm_card_visa")
-	if events := h.takeEvents(); len(events) != 0 && events[0]["api_version"] != newestAPIVersion {
+	if events := h.takeEvents(); len(events) != 0 && events[0]["api_version"] != unknownStateVersion {
 		t.Fatalf("event version: %v", events[0])
 	}
 }

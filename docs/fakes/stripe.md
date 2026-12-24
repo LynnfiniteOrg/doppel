@@ -2,7 +2,7 @@
 
 | | |
 |---|---|
-| Config | `fakes.stripe`: `webhook_path` (app webhook path; empty disables), `connect_webhook_path` (connected-account fallback path when no `connect` webhook endpoint is registered; empty drops), `real_hosts` (default `true`). |
+| Config | `fakes.stripe`: `webhook_path` (app webhook path; empty disables), `connect_webhook_path` (connected-account fallback path when no `connect` webhook endpoint is registered; empty drops), `api_version` (your Stripe account's default [API version](#api-versions)), `real_hosts` (default `true`). |
 | Variables | `DOPPEL_FAKE_STRIPE_URL`, `DOPPEL_FAKE_STRIPE_WEBHOOK_SECRET`. |
 | Real hosts | `api.stripe.com` (API) and `connect.stripe.com` (`/oauth/authorize`, `/express/oauth/authorize`, `/oauth/token`, `/oauth/deauthorize`) over HTTPS ([real host names](../config.md#real-host-names)). Wrong host returns `404`; `DOPPEL_FAKE_STRIPE_URL` serves all paths. |
 | Recordings | Service `stripe` (API calls, webhooks, hosted-page visits). Address `doppel-fake-stripe`. |
@@ -33,12 +33,42 @@ Any `Bearer` or `Basic` key works (`Authorization` missing/invalid returns `401`
 | Checkout Sessions | `create` (`payment`, `subscription`, `setup`; `line_items` or legacy `subscription_data[items][0][plan]`), `retrieve`, `list` (`customer`, `payment_intent`, `subscription`, `status`), `line_items`, `expire` |
 | Subscriptions, invoices | Subs: `create`, `retrieve`, `update` (`items` + `proration_behavior`, `cancel_at_period_end`, `default_payment_method`, `metadata`, `cancellation_details`, `description`, `trial_end` `now` or future timestamp, `coupon` or `""`), `cancel` (`DELETE`), `list` (`customer`, `price`, `status`; canceled excluded unless `canceled`/`ended`/`all`); Invoices: `retrieve`, `list` (`customer`, `subscription`, `status`) |
 | Coupons | `create` (`id`, `name`, `duration`, `duration_in_months`, `percent_off`/`amount_off`+`currency`, `max_redemptions`, `redeem_by`, `metadata`), `retrieve`, `delete` |
-| Webhook endpoints | `create` (`url`, `enabled_events`, `api_version` (any `YYYY-MM-DD` or `YYYY-MM-DD.release`), `connect`, `description`, `metadata`), `retrieve`, `update` (`disabled`), `delete`, `list` |
+| Webhook endpoints | `create` (`url`, `enabled_events`, `api_version` (a [supported version](#api-versions)), `connect`, `description`, `metadata`), `retrieve`, `update` (`disabled`), `delete`, `list` |
 | Connect | `accounts`, `capabilities`, `account_links`, `account_sessions`, `login_links`, `transfers`+`reversals`, `application_fees`+`refunds`, `balance`, `GET /v1/account`, OAuth, `Stripe-Account` |
 | Customer portal | `configurations` (`create`, `retrieve`, `update`, `list`; defaults populated), `sessions` (`create`) |
 
 - **Lists & expand:** Lists return newest first (`limit` 1–100 default 10, `starting_after`, `ending_before`). `expand[]` resolves IDs up to 4 levels (incl. session `line_items` and non-canceled customer `subscriptions` with `total_count`). Subscription items and invoice lines embed `price` and legacy `plan`; invoices carry both `subscription` and `parent.subscription_details.subscription`.
 - **Errors & idempotency:** Unimplemented routes return `404`; unknown/unsupported params return `400`, except legacy payment endpoints (`customers` create, `payment_intents`, `refunds` create) which ignore unknown params. `Idempotency-Key` on `POST` replays matching `(method, path, params)` with `Idempotent-Replayed: true` within the current run only (`400 idempotency_error` on mismatch; 4xx validation errors except `402` are not cached).
+
+## API versions
+
+The fake supports the 35 versions that Stripe's official SDKs have sent since 2020: `2020-08-27`, and every version from `2022-08-01` to `2026-12-16.endive`, without previews. Answers don't change shape by version yet: every version gets the newest one.
+
+| `Stripe-Version` | Answered as |
+|---|---|
+| A supported version | That version |
+| A later month of the newest line, such as `2027-01-28.endive` | `2026-12-16.endive`, with a warning. Stripe promises no breaking changes within a line. |
+| Anything after `;`, such as `2024-06-20;some_beta=v1` | The version before the `;`, with a warning |
+| A preview, a newer line, or a version Stripe released before `2020-08-27` | `400`, doppel's fake Stripe does not support it |
+| Not a Stripe version | `400`, Invalid Stripe API version |
+| None | `fakes.stripe.api_version`, else the version saved in the snapshot. If neither is known, `2026-12-16.endive`, or `2024-06-20` if the snapshot has Stripe objects, with a warning. |
+
+**Webhooks** use the first of these that is known:
+
+1. The `api_version` the endpoint was created with.
+2. `fakes.stripe.api_version` in that checkout's `doppel.json`.
+3. The version saved in the snapshot: the newest `Stripe-Version` the app sent while it was made. A later run doesn't change it.
+4. The `Stripe-Version` of the call that caused the event. For a hosted page, it's the version of the call that created the page.
+
+As on real Stripe, upgrading the SDK doesn't upgrade the webhook endpoint, and some SDKs then refuse its events. To test an upgrade of both, set `api_version` to the new version in the branch's `doppel.json`:
+
+```json
+{ "fakes": { "stripe": { "webhook_path": "/webhooks/stripe", "api_version": "2026-12-16.endive" } } }
+```
+
+If the app sends two versions and `api_version` isn't set, a warning names both, because on real Stripe all webhooks without a version of their own use your account's.
+
+**Comparing versions:** `check` and `diff` pair each call and event with its counterpart on the other side. If the two have different versions, they are compared in the newest shape, so an upgrade alone counts as the same behavior. If they have the same version, they are compared exactly as sent. Calls pair by what they say, ignoring IDs, times and random values. If two programs with different versions make the same call and trade places, their calls pair across versions, so a change in a field that only the old version has can be missed. The report's `notes` name both versions when those of the calls or of the webhooks change. The app's own requests, responses and data are always compared as they are.
 
 ## Test cards
 
@@ -93,7 +123,7 @@ Hosted pages return `303 See Other` (ordered via [Determinism](../config.md#dete
 
 Deliveries share the global queue and carry `Stripe-Signature`. While >=1 endpoint is registered via `POST /v1/webhook_endpoints`, events go to matching enabled endpoints (oldest first, URL rebased onto current app origin) instead of `webhook_path`/`connect_webhook_path`. Deleting all endpoints restores `webhook_path`/`connect_webhook_path`. Payloads use unexpanded objects; `charge.refunded` omits `refunds`.
 
-**Event versions:** an event's `api_version` is its endpoint's `api_version`. For `webhook_path`, `connect_webhook_path` and endpoints created without one, it's the `Stripe-Version` of the request that caused the event (official SDKs always send theirs). Visiting a hosted page uses the version of the request that created the page. Without either, it's the version saved in the snapshot, else `2026-12-16.endive`. A real account sends every event with one version, so `check` and `diff` warn and name the versions when a run used more than one. This lets the Go and .NET libraries accept events with their default version check. The version only changes this field, not the shape of the objects.
+**Event versions:** see [API versions](#api-versions).
 
 | Action | Events |
 |---|---|

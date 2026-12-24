@@ -834,7 +834,6 @@ func (f *Fake) createSession(p map[string]any) (object, *apiError) {
 	if err := f.applyCheckoutExtras(s, extras); err != nil {
 		return nil, err
 	}
-	f.keepVersion(s)
 	f.data.Objects[s["id"].(string)] = s
 	return s, nil
 }
@@ -1338,7 +1337,7 @@ func (f *Fake) updateSubscription(id string, p map[string]any) (object, *apiErro
 	if err != nil {
 		return nil, err
 	}
-	before := f.render(sub)
+	before := f.views(sub)
 	itemsList := sub["items"].(map[string]any)
 	current := itemsList["data"].([]any)
 	next := make([]any, len(current))
@@ -1500,15 +1499,8 @@ func (f *Fake) updateSubscription(id string, p map[string]any) (object, *apiErro
 			paid = append(paid, pay)
 		}
 	}
-	after := f.render(sub)
-	prev := object{}
-	for k, v := range before {
-		if !equalJSON(v, after[k]) {
-			prev[k] = v
-		}
-	}
-	if len(prev) > 0 {
-		f.emitChange("customer.subscription.updated", sub, prev)
+	if f.changedSince(before, sub) {
+		f.emitChange("customer.subscription.updated", sub, before)
 	}
 	for _, pay := range paid {
 		pay()
@@ -1684,11 +1676,10 @@ func (f *Fake) serveHosted(w http.ResponseWriter, r *http.Request, recorded chan
 	call := record.Call{Service: "stripe", Kind: record.Request, Method: r.Method, Path: r.URL.Path, Query: query}
 	f.mu.Lock()
 	f.recorded = recorded
-	f.useVersionOf(id)
-	end := f.actAs(f.pageOwner(id))
+	end, endPage := f.actAs(f.pageOwner(id)), f.beginPage(id)
 	location, apiErr := f.hosted(r.Method, page, id, r.URL.Query())
+	endPage()
 	end()
-	f.requestVersion = ""
 	f.recorded = nil
 	f.mu.Unlock()
 	if apiErr != nil {

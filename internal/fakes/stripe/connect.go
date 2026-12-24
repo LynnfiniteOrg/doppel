@@ -53,10 +53,10 @@ func (f *Fake) eventAccount(obj object) string {
 	return f.ownerOf(obj)
 }
 
-func (f *Fake) answerAs(header, auth, method, path string, params map[string]any, key string) (acting string, status int, body []byte, replayed bool) {
+func (f *Fake) answerAs(header, auth, method, path string, params map[string]any, key string) (acting string, status int, body, newest []byte, replayed bool) {
 	if strings.HasPrefix(path, "/oauth/") {
 		status, body = f.oauth(method, path, params)
-		return "", status, body, false
+		return "", status, body, nil, false
 	}
 	acting, apiErr := f.actingAccount(header, auth)
 	if apiErr == nil && acting != "" {
@@ -64,19 +64,19 @@ func (f *Fake) answerAs(header, auth, method, path string, params map[string]any
 	}
 	if apiErr != nil {
 		status, body, _ = errorAnswer(apiErr)
-		return acting, status, body, false
+		return acting, status, body, nil, false
 	}
 	if acting == "" {
-		status, body, replayed = f.answer(method, path, params, key)
-		return "", status, body, replayed
+		status, body, newest, replayed = f.answer(method, path, params, key)
+		return "", status, body, newest, replayed
 	}
 	if key != "" {
 		key = acting + "/" + key
 	}
 	end := f.actAs(acting)
-	status, body, replayed = f.answer(method, path, params, key)
+	status, body, newest, replayed = f.answer(method, path, params, key)
 	end()
-	return acting, status, body, replayed
+	return acting, status, body, newest, replayed
 }
 
 func (f *Fake) actAs(account string) func() {
@@ -491,11 +491,11 @@ func (f *Fake) updateAccount(id string, p map[string]any) (object, *apiError) {
 	if err != nil {
 		return nil, err
 	}
-	before := f.render(a)
+	before := f.views(a)
 	f.applyAccount(a, values)
 	mergeMetadata(a, p)
-	if previous := changed(before, f.render(a)); len(previous) > 0 {
-		f.emitChange("account.updated", a, previous)
+	if f.changedSince(before, a) {
+		f.emitChange("account.updated", a, before)
 	}
 	return a, nil
 }
@@ -635,13 +635,13 @@ func (f *Fake) updateCapability(account, name string, p map[string]any) (object,
 	if err != nil {
 		return nil, err
 	}
-	before := f.capabilityObject(a, name)
+	before := f.views(f.capabilityObject(a, name))
 	if set {
 		f.applyAccount(a, object{"capability." + name: requested})
 	}
 	after := f.capabilityObject(a, name)
-	if previous := changed(before, after); len(previous) > 0 {
-		f.emitChange("capability.updated", after, previous)
+	if f.changedSince(before, after) {
+		f.emitChange("capability.updated", after, before)
 	}
 	return after, nil
 }
@@ -681,7 +681,6 @@ func (f *Fake) createAccountLink(p map[string]any) (object, *apiError) {
 	link := object{"id": f.newID("acctlink"), "object": "account_link", "account": id, "type": typ,
 		"refresh_url": nullable(str(p, "refresh_url")), "return_url": nullable(str(p, "return_url")),
 		"created": f.now(), "expires_at": f.now() + 300, hidden + "used": false}
-	f.keepVersion(link)
 	f.data.Objects[link["id"].(string)] = link
 	return link, nil
 }

@@ -117,7 +117,7 @@ func (f *Fake) confirmIntent(id string, p map[string]any) (object, *apiError) {
 	if link := str(pi, returnURLKey); link != "" {
 		pi["next_action"] = object{"type": "redirect_to_url", "redirect_to_url": object{"return_url": link}}
 	}
-	f.keepVersion(pi)
+	f.versions.created = append(f.versions.created, id)
 	f.emit("payment_intent.requires_action", pi)
 	f.invoiceUnpaid(pi)
 	return pi, nil
@@ -140,7 +140,7 @@ func (f *Fake) failIntent(pi, failure object) *apiError {
 	f.emit("payment_intent.payment_failed", pi)
 	f.invoiceUnpaid(pi)
 	body := copyValue(failure).(object)
-	body["payment_intent"] = f.render(pi)
+	body["payment_intent"] = pi
 	return &apiError{status: 402, body: object{"error": body}}
 }
 
@@ -382,9 +382,9 @@ func (f *Fake) invoicePaid(pi object) {
 	inv["amount_paid"], inv["amount_remaining"] = inv["amount_due"], int64(0)
 	inv["status_transitions"].(map[string]any)["paid_at"] = f.now()
 	if sub := f.data.Objects[str(inv, "subscription")]; sub != nil && (sub["status"] == "incomplete" || sub["status"] == "past_due") {
-		before := sub["status"]
+		before := f.views(sub)
 		sub["status"] = "active"
-		f.emitChange("customer.subscription.updated", sub, object{"status": before})
+		f.emitChange("customer.subscription.updated", sub, before)
 	}
 	f.emit("invoice.paid", inv)
 	f.emit("invoice.payment_succeeded", inv)

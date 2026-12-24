@@ -342,7 +342,7 @@ func markdownSectionsAtWithExtras(w io.Writer, r *diff.Report, summary *diff.Sum
 		markdownExpectations(w, r.Expectations, h)
 		if coverage != nil && !coverage.Empty() {
 			markdownCoverage(w, coverage, h)
-			if len(r.Noise) > 0 || len(r.Warnings) > 0 {
+			if len(r.Noise) > 0 || len(r.Warnings) > 0 || len(r.Notes) > 0 {
 				fmt.Fprintln(w)
 			}
 		}
@@ -433,7 +433,7 @@ func markdownSectionsAtWithExtras(w io.Writer, r *diff.Report, summary *diff.Sum
 	}
 	if coverage != nil && !coverage.Empty() {
 		markdownCoverage(w, coverage, h)
-		if len(r.Noise) > 0 || len(r.Warnings) > 0 {
+		if len(r.Noise) > 0 || len(r.Warnings) > 0 || len(r.Notes) > 0 {
 			fmt.Fprintln(w)
 		}
 	}
@@ -514,6 +514,13 @@ func markdownNotes(w io.Writer, r *diff.Report, h string) {
 	if len(r.Noise) > 0 {
 		fmt.Fprintf(w, "%s Ignored noise\n\n", h)
 		markdownDetails(w, "Fields differing in the control run", r.Noise)
+	}
+	if len(r.Notes) > 0 {
+		fmt.Fprintf(w, "%s Notes\n\n", h)
+		for _, note := range r.Notes {
+			fmt.Fprintf(w, "- %s\n", mdText(note))
+		}
+		fmt.Fprintln(w)
 	}
 	if len(r.Warnings) > 0 {
 		fmt.Fprintf(w, "%s Warnings\n\n", h)

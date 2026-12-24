@@ -60,7 +60,10 @@ type Call struct {
 	Headers map[string]any `json:"headers,omitempty"`
 	Span    *Span          `json:"span,omitempty"`
 
-	APIVersion string `json:"api_version,omitempty"`
+	APIVersion         string   `json:"api_version,omitempty"`
+	APIVersionWarnings []string `json:"api_version_warnings,omitempty"`
+	APIVersionFrom     string   `json:"api_version_from,omitempty"`
+	Newest             any      `json:"newest,omitempty"`
 }
 
 type Span struct {
@@ -181,6 +184,7 @@ func (r *Recorder) normalize(c Call) Call {
 	c.Query, _ = rp.normalizeValue(c.Query)
 	c.Request, _ = rp.normalizeValue(c.Request)
 	c.Response, _ = rp.normalizeValue(c.Response)
+	c.Newest, _ = rp.normalizeValue(c.Newest)
 	if c.Headers != nil {
 		h, _ := rp.normalizeValue(c.Headers)
 		c.Headers = h.(map[string]any)

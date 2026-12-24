@@ -3,13 +3,14 @@
 import Stripe from "stripe";
 import { DatabaseSync } from "node:sqlite";
 
-export function stripeClient() {
+export function stripeClient(options = {}) {
   const base = new URL(process.env.STRIPE_API_BASE ?? "https://api.stripe.com");
   const protocol = base.protocol === "http:" ? "http" : "https";
   return new Stripe(process.env.STRIPE_SECRET_KEY ?? "sk_test_missing", {
     host: base.hostname,
     port: Number(base.port || (protocol === "http" ? 80 : 443)),
     protocol,
+    ...options,
   });
 }
 

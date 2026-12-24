@@ -172,7 +172,7 @@ or `for=sql&query=...` with optional `db` naming a SQLite file/stem or the Postg
 
 ## diff
 
-`doppel diff <a> <b> [--control c] [--expect file.json] [--format text|markdown] [--json]`. Compares what `a` and `b` changed relative to their snapshot baselines across `setup`, `database`, `files`, `calls`, `emails`, `sms`, fake-declared sections, `responses`, and `blocked`, emitting a deterministic ranked `summary` (`total`, `counts`, top 10 items in `top`, `omitted`) and optional operational `cost` telemetry (`clone_method`, `pooled`, disk bytes, `peak_disk_bytes`, excluded from `equal`). When `control` is given (a second run on `a`'s code), fields differing between `a` and `control` are learned as `noise` (`<noise>`) and ignored in comparison.
+`doppel diff <a> <b> [--control c] [--expect file.json] [--format text|markdown] [--json]`. Compares what `a` and `b` changed relative to their snapshot baselines across `setup`, `database`, `files`, `calls`, `emails`, `sms`, fake-declared sections, `responses`, and `blocked`, emitting a deterministic ranked `summary` (`total`, `counts`, top 10 items in `top`, `omitted`) and optional operational `cost` telemetry (`clone_method`, `pooled`, disk bytes, `peak_disk_bytes`, excluded from `equal`). When `control` is given (a second run on `a`'s code), fields differing between `a` and `control` are learned as `noise` (`<noise>`) and ignored in comparison. `notes` lists facts that aren't differences, such as [two Stripe API versions](fakes/stripe.md#api-versions).
 
 ### Reading saved state
 
