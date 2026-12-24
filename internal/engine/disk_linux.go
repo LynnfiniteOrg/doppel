@@ -4,9 +4,12 @@ import (
 	"bytes"
 	"encoding/binary"
 	"path/filepath"
+	"slices"
 	"sync"
 
 	"golang.org/x/sys/unix"
+
+	"github.com/LynnfiniteOrg/doppel/internal/clone"
 )
 
 const (
@@ -19,6 +22,17 @@ var dirBufPool = sync.Pool{
 		b := make([]byte, dirBufSize)
 		return &b
 	},
+}
+
+func dirBytesAndLinks(root string) (int64, clone.Contents) {
+	var found clone.Contents
+	fd, err := openDirNoFollow(root)
+	if err != nil {
+		found.CantList(root, ".", err)
+		return 0, found
+	}
+	total := walkFromFD(fd, root, &found)
+	return total, found
 }
 
 func dirBytes(root string) int64 {
@@ -43,10 +57,12 @@ func dirContentsBytes(path string) int64 {
 	return dirContentsFromFD(fd, path)
 }
 
-func dirContentsFromFD(fd int, root string) int64 {
+func dirContentsFromFD(fd int, root string) int64 { return walkFromFD(fd, root, nil) }
+
+func walkFromFD(fd int, root string, found *clone.Contents) int64 {
 	bp := dirBufPool.Get().(*[]byte)
 	defer dirBufPool.Put(bp)
-	w := linuxDirWalker{root: root, buf: *bp}
+	w := linuxDirWalker{root: root, buf: *bp, found: found}
 	return w.walkFD(fd, 0)
 }
 
@@ -54,6 +70,25 @@ type linuxDirWalker struct {
 	root  string
 	buf   []byte
 	stack []string
+	found *clone.Contents
+}
+
+func (w *linuxDirWalker) link(name string) {
+	if w.found != nil {
+		w.found.Links = append(w.found.Links, filepath.Join(append(slices.Clone(w.stack), name)...))
+	}
+}
+
+func (w *linuxDirWalker) missed(err error) {
+	if w.found == nil {
+		return
+	}
+	rel := filepath.Join(append([]string{"."}, w.stack...)...)
+	if err == unix.ENOTDIR || err == unix.ELOOP {
+		w.found.Links = append(w.found.Links, rel)
+		return
+	}
+	w.found.CantList(w.root, rel, err)
 }
 
 func (w *linuxDirWalker) currentPath() string {
@@ -71,6 +106,7 @@ func (w *linuxDirWalker) walkFD(fd int, depth int) int64 {
 		n, err := getdentsRetry(fd, w.buf)
 		if err != nil {
 			unix.Close(fd)
+			w.missed(err)
 			if len(w.stack) == 0 {
 				return walkDirBytes(w.root)
 			}
@@ -109,6 +145,8 @@ func (w *linuxDirWalker) walkFD(fd int, depth int) int64 {
 				}
 			case unix.DT_DIR:
 				dirs = append(dirs, string(nameBytes))
+			case unix.DT_LNK:
+				w.link(string(nameBytes))
 			case unix.DT_UNKNOWN:
 				name := string(nameBytes)
 				if fstatatRetry(fd, name, &stat) == nil {
@@ -117,6 +155,8 @@ func (w *linuxDirWalker) walkFD(fd int, depth int) int64 {
 						total += stat.Size
 					case unix.S_IFDIR:
 						dirs = append(dirs, name)
+					case unix.S_IFLNK:
+						w.link(name)
 					}
 				}
 			}
@@ -132,6 +172,8 @@ func (w *linuxDirWalker) walkFD(fd int, depth int) int64 {
 			w.stack = append(w.stack, name)
 			if childFD, err := openDirNoFollow(w.currentPath()); err == nil {
 				total += w.walkFD(childFD, depth+1)
+			} else {
+				w.missed(err)
 			}
 			w.stack = w.stack[:len(w.stack)-1]
 		}
@@ -153,11 +195,16 @@ func (w *linuxDirWalker) walkFD(fd int, depth int) int64 {
 				w.stack = append(w.stack, rem)
 				if cfd, cerr := openDirNoFollow(w.currentPath()); cerr == nil {
 					total += w.walkFD(cfd, maxOpenDirDepth)
+				} else {
+					w.missed(cerr)
 				}
 				w.stack = w.stack[:len(w.stack)-1]
 			}
 			break
 		}
+		w.stack = append(w.stack, name)
+		w.missed(err)
+		w.stack = w.stack[:len(w.stack)-1]
 	}
 	if !closed {
 		unix.Close(fd)

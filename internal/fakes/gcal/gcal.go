@@ -563,7 +563,7 @@ func (f *Fake) clearCalendar(who caller, q url.Values, id string) reply {
 		return apiError(400, "badRequest", "Clearing is only possible for the primary calendar.")
 	}
 	for _, e := range c.Events {
-		if str(e.R, "status") != "cancelled" {
+		if !cancelledItself(e) {
 			f.cancel(c, e)
 		}
 	}
