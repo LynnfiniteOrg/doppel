@@ -316,8 +316,7 @@ func parseExdates(params, value string, start moment, out map[string]bool) error
 
 const maxPeriods = 7400
 
-func (r *rule) expand(start moment, dur time.Duration, from, to time.Time, limit int) []moment {
-	var out []moment
+func (r *rule) walk(start moment, to time.Time, visit func(moment) bool) {
 	n := 0
 	add := func(m moment) bool {
 		if r.until != nil && m.t.After(*r.until) {
@@ -330,15 +329,12 @@ func (r *rule) expand(start moment, dur time.Duration, from, to time.Time, limit
 		if r.count > 0 && n > r.count {
 			return false
 		}
-		if !r.exdates[m.instanceSuffix()] && (from.IsZero() || m.t.Add(dur).After(from)) {
-			out = append(out, m)
-		}
-		return limit == 0 || len(out) < limit
+		return len(r.exdates) > 0 && r.exdates[m.instanceSuffix()] || visit(m)
 	}
 	y, mo, d := start.t.Date()
 	base := time.Date(y, mo, d, 0, 0, 0, 0, time.UTC)
 	if !add(start) {
-		return out
+		return
 	}
 	for i := 0; i < maxPeriods; i++ {
 		for _, day := range r.period(base, i, start) {
@@ -346,11 +342,10 @@ func (r *rule) expand(start moment, dur time.Duration, from, to time.Time, limit
 				continue
 			}
 			if !add(start.at(day.Year(), day.Month(), day.Day())) {
-				return out
+				return
 			}
 		}
 	}
-	return out
 }
 
 func (r *rule) period(base time.Time, i int, start moment) []time.Time {

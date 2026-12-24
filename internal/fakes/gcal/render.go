@@ -33,7 +33,7 @@ func renderAll(s *store) map[string]rendered {
 		r["owner"] = c.Owner
 		out["gcal://"+id] = rendered{indent(r), map[string]string{"kind": "calendar"}}
 		for eid, e := range c.Events {
-			if str(e.R, "status") == "cancelled" {
+			if c.cancelled(e) {
 				continue
 			}
 			meta := map[string]string{"kind": "event"}
