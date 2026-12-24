@@ -356,7 +356,7 @@ func TestGhostSubscriptionUpdates(t *testing.T) {
 
 func TestGhostChargeRefunded(t *testing.T) {
 	h := ghostHarness(t, t.TempDir())
-	pi := h.ok("POST", "/v1/payment_intents", "amount", "5000", "currency", "usd", "confirm", "true", "payment_method", "pm_card_visa")
+	pi := h.ok("POST", "/v1/payment_intents", "amount", "5000", "currency", "usd", "confirm", "true", "allowed_payment_method_types[0]", "card", "payment_method", "pm_card_visa")
 	h.takeEvents()
 	h.ok("POST", "/v1/refunds", "payment_intent", pi["id"].(string))
 	events := h.takeEvents()

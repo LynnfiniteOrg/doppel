@@ -27,9 +27,12 @@ var newestShapes map[string]func(f *Fake, out, stored object)
 
 func init() {
 	newestShapes = map[string]func(f *Fake, out, stored object){
-		"subscription": func(_ *Fake, out, _ object) {
+		"subscription": func(_ *Fake, out, stored object) {
 			remove(out, periodStart, periodEnd, "discount")
-			out["billing_mode"] = object{"type": "classic", "flexible": nil}
+			out["billing_mode"] = object{"type": subscriptionMode(stored), "flexible": nil}
+			if subscriptionMode(stored) == "flexible" {
+				out["billing_mode"].(object)["flexible"] = object{"proration_discounts": "included"}
+			}
 			out["invoice_settings"] = object{"account_tax_ids": nil, "custom_fields": nil, "description": nil, "footer": nil, "issuer": object{"type": "self"}}
 			out["billing_schedules"] = []any{}
 		},
@@ -110,7 +113,12 @@ func init() {
 		{basil, "invoice", oldInvoice},
 		{basil, "line_item", oldLine},
 		{basil, "payment_intent", func(f *Fake, out, stored object) { out["invoice"] = f.invoiceOf("payment_intent", stored) }},
-		{basil, "charge", func(f *Fake, out, stored object) { out["invoice"] = f.invoiceOf("charge", stored) }},
+		{basil, "charge", func(f *Fake, out, stored object) {
+			out["invoice"] = f.invoiceOf("charge", stored)
+			if stored[releasedKey] != nil && stored["captured"] == false {
+				out["amount_captured"] = nil
+			}
+		}},
 		{basil, "price", func(_ *Fake, out, _ object) {
 			if recurring, ok := out["recurring"].(object); ok {
 				recurring["aggregate_usage"] = nil

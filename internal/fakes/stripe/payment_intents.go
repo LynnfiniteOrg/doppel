@@ -235,9 +235,11 @@ func (f *Fake) captureIntent(id string, p map[string]any) (object, *apiError) {
 	mergeMetadata(pi, p)
 	charge := f.data.Objects[pi["latest_charge"].(string)]
 	charge["captured"], charge["amount_captured"] = true, amount
+	held -= amount
 	pi["status"] = "succeeded"
 	pi["amount_capturable"], pi["amount_received"] = int64(0), amount
 	f.emit("charge.captured", charge)
+	f.releaseHold(charge, held)
 	f.emit("payment_intent.succeeded", pi)
 	f.chargeConnect(pi, charge)
 	f.invoicePaid(pi)
@@ -281,10 +283,14 @@ func (f *Fake) cancelIntent(id string, p map[string]any) (object, *apiError) {
 		return nil, fail(400, "invalid_request_error", "payment_intent_unexpected_state", "",
 			fmt.Sprintf("You cannot cancel this PaymentIntent because it has a status of %s.", s))
 	}
+	held := pi["status"] == "requires_capture"
 	pi["status"] = "canceled"
 	pi["cancellation_reason"] = nullable(str(p, "cancellation_reason"))
 	pi["canceled_at"] = f.now()
 	pi["amount_capturable"], pi["next_action"] = int64(0), nil
+	if charge := f.data.Objects[str(pi, "latest_charge")]; held && charge != nil {
+		f.releaseHold(charge, jsonInt(charge["amount"]))
+	}
 	f.emit("payment_intent.canceled", pi)
 	return pi, nil
 }

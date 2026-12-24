@@ -242,6 +242,7 @@ func (f *Fake) checkTrialEnd(sub object, p map[string]any) (func() (func(), *api
 			return nil, err
 		}
 		return func() (func(), *apiError) {
+			f.noteFlexibleBilling(sub)
 			start := f.clock().UTC()
 			end := addInterval(start, interval, count)
 			f.setPeriod(sub, start.Unix(), end.Unix())
@@ -293,23 +294,15 @@ func (f *Fake) setPeriod(sub object, start, end int64) {
 }
 
 func (f *Fake) checkSubscriptionCoupon(sub object, p map[string]any) (func(), *apiError) {
-	v, ok := p["coupon"]
-	if !ok {
-		return nil, nil
-	}
-	id, _ := v.(string)
-	if id == "" {
-		return func() { sub["discount"], sub["discounts"] = nil, []any{} }, nil
-	}
-	c, err := f.ref("coupon", id, "coupon")
-	if err != nil {
+	c, given, err := f.subscriptionCoupon(p)
+	if err != nil || !given {
 		return nil, err
 	}
-	if !f.couponValid(c) {
-		return nil, fail(400, "invalid_request_error", "coupon_expired", "coupon", "This coupon is no longer valid.")
+	if c == nil {
+		return func() { sub["discount"], sub["discounts"] = nil, []any{} }, nil
 	}
-	if c["currency"] != nil && c["currency"] != sub["currency"] {
-		return nil, fail(400, "invalid_request_error", "", "coupon", "Coupon and subscription must have the same currency.")
+	if err := couponCurrency(c, sub["currency"]); err != nil {
+		return nil, err
 	}
 	return func() {
 		d := f.newDiscount(c, fmt.Sprint(sub["customer"]), sub["id"].(string))

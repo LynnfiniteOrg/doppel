@@ -80,7 +80,7 @@ func TestWebhooksFromEveryFakeShareOneQueue(t *testing.T) {
 		}
 	}
 	text := "To=%2B12025550142&From=%2B15005550006&Body=x&StatusCallback=" + url.QueryEscape("https://app.example.test/webhooks/twilio")
-	pay := "amount=500&currency=usd&confirm=true&payment_method=pm_card_visa"
+	pay := "amount=500&currency=usd&confirm=true&payment_method=pm_card_visa&return_url=https://app.example.test/done"
 	sms, stripe := env["DOPPEL_FAKE_SMS_URL"], env["DOPPEL_FAKE_STRIPE_URL"]
 	post(sms, "/2010-04-01/Accounts/AC00000000000000000000000000000001/Messages.json", text)
 	post(stripe, "/v1/payment_intents", pay)

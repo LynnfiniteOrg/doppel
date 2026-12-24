@@ -127,7 +127,7 @@ func TestHostedCheckoutIsOrderedWithWebhooks(t *testing.T) {
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			o := newOrderingRig(t, c.slowApp, c.slowPage)
-			o.api("/v1/payment_intents", url.Values{"amount": {"500"}, "currency": {"usd"}, "payment_method": {"pm_card_visa"}, "confirm": {"true"}})
+			o.api("/v1/payment_intents", url.Values{"amount": {"500"}, "currency": {"usd"}, "payment_method": {"pm_card_visa"}, "confirm": {"true"}, "return_url": {"http://x"}})
 			if c.slowApp == 0 {
 				o.f.act.WaitIdle(5 * time.Second)
 			}
@@ -173,7 +173,7 @@ func TestAPIWebhookRecordedAfterRequest(t *testing.T) {
 		t.Fatal(err)
 	}
 	f.SetWebhookURL(app.URL+"/webhooks/stripe", nil)
-	r := httptest.NewRequest("POST", "http://fake/v1/payment_intents", strings.NewReader("amount=500&currency=usd&payment_method=pm_card_visa&confirm=true"))
+	r := httptest.NewRequest("POST", "http://fake/v1/payment_intents", strings.NewReader("amount=500&currency=usd&payment_method=pm_card_visa&confirm=true&return_url=http://x"))
 	r.Header.Set("Authorization", "Bearer sk_test_doppel")
 	r.Header.Set("Content-Type", "application/x-www-form-urlencoded")
 	w := httptest.NewRecorder()

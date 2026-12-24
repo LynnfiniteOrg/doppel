@@ -250,7 +250,7 @@ func TestSavedVersionIgnoresTheOrder(t *testing.T) {
 
 func TestBankPageUsesTheConfirmingVersion(t *testing.T) {
 	h := newHarness(t, t.TempDir())
-	_, pi := h.callAs("2026-10-28.endive", "POST", "/v1/payment_intents", "amount", "5", "currency", "usd")
+	_, pi := h.callAs("2026-10-28.endive", "POST", "/v1/payment_intents", "amount", "5", "currency", "usd", "automatic_payment_methods[enabled]", "true", "automatic_payment_methods[allow_redirects]", "never")
 	_, pi = h.callAs("2024-06-20", "POST", "/v1/payment_intents/"+pi["id"].(string)+"/confirm", "payment_method", "pm_card_authenticationRequired")
 	h.callAs("2026-10-28.endive", "GET", "/v1/customers")
 	h.visit(field(pi, "next_action", "use_stripe_sdk", "stripe_js").(string))

@@ -39,7 +39,6 @@ async function checkout(body) {
   const price = await priceFor(body.plan);
   const session = await stripe.checkout.sessions.create({
     mode: "subscription",
-    payment_method_types: ["card"],
     line_items: [{ price: price.id, quantity: 1 }],
     success_url: `${BASE}/checkout/success?session_id={CHECKOUT_SESSION_ID}`,
     cancel_url: `${BASE}/pricing`,

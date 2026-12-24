@@ -252,7 +252,7 @@ func list(url string, items []object, p map[string]any) (object, *apiError) {
 	for i, o := range page {
 		data[i] = o
 	}
-	return object{"object": "list", "data": data, "has_more": hasMore, "url": url}, nil
+	return object{"object": "list", "data": data, "has_more": hasMore, "url": url, listTotalKey: int64(len(items))}, nil
 }
 
 func (f *Fake) lookup(id string) (object, bool) {
@@ -272,6 +272,13 @@ func (f *Fake) present(obj object, p map[string]any) (object, *apiError) {
 	defer f.onlyReading()()
 	out := f.render(obj)
 	for _, path := range strings_(p["expand"]) {
+		if path == "total_count" && obj["object"] == "list" {
+			if f.since(basil) {
+				return nil, fail(400, "invalid_request_error", "property_forbidden", "expand", "This property cannot be expanded because it is no longer available (total_count).")
+			}
+			out[path] = obj[listTotalKey]
+			continue
+		}
 		parts := strings.Split(path, ".")
 		if len(parts) > 4 {
 			return nil, fail(400, "invalid_request_error", "", "expand",

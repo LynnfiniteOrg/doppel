@@ -10,7 +10,7 @@ import (
 
 func (h *harness) pay(card string, params ...string) (int, map[string]any) {
 	h.t.Helper()
-	return h.call("POST", "/v1/payment_intents", append([]string{"amount", "1000", "currency", "usd", "confirm", "true",
+	return h.call("POST", "/v1/payment_intents", append([]string{"amount", "1000", "currency", "usd", "confirm", "true", "allowed_payment_method_types[0]", "card",
 		"payment_method", card}, params...)...)
 }
 
@@ -393,7 +393,7 @@ func TestStateFromBeforeThesePaymentsStillOpens(t *testing.T) {
 
 func TestUpdatedPaymentMethodIsUsed(t *testing.T) {
 	h := newHarness(t, t.TempDir())
-	pi := h.ok("POST", "/v1/payment_intents", "amount", "500", "currency", "usd", "payment_method", "pm_card_visa")["id"].(string)
+	pi := h.ok("POST", "/v1/payment_intents", "amount", "500", "currency", "usd", "payment_method", "pm_card_visa", "automatic_payment_methods[enabled]", "true", "automatic_payment_methods[allow_redirects]", "never")["id"].(string)
 	h.fails(400, "resource_missing", "POST", "/v1/payment_intents/"+pi, "payment_method", "pm_nope")
 	h.ok("POST", "/v1/payment_intents/"+pi, "payment_method", "pm_card_visa_chargeDeclined")
 	h.fails(402, "card_declined", "POST", "/v1/payment_intents/"+pi+"/confirm")

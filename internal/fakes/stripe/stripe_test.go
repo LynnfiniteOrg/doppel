@@ -3,11 +3,14 @@ package stripe
 import (
 	"bytes"
 	"encoding/json"
+	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
 	"path/filepath"
+	"regexp"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -29,6 +32,7 @@ type harness struct {
 	mu      sync.Mutex
 	events  []map[string]any
 	app     *httptest.Server
+	sent    map[string]bool
 	version string
 }
 
@@ -40,7 +44,7 @@ func ghostHarness(t *testing.T, dir string) *harness {
 
 func newHarness(t *testing.T, dir string) *harness {
 	t.Helper()
-	h := &harness{t: t, dir: dir, act: record.NewActivity()}
+	h := &harness{t: t, dir: dir, act: record.NewActivity(), sent: map[string]bool{}}
 	h.app = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		b, _ := io.ReadAll(r.Body)
 		if want := Sign(b, WebhookSecret, clock); r.Header.Get("Stripe-Signature") != want {
@@ -68,6 +72,9 @@ func newHarness(t *testing.T, dir string) *harness {
 			if b, _ := json.Marshal([]any{c.Response, c.Newest}); strings.Contains(string(b), `"`+hidden) {
 				t.Errorf("%s %s shows the fake's own fields: %s", c.Method, c.Path, b)
 			}
+			if c.Kind == record.Request && !h.sent[strings.Join([]string{c.Method, c.Path, asForm(c.Query), asForm(c.Request)}, " ")] {
+				t.Errorf("%s %s was recorded with a request the app didn't send: %v %v", c.Method, c.Path, c.Query, c.Request)
+			}
 			if b, _ := json.Marshal(c.Request); c.Kind == record.Webhook && strings.Contains(string(b), `"`+hidden) {
 				t.Errorf("a webhook shows the fake's own fields: %s", b)
 			}
@@ -81,10 +88,60 @@ func newHarness(t *testing.T, dir string) *harness {
 		t.Fatal(err)
 	}
 	h.f.SetWebhookURL(h.app.URL+"/webhooks/stripe", nil)
-	h.srv = httptest.NewServer(h.f)
+	h.srv = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		b, _ := io.ReadAll(r.Body)
+		r.Body = io.NopCloser(bytes.NewReader(b))
+		h.mu.Lock()
+		h.sent[strings.Join([]string{r.Method, r.URL.Path, sentForm(r.URL.RawQuery), sentForm(string(b))}, " ")] = true
+		h.mu.Unlock()
+		h.f.ServeHTTP(w, r)
+	}))
 	t.Cleanup(h.srv.Close)
 	h.f.SetBaseURL(h.srv.URL)
 	return h
+}
+
+var listIndex = regexp.MustCompile(`(\[\d*\])+`)
+
+func sentForm(raw string) string {
+	var out []string
+	for _, pair := range strings.Split(raw, "&") {
+		if pair == "" {
+			continue
+		}
+		k, v, _ := strings.Cut(pair, "=")
+		k, _ = url.QueryUnescape(k)
+		v, _ = url.QueryUnescape(v)
+		out = append(out, listIndex.ReplaceAllString(k, "[]")+"="+v)
+	}
+	slices.Sort(out)
+	return strings.Join(out, "&")
+}
+
+func asForm(recorded any) string {
+	var out []string
+	var walk func(name string, v any)
+	walk = func(name string, v any) {
+		switch v := v.(type) {
+		case nil:
+		case map[string]any:
+			for k, x := range v {
+				if name != "" {
+					k = name + "[" + k + "]"
+				}
+				walk(k, x)
+			}
+		case []any:
+			for _, x := range v {
+				walk(name+"[]", x)
+			}
+		default:
+			out = append(out, fmt.Sprintf("%s=%v", listIndex.ReplaceAllString(name, "[]"), v))
+		}
+	}
+	walk("", recorded)
+	slices.Sort(out)
+	return strings.Join(out, "&")
 }
 
 func (h *harness) close() {
@@ -300,7 +357,7 @@ func TestListPagination(t *testing.T) {
 	h.fails(400, "parameter_invalid_integer", "GET", "/v1/customers", "limit", "101")
 	h.fails(400, "resource_missing", "GET", "/v1/customers", "starting_after", "cus_nope")
 	h.fails(400, "", "GET", "/v1/customers", "starting_after", id("1"), "ending_before", id("2"))
-	h.ok("POST", "/v1/payment_intents", "amount", "500", "currency", "usd", "confirm", "true", "payment_method", "pm_card_visa", "customer", id("1"))
+	h.ok("POST", "/v1/payment_intents", "amount", "500", "currency", "usd", "confirm", "true", "allowed_payment_method_types[0]", "card", "payment_method", "pm_card_visa", "customer", id("1"))
 	if got := ids(h.ok("GET", "/v1/payment_intents", "customer", id("1"))); got != "pi_doppel00000000000001" {
 		t.Fatalf("payment intents: %s", got)
 	}

@@ -17,13 +17,26 @@ The fake now answers in the shape of the Stripe API version your app asks for, a
 
 These are bugs your app would have on real Stripe too. [What changes by version](fakes/stripe.md#what-changes-by-version) has the full list.
 
+Some requests are refused now. Real Stripe refuses them too, unless the table says that it's doppel's limit:
+
+| If your app sends | From | Do this instead |
+|---|---|---|
+| A payment intent to confirm, without a `return_url` | `2023-08-16` | Send `return_url`, or `automatic_payment_methods[allow_redirects]=never` |
+| `coupon` on a subscription | `2025-03-31.basil` | Send `discounts` |
+| `coupon` or `promotion_code` on a customer | Every version | Send `discounts` on the subscription. From `2025-03-31.basil` Stripe refuses it; before that it's doppel's limit, which used to be ignored silently |
+| `billing_mode[flexible][proration_discounts]=itemized` | Every version | Leave it out, or send `included`. This is doppel's limit |
+| `ui_mode=hosted` to Checkout | `2026-03-25.dahlia` | Send `hosted_page` |
+| `payment_method_types` to a payment intent or Checkout | `2026-09-30.endive` | Leave it out, or send `allowed_payment_method_types` |
+
+One request is accepted with a warning: confirming a payment intent without a `return_url` after choosing its payment methods on an update or on the confirmation. Stripe's pages don't clearly allow this, so real Stripe may refuse it. Sending a `return_url` is safe.
+
 **What to do**
 
-- If your app uses an official SDK, you don't have to set a version: the SDK sends its own. Change the code that reads a field from the table above. SDKs for Node, Python, Ruby and PHP from before mid-2023 send no version, so do the next step.
+- If your app uses an official SDK, you don't have to set a version: the SDK sends its own. Change the code that reads a field or sends a parameter from the tables above. SDKs for Node, Python, Ruby and PHP from before mid-2023 send no version, so do the next step.
 - If your app calls Stripe without a `Stripe-Version`, set `fakes.stripe.api_version` in `doppel.json` to your Stripe account's default version. Until then doppel guesses and warns.
 - Save your `--expect` files again. They hold whole Stripe answers, so the old ones no longer match.
 - Rebuild your snapshots, so that they save the version your webhooks use.
 
 **Webhooks keep their version.** Upgrading the SDK doesn't upgrade your webhook endpoint, on real Stripe or in doppel. To test upgrading both, set `api_version` in the branch's `doppel.json`. See [API versions](fakes/stripe.md#api-versions).
 
-**An SDK upgrade alone is not a difference.** `doppel check` compares Stripe's answers by what they say and names both versions in the report.
+**An SDK upgrade alone is usually not a difference.** `doppel check` compares Stripe's answers by what they say, not by how each version arranges them, and names both versions in the report. It still reports what works differently in the new version, such as a new default.
