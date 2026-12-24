@@ -36,7 +36,7 @@ func (c *Call) NoteIdempotencyKey(h http.Header) {
 	}
 }
 
-var quotedKey = regexp.MustCompile(`(?s)^(Keys for idempotent requests can only be used .* Try using a key other than ').*(' if you meant to execute a different request\.)$`)
+var quotedKey = regexp.MustCompile(`(?s)^(Keys for idempotent requests can only be used .*? Try using a key other than ').*(' if you meant to execute a different request\.)$`)
 
 // HideIdempotencyKey returns Stripe's answer without the key that an idempotency_error quotes.
 func HideIdempotencyKey(response any) any {

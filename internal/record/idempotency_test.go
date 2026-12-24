@@ -64,6 +64,11 @@ func TestHideIdempotencyKey(t *testing.T) {
 	if want := strings.Replace(reused, "a'\n$1 b", "[key]", 1); got != want {
 		t.Fatalf("%q", got)
 	}
+	// A key can hold the same words.
+	odd := strings.Replace(reused, "a'\n$1 b", "secret Try using a key other than 'x", 1)
+	if got := mustLine(t, HideIdempotencyKey(answer("idempotency_error", odd))); strings.Contains(got, "secret") {
+		t.Fatal(got)
+	}
 	if from["error"].(map[string]any)["message"] != reused {
 		t.Fatal("changed the answer it was given")
 	}
