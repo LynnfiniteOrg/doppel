@@ -95,7 +95,7 @@ func (p *Project) cloneFork(snap *SnapshotMeta, name, dir string, stale inputs.S
 	start := time.Now()
 	method, disk, err := clone.DirWithSize(snap.Path, dir, forkCloneOptions(snap.State.Type))
 	if err != nil {
-		return nil, err
+		return nil, snapshotLinkProblem(snap.Name, err)
 	}
 	if err := os.Remove(filepath.Join(dir, files.ManifestName)); err != nil && !errors.Is(err, os.ErrNotExist) {
 		return nil, err

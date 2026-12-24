@@ -32,7 +32,7 @@ Requests require AWS SigV4 (`Authorization` header or presigned query, shared wi
   - `SendRawEmail`: base64 `RawMessage.Data`, `Destinations.member.N`, `Source`, `Tags`, `ConfigurationSetName`, ARNs.
   - `SendTemplatedEmail`: `Source`, `Destination`, `ReplyToAddresses`, `Template`/`TemplateArn`, `TemplateData`, `ReturnPath`, `Tags`, `ConfigurationSetName`.
 - **Who gets raw mail**: `Destination` (v2) or `Destinations` (v1) is the envelope and decides, as [on SMTP](mail.md#smtp): `bcc` includes people only named there, and `not_sent_to` lists people a header names that it leaves out. Without any destination, the `To`, `Cc` and `Bcc` headers decide.
-- **Limits & fields**: max 50 recipients; v1 lists contiguous from `member.1`. Templates aren't rendered (`template: {"name", "arn", "content", "variables"}`, `subject: null`). `Message-ID` and `Date` go to `sent_headers` only.
+- **Limits & fields**: max 50 recipients; v1 lists contiguous from `member.1`, and an empty v1 list is its bare name with no value (`Destination.CcAddresses=`), as the SDKs send it. Templates aren't rendered (`template: {"name", "arn", "content", "variables"}`, `subject: null`). `Message-ID` and `Date` go to `sent_headers` only.
 
 ## Errors
 
