@@ -55,7 +55,7 @@ func requestKey(e *entry, noise map[string]bool) string {
 func requestNoise(e *entry) map[string]bool {
 	var out map[string]bool
 	for leaf := range e.noise {
-		if strings.HasPrefix(leaf, "path") || strings.HasPrefix(leaf, "query") || strings.HasPrefix(leaf, "request") || leaf == "idempotency_key" {
+		if strings.HasPrefix(leaf, "path") || strings.HasPrefix(leaf, "query") || strings.HasPrefix(leaf, "request") {
 			if out == nil {
 				out = map[string]bool{}
 			}
