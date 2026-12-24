@@ -132,6 +132,7 @@ func Compare(a, b, control *Side) *Report {
 	r.checkReferences()
 	sort.Strings(r.Noise)
 	r.finish()
+	r.warnMixedVersions(a, b)
 	return r
 }
 

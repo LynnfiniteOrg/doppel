@@ -706,6 +706,7 @@ func (f *Fake) createSetupSession(p map[string]any, customer, email string) (obj
 	if err := f.applyCheckoutExtras(s, extras); err != nil {
 		return nil, err
 	}
+	f.keepVersion(s)
 	f.data.Objects[s["id"].(string)] = s
 	return s, nil
 }

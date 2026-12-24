@@ -42,6 +42,7 @@ func (f *Fake) serveConnectPage(w http.ResponseWriter, r *http.Request, recorded
 	call := record.Call{Service: "stripe", Kind: record.Request, Method: r.Method, Path: r.URL.Path, Query: query}
 	f.mu.Lock()
 	f.recorded = recorded
+	f.useVersionOf(id)
 	var location, body string
 	var apiErr *apiError
 	switch {
@@ -59,6 +60,7 @@ func (f *Fake) serveConnectPage(w http.ResponseWriter, r *http.Request, recorded
 				html.EscapeString(id) + ": doppel's fake Stripe stands in for the Express Dashboard here; nothing on it is simulated.</p></body></html>"
 		}
 	}
+	f.requestVersion = ""
 	f.recorded = nil
 	f.mu.Unlock()
 	w.Header().Set("Doppel-Service", "fake stripe")

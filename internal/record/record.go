@@ -59,6 +59,8 @@ type Call struct {
 
 	Headers map[string]any `json:"headers,omitempty"`
 	Span    *Span          `json:"span,omitempty"`
+
+	APIVersion string `json:"api_version,omitempty"`
 }
 
 type Span struct {
