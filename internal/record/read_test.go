@@ -4,7 +4,9 @@ import (
 	"bufio"
 	"bytes"
 	"encoding/json"
+	"errors"
 	"fmt"
+	"io"
 	"reflect"
 	"strings"
 	"testing"
@@ -150,5 +152,31 @@ func BenchmarkReadCallLog(b *testing.B) {
 				}
 			}
 		})
+	}
+}
+
+type endlessLine struct{}
+
+func (endlessLine) Read(p []byte) (int, error) {
+	for i := range p {
+		p[i] = 'x'
+	}
+	return len(p), nil
+}
+
+func TestReadLimitsTheLengthOfALine(t *testing.T) {
+	call := Call{Seq: 1, Service: "queue", Kind: Request, Request: strings.Repeat("x", 5<<20)}
+	line, err := json.Marshal(call)
+	if err != nil {
+		t.Fatal(err)
+	}
+	line = append(line, '\n')
+	if calls, err := Read(bytes.NewReader(line)); err != nil || len(calls) != 1 || !reflect.DeepEqual(calls[0].Request, call.Request) {
+		t.Fatalf("a 5 MiB line, as one pipelined Redis call can write: %d calls, %v", len(calls), err)
+	}
+	const twiceTheLimit = 128 << 20
+	calls, err := Read(io.MultiReader(bytes.NewReader(line), io.LimitReader(endlessLine{}, twiceTheLimit)))
+	if !errors.Is(err, bufio.ErrTooLong) || len(calls) != 1 {
+		t.Fatalf("a line over 64 MiB: %d calls, %v, want the call before it and %v", len(calls), err, bufio.ErrTooLong)
 	}
 }
