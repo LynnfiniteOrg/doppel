@@ -40,15 +40,15 @@ func (e *event) view() map[string]any {
 	return out
 }
 
-func (c *calendar) zone() *time.Location {
+func (f *Fake) zoneOf(c *calendar) *time.Location {
 	if l, err := time.LoadLocation(c.TimeZone); err == nil {
 		return l
 	}
 	return time.UTC
 }
 
-func (c *calendar) times(r map[string]any) (moment, moment, *reply) {
-	start, err := parseMoment(r["start"], "start", c.zone())
+func (f *Fake) times(c *calendar, r map[string]any) (moment, moment, *reply) {
+	start, err := parseMoment(r["start"], "start", f.zoneOf(c))
 	if err != nil {
 		rep := apiError(400, "required", err.Error())
 		if !strings.HasPrefix(err.Error(), "Missing") {
@@ -56,7 +56,7 @@ func (c *calendar) times(r map[string]any) (moment, moment, *reply) {
 		}
 		return moment{}, moment{}, &rep
 	}
-	end, err := parseMoment(r["end"], "end", c.zone())
+	end, err := parseMoment(r["end"], "end", f.zoneOf(c))
 	if err != nil {
 		rep := apiError(400, "required", err.Error())
 		if !strings.HasPrefix(err.Error(), "Missing") {
@@ -82,7 +82,7 @@ func (f *Fake) prepare(c *calendar, r map[string]any, q url.Values, who caller, 
 			return &rep
 		}
 	}
-	start, end, rep := c.times(r)
+	start, end, rep := f.times(c, r)
 	if rep != nil {
 		return rep
 	}
@@ -445,7 +445,7 @@ func (f *Fake) lookup(c *calendar, id string) (e *event, materialized bool) {
 	if m == nil || m.R["recurrence"] == nil {
 		return nil, false
 	}
-	if s, ok := c.seriesOf(m); ok {
+	if s, ok := f.seriesOf(c, m); ok {
 		e = s.instance(suffix)
 	}
 	return e, e != nil
@@ -617,7 +617,7 @@ func (f *Fake) move(who caller, c *calendar, q url.Values, id string) reply {
 }
 
 func (f *Fake) startOf(c *calendar, e *event) (time.Time, time.Time) {
-	s, en, rep := c.times(e.R)
+	s, en, rep := f.times(c, e.R)
 	if rep != nil {
 		return time.Time{}, time.Time{}
 	}
@@ -771,7 +771,7 @@ func (f *Fake) list(c *calendar, q url.Values) reply {
 					}
 				}
 			case e.R["recurrence"] != nil:
-				if s, ok := c.seriesOf(e); ok && s.occurs(timeMin, timeMax) {
+				if s, ok := f.seriesOf(c, e); ok && s.occurs(timeMin, timeMax) {
 					items = append(items, span{e, s.start.t, s.end.t})
 				}
 			default:

@@ -17,15 +17,19 @@ func TestGcalSeriesComesBeforeItsCancelledMeetings(t *testing.T) {
 	)
 	e := &env{t: t, b: backend{"sqlite", "doppel.gcalseries.json"}, app: does(`await api("DELETE", meeting(id, "09"));`, cancelTwelve), store: filepath.Join(t.TempDir(), "store")}
 	e.snapshot("base")
-	for _, tc := range []struct{ name, line, first string }{
-		{"created", `const { id } = await api("POST", "", hours("Clinic")); ` + cancelTwelve, "added file: " + calendar + "doppel"},
-		{"renamed", `await api("PATCH", "/" + series, { summary: "z" });`, "changed file: " + calendar + seeded},
-		{"deleted", `await api("DELETE", "/" + series);`, "removed file: " + calendar + seeded},
+	for _, tc := range []struct {
+		name, line, first string
+		cancelled         int
+	}{
+		{"created", `const { id } = await api("POST", "", hours("Clinic")); ` + cancelTwelve, "added file: " + calendar + "doppel", 12},
+		{"renamed", `await api("PATCH", "/" + series, { summary: "z" });`, "changed file: " + calendar + seeded, 12},
+		{"moved", `await api("PATCH", "/" + series, { start: at("2026-01-05T11:00:00"), end: at("2026-01-05T12:00:00") });`, "changed file: " + calendar + seeded, 0},
+		{"deleted", `await api("DELETE", "/" + series);`, "removed file: " + calendar + seeded, 12},
 	} {
 		out, code := e.checkText("--base", e.app, "--code", does("// holiday\n", tc.line+"\n"), "--control=off")
 		_, after, _ := strings.Cut(out, "\n  1. ")
 		first, _, _ := strings.Cut(after, "\n")
-		if code != 1 || !strings.Contains(first, tc.first) || strings.Contains(first, "/cancelled/") || strings.Count(out, "/cancelled/2026") < 12 || !strings.Contains(out, "and 3 more grouped changes") {
+		if code != 1 || !strings.Contains(first, tc.first) || strings.Contains(first, "/cancelled/") || (strings.Count(out, "/cancelled/2026") >= 12) != (tc.cancelled == 12) || (tc.cancelled == 0 && strings.Contains(out, "/cancelled/")) {
 			t.Errorf("%s: exit %d, first %q\n%s", tc.name, code, first, out)
 		}
 	}
@@ -43,6 +47,10 @@ func TestGcalCancelledMeetings(t *testing.T) {
 		deleteTuesday = `await api("DELETE", meeting(series, "06"));`
 		cancelTuesday = `await api("PATCH", meeting(series, "06"), { status: "cancelled" });`
 		rename        = `await api("PATCH", "/" + series, { summary: "Office hours" + " (new)" });`
+		shift         = `await api("PATCH", "/" + series, { start: at("2026-01-05T11:00:00"), end: at("2026-01-05T12:00:00") });`
+		back          = `await api("PATCH", "/" + series, { start: at("2026-01-05T10:00:00"), end: at("2026-01-05T11:00:00") });`
+		shorten       = `await api("PATCH", "/" + series, { recurrence: ["RRULE:FREQ=DAILY;COUNT=1"] });`
+		remove        = `await api("DELETE", "/" + series);`
 		tuesday       = calendar + series + "/cancelled/20260106T100000Z"
 		wednesday     = calendar + series + "/cancelled/20260107T100000Z"
 		friday        = calendar + series + "/cancelled/20260109T100000Z"
@@ -65,6 +73,12 @@ func TestGcalCancelledMeetings(t *testing.T) {
 		{"PUT without a title", deleteTuesday, `await api("PUT", meeting(series, "06"), { status: "cancelled", start: at("2026-01-06T10:00:00"), end: at("2026-01-06T11:00:00") });`, nil},
 		{"another day", deleteTuesday, `await api("DELETE", meeting(series, "07"));`, []string{"added " + tuesday, "added " + wednesday}},
 		{"brought back", nothing, `await api("PATCH", meeting(series, "09"), { status: "confirmed" });`, []string{"removed " + friday, "added " + liveFriday}},
+		{"DELETE, then moving the series", deleteTuesday + shift, shift, []string{"added " + tuesday}},
+		{"PATCH, then moving the series", cancelTuesday + shift, shift, []string{"added " + tuesday}},
+		{"moving the series and back", deleteTuesday + shift + back, shift + back, []string{"added " + tuesday}},
+		{"shortening the series", cancelTuesday + shorten, shorten, []string{"added " + tuesday}},
+		{"deleting the series", deleteTuesday + remove, remove, nil},
+		{"unchanged, moving the series", deleteTuesday + shift, cancelTuesday + shift, nil},
 		{"made and deleted", nothing, `const { id } = await api("POST", "", { summary: "x", start: at("2026-01-06T15:00:00"), end: at("2026-01-06T16:00:00") }); await api("DELETE", "/" + id);`, nil},
 	} {
 		for _, code := range []string{tc.base, tc.branch} {

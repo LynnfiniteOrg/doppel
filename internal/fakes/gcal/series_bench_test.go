@@ -33,8 +33,8 @@ func BenchmarkEndlessDailySeries(b *testing.B) {
 	}
 	send("POST", "/", `{"id":"endless1","start":{"dateTime":"2026-01-05T10:00:00","timeZone":"Europe/London"},"end":{"dateTime":"2026-01-05T10:30:00","timeZone":"Europe/London"},"recurrence":["RRULE:FREQ=DAILY"]}`)
 	for i := range 20 {
-		day := time.Date(2026, 1, 6+10*i, 10, 0, 0, 0, c.zone())
-		at := func(h int) string { return time.Date(2026, 1, 6+10*i, h, 0, 0, 0, c.zone()).Format(time.RFC3339) }
+		day := time.Date(2026, 1, 6+10*i, 10, 0, 0, 0, f.zoneOf(c))
+		at := func(h int) string { return time.Date(2026, 1, 6+10*i, h, 0, 0, 0, f.zoneOf(c)).Format(time.RFC3339) }
 		send("PATCH", "/", fmt.Sprintf(`{"start":{"dateTime":%q},"end":{"dateTime":%q}}`, at(15), at(16)), "endless1_"+day.UTC().Format("20060102T150405Z"))
 	}
 	for name, q := range map[string]string{

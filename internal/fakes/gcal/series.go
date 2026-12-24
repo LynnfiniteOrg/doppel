@@ -35,8 +35,8 @@ type series struct {
 	start, end moment
 }
 
-func (c *calendar) seriesOf(m *event) (*series, bool) {
-	start, end, rep := c.times(m.R)
+func (f *Fake) seriesOf(c *calendar, m *event) (*series, bool) {
+	start, end, rep := f.times(c, m.R)
 	if rep != nil {
 		return nil, false
 	}
@@ -117,31 +117,6 @@ func (c *calendar) exceptions() map[string]map[string]*event {
 	return out
 }
 
-func (c *calendar) cancelledMeetings() []*event {
-	var out []*event
-	for id, exceptions := range c.exceptions() {
-		var last time.Time
-		for suffix, x := range exceptions {
-			if limit, ok := slotLimit(suffix); ok && cancelledItself(x) {
-				last = maxTime(last, limit)
-			}
-		}
-		master := c.Events[id]
-		if last.IsZero() || master == nil || cancelledItself(master) {
-			continue
-		}
-		if s, ok := c.seriesOf(master); ok {
-			s.rule.walk(s.start, last, func(slot moment) bool {
-				if x := exceptions[slot.instanceSuffix()]; x != nil && cancelledItself(x) {
-					out = append(out, s.at(slot).event)
-				}
-				return true
-			})
-		}
-	}
-	return out
-}
-
 func (c *calendar) changedInstances(series string) []*event {
 	exceptions := c.exceptions()[series]
 	var out []*event
@@ -165,7 +140,7 @@ func (c *calendar) effective(e *event) *event {
 const horizon = 2 * 365 * 24 * time.Hour
 
 func (f *Fake) instancesOf(c *calendar, m *event, exceptions map[string]*event, from, to time.Time) []span {
-	s, ok := c.seriesOf(m)
+	s, ok := f.seriesOf(c, m)
 	if !ok {
 		return nil
 	}

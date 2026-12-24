@@ -10,6 +10,7 @@ import (
 	"path/filepath"
 	"regexp"
 	"strings"
+	"time"
 
 	"github.com/LynnfiniteOrg/doppel/internal/fakes/fake"
 	"github.com/LynnfiniteOrg/doppel/internal/files"
@@ -35,6 +36,11 @@ func renderAll(s *store) map[string]rendered {
 		out["gcal://"+id] = rendered{indent(r), map[string]string{"kind": "calendar"}}
 		for eid, e := range c.Events {
 			if c.cancelled(e) {
+				series := str(e.R, "recurringEventId")
+				if master := c.Events[series]; master != nil && !cancelledItself(master) {
+					start := strings.TrimPrefix(eid, series+"_")
+					out["gcal://"+id+"/"+series+"/cancelled/"+start] = renderCancelled(eid, start, master)
+				}
 				continue
 			}
 			meta := map[string]string{"kind": "event"}
@@ -43,22 +49,32 @@ func renderAll(s *store) map[string]rendered {
 			}
 			out["gcal://"+id+"/"+eid] = rendered{indent(e.R), meta}
 		}
-		for _, e := range c.cancelledMeetings() {
-			series := str(e.R, "recurringEventId")
-			out["gcal://"+id+"/"+series+"/cancelled/"+strings.TrimPrefix(str(e.R, "id"), series+"_")] = renderCancelled(e)
-		}
 	}
 	return out
 }
 
-func renderCancelled(e *event) rendered {
-	original, _ := e.R["originalStartTime"].(map[string]any)
-	r := map[string]any{"id": e.R["id"], "status": "cancelled", "recurringEventId": e.R["recurringEventId"], "originalStartTime": original}
+func renderCancelled(id, start string, master *event) rendered {
+	original := originalStart(start, master)
+	r := map[string]any{"id": id, "status": "cancelled", "recurringEventId": master.R["id"], "originalStartTime": original}
 	meta := map[string]string{"kind": "event", "status": "cancelled", "original_start": cmp.Or(str(original, "dateTime"), str(original, "date"))}
-	if s := str(e.R, "summary"); s != "" {
+	if s := str(master.R, "summary"); s != "" {
 		r["summary"], meta["summary"] = s, s
 	}
 	return rendered{indent(r), meta}
+}
+
+func originalStart(suffix string, master *event) map[string]any {
+	if day, err := time.Parse("20060102", suffix); err == nil {
+		return moment{allDay: true, t: day}.resource()
+	}
+	t, err := time.Parse("20060102T150405Z", suffix)
+	if err != nil {
+		return map[string]any{}
+	}
+	if series, err := parseMoment(master.R["start"], "start", time.UTC); err == nil {
+		return moment{t: t.In(series.loc), zone: series.zone}.resource()
+	}
+	return moment{t: t}.resource()
 }
 
 func indent(v any) []byte {
