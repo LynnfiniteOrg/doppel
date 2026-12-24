@@ -284,6 +284,20 @@ Some bugs show only when requests share a time: a list that lost its tie-break, 
 
 **Synthetic DNS resolution in Node:** Calls to `dns.lookup` / `dns.promises.lookup` for configured routed hostnames (exact/wildcard `doppel-fake-*`, enabled real hosts, and `app.host`) receive deterministic offline synthetic IPs (IPv4 RFC 5737 `198.51.100.*` / `203.0.113.*` / `192.0.2.*`, IPv6 RFC 3849 `2001:db8:d099::/48`) that pass private/loopback/link-local/CGNAT SSRF guards and route back through the shim on connect. Limits: strict public-unicast checks rejecting documentation ranges (e.g. `ipaddr.js`), `dns.resolve*` / UDP DNS sockets, and non-Node binaries.
 
+### Blocked hosts
+
+A call to a host without a fake is blocked, and `check` compares it like other calls. How much doppel sees depends on the client. For HTTPS it's usually just the host, port, number and order of the calls. For plain HTTP, many clients also show the path and body, but others, such as Node's `fetch`, show no more than for HTTPS. So a change in what your app sends can go unnoticed. The caller gets an error instead of a reply, so what follows a successful call isn't tested either.
+
+That's why the text and Markdown output of `check` name each blocked host with its number of calls, even when both sides behave the same. The counts are totals, so they can include calls that are also listed as differences:
+
+```text
+blocked calls to hosts doppel doesn't fake: api.bank.example:443 (1 call), api.maps.example:443 (base 1 call, branch 2)
+```
+
+- At most five hosts are named per scenario. `blocked_hosts` in the JSON output has them all.
+- The verdict and exit code don't change.
+- To test these calls, [record the host](fakes/http.md) with `fakes.http`.
+
 ### Real host names
 
 Enabled fakes answer transparently over HTTPS for their real provider domains:

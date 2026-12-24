@@ -151,6 +151,7 @@ func renderCheckMarkdown(w io.Writer, r *engine.CheckResult) {
 		markdownCheckBody(w, v, 2)
 	} else {
 		fmt.Fprintf(w, "\nScenario exits: %s.\n", markdownExits(v, true))
+		markdownBlockedHosts(w, v, true)
 	}
 }
 
@@ -189,6 +190,10 @@ func renderChecksMarkdown(w io.Writer, r *engine.CheckResult) {
 		fmt.Fprintf(w, "| %s | %s | %s |\n", mdText(s.Name), markdownScenarioResult(s), markdownExits(scenarioView(r, s), false))
 	}
 	markdownCheckWarnings(w, slices.DeleteFunc(slices.Clone(r.Warnings), func(warning string) bool { return saysScenarioError(r, warning) }))
+	if anyBlockedHosts(r) {
+		fmt.Fprintf(w, "\n**B%s** are listed by scenario below.\n", blockedCalls[1:])
+		markdownBlockedMeaning(w)
+	}
 	if r.Expectations == nil {
 		if sum := checkEffectiveSummary(r); sum != nil && len(sum.Top) > 0 {
 			markdownSummary(w, sum, "##")
@@ -230,8 +235,11 @@ func renderChecksMarkdown(w io.Writer, r *engine.CheckResult) {
 		if v := scenarioView(r, s); v.showDiff() {
 			v.diff = withoutShown(v.diff, r.Warnings)
 			markdownCheckBody(w, v, 3)
-		} else if exits := markdownExits(v, true); exits != "" {
-			fmt.Fprintf(w, "\nScenario exits: %s.\n", exits)
+		} else {
+			if exits := markdownExits(v, true); exits != "" {
+				fmt.Fprintf(w, "\nScenario exits: %s.\n", exits)
+			}
+			markdownBlockedHosts(w, v, false)
 		}
 	}
 }
@@ -279,6 +287,7 @@ func markdownCheckBody(w io.Writer, v checkView, level int) {
 	if s := stillClockSummary(v); s != "" {
 		fmt.Fprintf(w, "\nS%s.\n", s[1:])
 	}
+	markdownBlockedHosts(w, v, level == 2)
 	report := *v.diff
 	report.Warnings = make([]string, len(v.diff.Warnings))
 
