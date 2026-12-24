@@ -26,7 +26,7 @@ Requests require `Authorization: Bearer <key>` (`401` stray otherwise). `OpenAI-
 
 Without a matching rule, requests return deterministic synthetic answers:
 - **Text:** `doppel reply <hash> to "<last user message clipped to 60 chars>"`, or `doppel reply <hash> after <tool> returned "<result>"`. The 8-hex SHA-256 hash covers model, system prompt, conversation, and choice index `n`.
-- **Structured output:** `response_format` (Chat) or `text.format` (Responses) `json_schema` synthesizes a minimal schema-valid value (`$ref`, `$defs`, `allOf`/`anyOf`/`oneOf`, `enum`, `const`, `pattern`, `format` including `date` from doppel's clock and `email`, length/item/numeric bounds); unsupported keywords or unsatisfiable schemas return `400`. `json_object` returns `{}`.
+- **Structured output:** `response_format` (Chat) or `text.format` (Responses) `json_schema` synthesizes a minimal schema-valid value (`$ref`, `$defs`, `allOf`/`anyOf`/`oneOf`, `enum`, `const`, `pattern`, `format` including `date` from doppel's clock and `email`, length/item/numeric bounds); unsupported keywords or unsatisfiable schemas return `400`. A type that refers to itself ends as soon as it repeats: from there, a field that may be `null` is `null`. `json_object` returns `{}`.
 - **Tools:** `tool_choice` `"required"` (first tool) or named function synthesizes schema-valid arguments; `auto`/`none` return text unless matched by a rule.
 - **Limits:** `max_tokens`/`max_completion_tokens` (Chat) and `max_output_tokens` (Responses) truncate text (`finish_reason: "length"` / `status: "incomplete"`); `stop` cuts before the first match (`finish_reason: "stop"`), dropping tool calls.
 - **Embeddings:** Deterministic normalized word-sum unit vectors (`3072` dims for `text-embedding-3-large`, `1536` otherwise, or `dimensions`) as `float` or `base64`.
@@ -82,5 +82,6 @@ First matching rule wins (`match` conditions AND together):
 
 ## Determinism and limits
 
+- **Size limits:** For one request doppel makes at most 1,000,000 bytes of schema values, over all choices and tool calls, and spends at most 2,000,000 steps on its schemas. Beyond that it returns `400` (e.g. `minItems: 1000000000`); a rule with a `json` response or tool-call `arguments` avoids both. Embeddings: at most 6,291,456 numbers (2,048 inputs of 3,072 dimensions) and 300,000 words at 3,072 dimensions, more at fewer. Moderations: 10,000 inputs. Request bodies over 16 MB or with more than 1,000,000 JSON values return `413`. A number too large for a 64-bit float (`1e400`) returns `400`.
 - IDs (`chatcmpl-doppel...`, `call_doppel...`, `resp_doppel...`, `msg_doppel...`, `fc_doppel...`, `modr-doppel...`, `X-Request-Id: req_doppel...`) use state counters; `created`, `created_at`, `date` schema values, and `Date` headers use doppel's clock (`DOPPEL_CLOCK`, or stepping clock with [`clock_step`](../config.md#a-clock-that-steps)).
 - **Approximated or left out:** Synthetic text; no logprobs, annotations, or audio; `reasoning_tokens`/`cached_tokens` are 0; approximate token counts; model-specific parameter/context limits and absent `tool_choice` tool names are not enforced; streams record as assembled JSON.

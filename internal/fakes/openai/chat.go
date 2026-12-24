@@ -274,9 +274,7 @@ func (f *Fake) chat(x *exchange, m object) {
 		opts, _ := m["stream_options"].(map[string]any)
 		includeUsage, _ := opts["include_usage"].(bool)
 		sse := x.stream()
-		for _, chunk := range ChatChunks(resp, includeUsage) {
-			sse.Event("", chunk)
-		}
+		ChatChunks(resp, includeUsage, func(chunk object) { sse.Event("", chunk) })
 		sse.Raw("", "[DONE]")
 		x.record(resp)
 		return
@@ -284,8 +282,7 @@ func (f *Fake) chat(x *exchange, m object) {
 	x.json(200, resp)
 }
 
-func ChatChunks(resp object, includeUsage bool) []object {
-	var out []object
+func ChatChunks(resp object, includeUsage bool, send func(object)) {
 	chunk := func(choice object) object {
 		c := object{"id": resp["id"], "object": "chat.completion.chunk", "created": resp["created"], "model": resp["model"],
 			"service_tier": resp["service_tier"], "system_fingerprint": resp["system_fingerprint"], "choices": []any{choice}}
@@ -301,34 +298,33 @@ func ChatChunks(resp object, includeUsage bool) []object {
 		ch := raw.(object)
 		msg := ch["message"].(object)
 		i := ch["index"]
-		out = append(out, delta(i, object{"role": "assistant", "content": "", "refusal": nil}))
+		send(delta(i, object{"role": "assistant", "content": "", "refusal": nil}))
 		if c, ok := msg["content"].(string); ok && c != "" {
 			for _, p := range llm.Pieces(c) {
-				out = append(out, delta(i, object{"content": p}))
+				send(delta(i, object{"content": p}))
 			}
 		}
 		if r, ok := msg["refusal"].(string); ok {
 			for _, p := range llm.Pieces(r) {
-				out = append(out, delta(i, object{"refusal": p}))
+				send(delta(i, object{"refusal": p}))
 			}
 		}
 		if calls, ok := msg["tool_calls"].([]any); ok {
 			for j, rc := range calls {
 				c := rc.(object)
 				fn := c["function"].(object)
-				out = append(out, delta(i, object{"tool_calls": []any{object{"index": j, "id": c["id"], "type": "function", "function": object{"name": fn["name"], "arguments": ""}}}}))
+				send(delta(i, object{"tool_calls": []any{object{"index": j, "id": c["id"], "type": "function", "function": object{"name": fn["name"], "arguments": ""}}}}))
 				for _, p := range llm.JSONPieces(fn["arguments"].(string)) {
-					out = append(out, delta(i, object{"tool_calls": []any{object{"index": j, "function": object{"arguments": p}}}}))
+					send(delta(i, object{"tool_calls": []any{object{"index": j, "function": object{"arguments": p}}}}))
 				}
 			}
 		}
-		out = append(out, chunk(object{"index": i, "delta": object{}, "logprobs": nil, "finish_reason": ch["finish_reason"]}))
+		send(chunk(object{"index": i, "delta": object{}, "logprobs": nil, "finish_reason": ch["finish_reason"]}))
 	}
 	if includeUsage {
 		last := chunk(nil)
 		last["choices"] = []any{}
 		last["usage"] = resp["usage"]
-		out = append(out, last)
+		send(last)
 	}
-	return out
 }

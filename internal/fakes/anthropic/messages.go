@@ -348,17 +348,14 @@ func (f *Fake) messages(x *exchange, m object, h headers) {
 	}
 	if stream, _ := m["stream"].(bool); stream {
 		sse := x.stream()
-		for _, ev := range Events(msg) {
-			sse.Event(ev["type"].(string), ev)
-		}
+		Events(msg, func(ev object) { sse.Event(ev["type"].(string), ev) })
 		x.record(msg)
 		return
 	}
 	x.json(200, msg)
 }
 
-func Events(msg object) []object {
-	var out []object
+func Events(msg object, send func(object)) {
 	started := object{}
 	for k, v := range msg {
 		started[k] = v
@@ -369,11 +366,11 @@ func Events(msg object) []object {
 	}
 	usage["output_tokens"] = 1
 	started["content"], started["stop_reason"], started["stop_sequence"], started["stop_details"], started["usage"] = []any{}, nil, nil, nil, usage
-	out = append(out, object{"type": "message_start", "message": started})
+	send(object{"type": "message_start", "message": started})
 	pinged := false
 	ping := func() {
 		if !pinged {
-			out = append(out, object{"type": "ping"})
+			send(object{"type": "ping"})
 			pinged = true
 		}
 	}
@@ -381,30 +378,29 @@ func Events(msg object) []object {
 		b := rb.(object)
 		switch b["type"] {
 		case "text":
-			out = append(out, object{"type": "content_block_start", "index": i, "content_block": object{"type": "text", "text": ""}})
+			send(object{"type": "content_block_start", "index": i, "content_block": object{"type": "text", "text": ""}})
 			ping()
 			if t := b["text"].(string); t != "" {
 				for _, p := range llm.Pieces(t) {
-					out = append(out, object{"type": "content_block_delta", "index": i, "delta": object{"type": "text_delta", "text": p}})
+					send(object{"type": "content_block_delta", "index": i, "delta": object{"type": "text_delta", "text": p}})
 				}
 			}
 		case "tool_use":
-			out = append(out, object{"type": "content_block_start", "index": i, "content_block": object{"type": "tool_use", "id": b["id"], "name": b["name"], "input": object{}}})
+			send(object{"type": "content_block_start", "index": i, "content_block": object{"type": "tool_use", "id": b["id"], "name": b["name"], "input": object{}}})
 			ping()
 			args, _ := json.Marshal(b["input"])
 			for _, p := range llm.JSONPieces(string(args)) {
-				out = append(out, object{"type": "content_block_delta", "index": i, "delta": object{"type": "input_json_delta", "partial_json": p}})
+				send(object{"type": "content_block_delta", "index": i, "delta": object{"type": "input_json_delta", "partial_json": p}})
 			}
 		}
-		out = append(out, object{"type": "content_block_stop", "index": i})
+		send(object{"type": "content_block_stop", "index": i})
 	}
 	ping()
 	u := msg["usage"].(object)
-	out = append(out, object{
+	send(object{
 		"type":  "message_delta",
 		"delta": object{"stop_reason": msg["stop_reason"], "stop_sequence": msg["stop_sequence"], "stop_details": msg["stop_details"]},
 		"usage": object{"input_tokens": u["input_tokens"], "cache_creation_input_tokens": 0, "cache_read_input_tokens": 0, "output_tokens": u["output_tokens"]},
 	})
-	out = append(out, object{"type": "message_stop"})
-	return out
+	send(object{"type": "message_stop"})
 }

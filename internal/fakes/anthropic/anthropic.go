@@ -3,7 +3,6 @@ package anthropic
 import (
 	"encoding/json"
 	"fmt"
-	"io"
 	"net/http"
 	"slices"
 	"strconv"
@@ -144,7 +143,7 @@ func (x *exchange) stream() *llm.SSE {
 func (f *Fake) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	f.act.Begin()
 	defer f.act.End()
-	raw, _ := io.ReadAll(r.Body)
+	raw, tooLarge := llm.ReadBody(r)
 	call := record.Call{Service: "anthropic", Kind: record.Request, Method: r.Method, Path: r.URL.Path, Request: record.Body(r.Header.Get("Content-Type"), raw)}
 	if r.URL.RawQuery != "" {
 		call.Query = record.Form(r.URL.Query())
@@ -160,7 +159,11 @@ func (f *Fake) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	x.requestID = f.next("req_")
-	f.route(x, r, raw)
+	if tooLarge {
+		x.fail(&apiError{status: 413, typ: "request_too_large", msg: "doppel's fake Anthropic API does not take " + llm.TooLarge})
+	} else {
+		f.route(x, r, raw)
+	}
 	call.Status, call.Response = x.status, x.recorded
 	f.rec.Add(call)
 }
@@ -178,6 +181,10 @@ func (f *Fake) route(x *exchange, r *http.Request, raw []byte) {
 		m, err := llm.Decode(raw)
 		if media != "application/json" || err != nil {
 			x.fail(invalid("There was an issue with your request body: it must be a JSON object sent with Content-Type: application/json"))
+			return nil, false
+		}
+		if err := llm.CheckNumbers(m); err != nil {
+			x.fail(invalid("There was an issue with your request body: %s", err))
 			return nil, false
 		}
 		return m, true
