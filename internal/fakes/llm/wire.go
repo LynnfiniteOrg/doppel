@@ -8,15 +8,46 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
+	"maps"
 	"math"
 	"net/http"
 	"os"
+	"slices"
 	"strings"
 	"unicode"
 )
 
+const (
+	maxEmbedded   = 2048 * 3072
+	maxEmbedSteps = 300_000 * 3072
+	leastPerInput = 64
+)
+
+func CheckEmbeddings(texts []string, dims int) error {
+	if dims > maxEmbedded || len(texts) > maxEmbedded/max(dims, leastPerInput) {
+		return fmt.Errorf("%d inputs with %d dimensions: that is more than the %d numbers doppel makes for one request", len(texts), dims, maxEmbedded)
+	}
+	words := 0
+	for _, t := range texts {
+		in := false
+		for _, r := range t {
+			letter := inWord(r)
+			if letter && !in {
+				words++
+			}
+			in = letter
+		}
+	}
+	if words > maxEmbedSteps/dims {
+		return fmt.Errorf("%d words with %d dimensions: that is more than doppel embeds in one request (%d words at this size)", words, dims, maxEmbedSteps/dims)
+	}
+	return nil
+}
+
+func inWord(r rune) bool { return unicode.IsLetter(r) || unicode.IsDigit(r) }
+
 func Embedding(model, text string, dims int) []float32 {
-	words := strings.FieldsFunc(strings.ToLower(text), func(r rune) bool { return !unicode.IsLetter(r) && !unicode.IsDigit(r) })
+	words := strings.FieldsFunc(strings.ToLower(text), func(r rune) bool { return !inWord(r) })
 	if len(words) == 0 {
 		words = []string{text}
 	}
@@ -141,6 +172,28 @@ func Decode(raw []byte) (map[string]any, error) {
 	return m, nil
 }
 
+func CheckNumbers(v any) error {
+	switch x := v.(type) {
+	case json.Number:
+		if _, err := x.Float64(); err != nil {
+			return fmt.Errorf("the number %s is out of range", Clip(string(x), 40))
+		}
+	case []any:
+		for _, c := range x {
+			if err := CheckNumbers(c); err != nil {
+				return err
+			}
+		}
+	case map[string]any:
+		for _, k := range slices.Sorted(maps.Keys(x)) {
+			if err := CheckNumbers(x[k]); err != nil {
+				return err
+			}
+		}
+	}
+	return nil
+}
+
 func LoadState(file string, v any) error {
 	b, err := os.ReadFile(file)
 	if os.IsNotExist(err) {
@@ -149,7 +202,7 @@ func LoadState(file string, v any) error {
 	if err != nil {
 		return err
 	}
-	return json.Unmarshal(b, v)
+	return decodeJSON(b, v)
 }
 
 func SaveState(file string, v any) error {

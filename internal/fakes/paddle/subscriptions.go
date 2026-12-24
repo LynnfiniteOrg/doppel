@@ -204,6 +204,43 @@ var updateSubscriptionSpec = spec{"items": []spec{{"price_id": nil, "quantity": 
 
 var prorationModes = []string{"prorated_immediately", "prorated_next_billing_period", "full_immediately", "full_next_billing_period", "do_not_bill"}
 
+func subscriptionError(code, detail string) *apiError {
+	e := requestError(400, code, detail)
+	e.docs = "https://developer.paddle.com/errors/subscriptions/" + code
+	return e
+}
+
+func keepQuantities(s object, raw []any) ([]any, *apiError) {
+	current := map[string]int64{}
+	for _, it := range list(s["items"]) {
+		n, _ := intOf(obj(it)["quantity"])
+		current[str(obj(obj(it)["price"]), "id")] += n
+	}
+	seen := map[string]bool{}
+	out := make([]any, len(raw))
+	for i, it := range raw {
+		item := copyValue(obj(it)).(object)
+		out[i] = item
+		id := str(item, "price_id")
+		if id == "" {
+			continue
+		}
+		if seen[id] {
+			return nil, subscriptionError("subscription_duplicate_price_ids", "A subscription can't have multiple items with the same `price_id`.")
+		}
+		seen[id] = true
+		if item["quantity"] != nil {
+			continue
+		}
+		n, exists := current[id]
+		if !exists {
+			return nil, subscriptionError("subscription_quantity_missing_for_new_items", "the quantity field must be included for each new item to be added")
+		}
+		item["quantity"], item[hidden+"kept"] = n, true
+	}
+	return out, nil
+}
+
 func (f *Fake) updateSubscription(s object, body any) *apiError {
 	if err := check(body, updateSubscriptionSpec); err != nil {
 		return err
@@ -245,7 +282,11 @@ func (f *Fake) updateSubscription(s object, body any) *apiError {
 		if mode == "" {
 			return invalidField("proration_billing_mode", "is required when items change")
 		}
-		items, _, err := f.items(list(b["items"]), str(s, "currency_code"), "items")
+		raw, err := keepQuantities(s, list(b["items"]))
+		if err != nil {
+			return err
+		}
+		items, _, err := f.items(raw, str(s, "currency_code"), "items")
 		if err != nil {
 			return err
 		}

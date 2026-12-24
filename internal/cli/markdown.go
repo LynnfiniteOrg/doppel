@@ -428,7 +428,7 @@ func markdownSectionsAtWithExtras(w io.Writer, r *diff.Report, summary *diff.Sum
 			if it.Change == "only_in_b" {
 				label = "Added in branch: " + s.label(it.B)
 			}
-			markdownDetailsWithDiffs(w, label+diff.ClockNote(it.Clock), it)
+			markdownDetailsWithDiffs(w, label+diff.NotSentNote(it.A, it.B)+diff.ClockNote(it.Clock), it)
 		}
 	}
 	if coverage != nil && !coverage.Empty() {

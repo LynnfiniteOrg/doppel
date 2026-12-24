@@ -270,21 +270,11 @@ func readForm(r *http.Request, isMIME bool) (form map[string]any, sent map[strin
 		}
 	}
 	if haveRaw {
-		email, s := mailmsg.Parse(raw, bareAll(values(form, "to")))
+		email, s := mailmsg.Parse(raw, nil)
 		form["message"] = email
 		sent = s
 	}
 	return form, sent, nil
-}
-
-func bareAll(list []string) []string {
-	var out []string
-	for _, v := range mailmsg.Addresses(list...) {
-		if b := mailmsg.Bare(v.(string)); b != "" {
-			out = append(out, b)
-		}
-	}
-	return out
 }
 
 func (f *Fake) send(r *http.Request, domain string, isMIME bool) (int, any, any) {

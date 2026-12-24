@@ -4,7 +4,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"io"
 	"net/http"
 	"slices"
 	"sort"
@@ -170,7 +169,7 @@ func (x *exchange) stream() *llm.SSE {
 func (f *Fake) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	f.act.Begin()
 	defer f.act.End()
-	raw, _ := io.ReadAll(r.Body)
+	raw, tooLarge := llm.ReadBody(r)
 	call := record.Call{Service: "openai", Kind: record.Request, Method: r.Method, Path: r.URL.Path, Request: record.Body(r.Header.Get("Content-Type"), raw)}
 	if r.URL.RawQuery != "" {
 		call.Query = record.Form(r.URL.Query())
@@ -185,7 +184,11 @@ func (f *Fake) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	x.requestID = f.next("req_")
-	f.route(x, r.Method, r.URL.Path, raw, r.Header.Get("Content-Type"))
+	if tooLarge {
+		x.fail(&apiError{status: 413, msg: "doppel's fake OpenAI does not take " + llm.TooLarge, typ: "invalid_request_error"})
+	} else {
+		f.route(x, r.Method, r.URL.Path, raw, r.Header.Get("Content-Type"))
+	}
 	call.Status, call.Response = x.status, x.recorded
 	f.rec.Add(call)
 }
@@ -204,6 +207,10 @@ func (f *Fake) route(x *exchange, method, path string, raw []byte, contentType s
 		m, err := llm.Decode(raw)
 		if err != nil {
 			x.fail(invalid(nil, "We could not parse the JSON body of your request. (HINT: This likely means you aren't using your HTTP library correctly. The OpenAI API expects a JSON payload, but what was sent was not valid JSON. If you have trouble figuring out how to fix this, please contact us through our help center at help.openai.com.)"))
+			return nil, false
+		}
+		if err := llm.CheckNumbers(m); err != nil {
+			x.fail(invalid(nil, "We could not parse the JSON body of your request: %s.", err))
 			return nil, false
 		}
 		return m, true

@@ -574,8 +574,9 @@ func summarizeEmails(emails []ItemDiff, scenario string) []SummaryItem {
 	for _, it := range emails {
 		m := itemSideMap(it)
 		subject := stringField(m, "subject")
-		to := formatRecipients(m["to"])
-		toKey := recipientsKey(m["to"])
+		notSent := NotSentNote(it.A, it.B)
+		to := formatRecipients(m["to"]) + notSent
+		toKey := recipientsKey(m["to"]) + notSent
 		kind := itemKind(it.Change)
 		target := subject
 		if target == "" {
@@ -628,6 +629,17 @@ func recipientsKey(v any) string {
 			parts[i] = fmt.Sprint(item)
 		}
 		return strings.Join(parts, "\x01")
+	}
+	return ""
+}
+
+func NotSentNote(a, b any) string {
+	m, _ := b.(map[string]any)
+	if m == nil {
+		m, _ = a.(map[string]any)
+	}
+	if to := formatRecipients(m["not_sent_to"]); to != "" {
+		return " (not sent to " + to + ")"
 	}
 	return ""
 }

@@ -8,6 +8,7 @@ import (
 	"maps"
 	netmail "net/mail"
 	"net/url"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -245,14 +246,10 @@ func (in *Inbox) emailIndexes(address string) []int {
 		if e.Kind != KindEmail {
 			continue
 		}
-		for _, field := range []string{"to", "cc", "bcc"} {
-			for _, raw := range stringSlice(e.Item[field]) {
-				for _, mail := range parseAddresses(raw) {
-					ids := in.emails[mail]
-					if len(ids) == 0 || ids[len(ids)-1] != i {
-						in.emails[mail] = append(ids, i)
-					}
-				}
+		for _, mail := range recipients(e) {
+			ids := in.emails[mail]
+			if len(ids) == 0 || ids[len(ids)-1] != i {
+				in.emails[mail] = append(ids, i)
 			}
 		}
 	}
@@ -292,25 +289,28 @@ func matchesTo(e Entry, want string) bool {
 	switch e.Kind {
 	case KindEmail:
 		target := bareAddress(want)
-		if target == "" {
-			return false
-		}
-		for _, field := range []string{"to", "cc", "bcc"} {
-			for _, addr := range stringSlice(e.Item[field]) {
-				for _, parsed := range parseAddresses(addr) {
-					if parsed == target {
-						return true
-					}
-				}
-			}
-		}
-		return false
+		return target != "" && slices.Contains(recipients(e), target)
 	case KindSMS:
 		to, _ := e.Item["To"].(string)
 		return strings.EqualFold(to, want)
 	default:
 		return false
 	}
+}
+
+func recipients(e Entry) []string {
+	missed := stringSlice(e.Item["not_sent_to"])
+	var out []string
+	for _, field := range []string{"to", "cc", "bcc"} {
+		for _, raw := range stringSlice(e.Item[field]) {
+			for _, mail := range parseAddresses(raw) {
+				if !slices.Contains(missed, mail) {
+					out = append(out, mail)
+				}
+			}
+		}
+	}
+	return out
 }
 
 func matchesChannel(e Entry, want string) bool {
