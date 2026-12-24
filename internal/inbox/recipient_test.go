@@ -48,3 +48,17 @@ func TestEmailIndexPreservesRecipientFilters(t *testing.T) {
 		t.Fatalf("duplicate match or out of order: %+v, %d, %v", items, total, matched)
 	}
 }
+
+func TestEmailFilterSkipsPeopleNotSentTo(t *testing.T) {
+	in := New(testExtract)
+	in.RecordCall(record.Call{Service: "mail", Request: map[string]any{
+		"to": []any{"ann@example.test", "Bob <Bob@example.test>"}, "bcc": []any{"audit@example.test"}, "not_sent_to": []any{"bob@example.test"}, "subject": "Hi",
+	}})
+	for to, want := range map[string]int{"ann@example.test": 1, "audit@example.test": 1, "bob@example.test": 0} {
+		for _, f := range []Filter{{Kind: KindEmail, To: to}, {To: to}} {
+			if items, _ := in.List(f); len(items) != want {
+				t.Fatalf("filter %+v: %+v, want %d", f, items, want)
+			}
+		}
+	}
+}

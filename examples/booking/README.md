@@ -73,7 +73,7 @@ initialization time. SQLite runs do not import the Postgres driver.
 | `GET /health` | Readiness. |
 | `POST /users` `{email, name, phone?}` | Sign up; sends a welcome email. `phone` is optional, in E.164 form. |
 | `GET /slots?limit=&room_id=` | Open future slots. |
-| `POST /bookings` `{user_id, slot_id}` | Holds the slot and creates a Stripe PaymentIntent. Texts the user, if they have a phone number. |
+| `POST /bookings` `{user_id, slot_id}` | Holds the slot and creates a Stripe PaymentIntent, limited to payment methods that never redirect because the API has no page to return to. Texts the user, if they have a phone number. |
 | `POST /bookings/:id/pay` `{payment_method}` | Confirms the payment. The `payment_intent.succeeded` webhook marks it paid, writes `receipts/<id>.txt`, stores `<id>.json` in the `invoices` bucket and sends a confirmation. |
 | `GET /bookings/:id` | |
 | `POST /bookings/:id/cancel` | Frees the slot and refunds a paid booking, and texts the user. The `charge.refunded` webhook sends a refund email. |

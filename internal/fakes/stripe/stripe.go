@@ -40,11 +40,14 @@ type Fake struct {
 	idempotent       map[string]*idempotentResult
 	conn             connectRequest
 	connectWebhook   string
+	requestVersion   string
+	highestVersion   string
 }
 
 type data struct {
-	Counters map[string]int            `json:"counters"`
-	Objects  map[string]map[string]any `json:"objects"`
+	Counters   map[string]int            `json:"counters"`
+	Objects    map[string]map[string]any `json:"objects"`
+	APIVersion string                    `json:"api_version,omitempty"`
 }
 
 type object = map[string]any
@@ -95,6 +98,9 @@ func (f *Fake) baseURL() string {
 func (f *Fake) Close() error {
 	f.mu.Lock()
 	defer f.mu.Unlock()
+	if f.data.APIVersion == "" {
+		f.data.APIVersion = f.highestVersion
+	}
 	b, err := json.MarshalIndent(f.data, "", "  ")
 	if err != nil {
 		return err
@@ -181,7 +187,9 @@ func (f *Fake) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 	f.mu.Lock()
 	f.recorded = recorded
+	call.APIVersion = f.startRequest(r.Header.Get("Stripe-Version"))
 	acting, status, body, replayed := f.answerAs(r.Header.Get("Stripe-Account"), r.Header.Get("Authorization"), r.Method, r.URL.Path, params, key)
+	f.requestVersion = ""
 	f.recorded = nil
 	f.mu.Unlock()
 	if acting != "" {
@@ -233,6 +241,8 @@ func (f *Fake) route(method, path string, p map[string]any) (object, *apiError) 
 		return f.confirmIntent(rest[0], p)
 	case resource == "payment_intents" && len(rest) == 2 && rest[1] == "cancel" && method == "POST":
 		return f.cancelIntent(rest[0], p)
+	case resource == "payment_intents" && len(rest) == 2 && rest[1] == "capture" && method == "POST":
+		return f.captureIntent(rest[0], p)
 	case resource == "charges" && len(rest) == 1 && method == "GET":
 		if err := check(p, retrieveParams); err != nil {
 			return nil, err
@@ -340,25 +350,43 @@ func (f *Fake) createIntent(p map[string]any) (object, *apiError) {
 	if apiErr != nil {
 		return nil, apiErr
 	}
+	options, apiErr := paymentOptions(p)
+	if apiErr != nil {
+		return nil, apiErr
+	}
+	pm := str(p, "payment_method")
+	if pm != "" {
+		if _, _, err := f.cardFor(pm, "payment_method"); err != nil {
+			return nil, err
+		}
+	}
 	id := f.newID("pi")
 	pi := object{
-		"id": id, "object": "payment_intent", "amount": amount, "amount_received": int64(0),
+		"id": id, "object": "payment_intent", "amount": amount, "amount_capturable": int64(0), "amount_received": int64(0),
 		"currency": currency, "status": "requires_payment_method", "client_secret": id + "_secret_doppel",
 		"metadata": metadata(p), "payment_method": nil, "latest_charge": nil, "created": f.now(),
 		"livemode": false, "customer": nullable(str(p, "customer")), "description": nullable(str(p, "description")),
 		"capture_method": "automatic", "confirmation_method": "automatic",
-		"payment_method_types": []any{"card"}, "last_payment_error": nil,
+		"payment_method_types": []any{"card"}, "last_payment_error": nil, "next_action": nil,
 	}
-	if pm := str(p, "payment_method"); pm != "" {
+	if pm != "" {
 		pi["payment_method"] = pm
 		pi["status"] = "requires_confirmation"
 	}
-	for k, v := range connect {
-		pi[k] = v
+	for _, values := range []object{connect, options} {
+		for k, v := range values {
+			pi[k] = v
+		}
 	}
 	f.data.Objects[id] = pi
 	if str(p, "confirm") == "true" {
-		return f.confirmIntent(id, map[string]any{})
+		attempt := map[string]any{}
+		for _, k := range []string{"off_session", "error_on_requires_action"} {
+			if v, ok := p[k]; ok {
+				attempt[k] = v
+			}
+		}
+		return f.confirmIntent(id, attempt)
 	}
 	return pi, nil
 }
@@ -370,6 +398,28 @@ func (f *Fake) updateIntent(id string, p map[string]any) (object, *apiError) {
 	}
 	if err := updateIntentConnect(p); err != nil {
 		return nil, err
+	}
+	options, err := paymentOptions(p)
+	if err != nil {
+		return nil, err
+	}
+	if len(options) > 0 && !unconfirmed(pi) {
+		return nil, intentState(pi, "updated")
+	}
+	if p["amount"] != nil && pi["status"] == "requires_capture" {
+		return nil, intentState(pi, "updated")
+	}
+	if pm := str(p, "payment_method"); pm != "" {
+		if !unconfirmed(pi) {
+			return nil, intentState(pi, "updated")
+		}
+		if _, _, err := f.cardFor(pm, "payment_method"); err != nil {
+			return nil, err
+		}
+		pi["payment_method"], pi["status"], pi["next_action"] = pm, "requires_confirmation", nil
+	}
+	for k, v := range options {
+		pi[k] = v
 	}
 	if amount, ok := integer(p["amount"]); ok {
 		pi["amount"] = amount
@@ -387,78 +437,6 @@ func (f *Fake) updateIntent(id string, p map[string]any) (object, *apiError) {
 	if d := str(p, "description"); d != "" {
 		pi["description"] = d
 	}
-	return pi, nil
-}
-
-var declines = map[string]string{
-	"pm_card_chargeDeclined":                  "generic_decline",
-	"pm_card_visa_chargeDeclined":             "generic_decline",
-	"pm_card_chargeDeclinedInsufficientFunds": "insufficient_funds",
-	"pm_card_chargeDeclinedLostCard":          "lost_card",
-	"pm_card_chargeDeclinedStolenCard":        "stolen_card",
-	"pm_card_chargeDeclinedExpiredCard":       "expired_card",
-}
-
-func (f *Fake) confirmIntent(id string, p map[string]any) (object, *apiError) {
-	pi, err := f.get("pi", "payment_intent", id)
-	if err != nil {
-		return nil, err
-	}
-	if s := pi["status"]; s != "requires_payment_method" && s != "requires_confirmation" {
-		return nil, fail(400, "invalid_request_error", "payment_intent_unexpected_state", "",
-			fmt.Sprintf("This PaymentIntent's status is %s, so it cannot be confirmed.", s))
-	}
-	pm := str(p, "payment_method")
-	if pm == "" {
-		pm, _ = pi["payment_method"].(string)
-	}
-	if pm == "" {
-		return nil, invalid("payment_method", "You must provide a payment method to confirm this PaymentIntent.")
-	}
-	pi["payment_method"] = pm
-	if code, declined := declines[pm]; declined {
-		lastErr := object{"type": "card_error", "code": "card_declined", "decline_code": code, "message": "Your card was declined."}
-		pi["status"] = "requires_payment_method"
-		pi["last_payment_error"] = lastErr
-		f.emit("payment_intent.payment_failed", pi)
-		body := object{}
-		for k, v := range lastErr {
-			body[k] = v
-		}
-		body["payment_intent"] = pi
-		return nil, &apiError{status: 402, body: object{"error": body}}
-	}
-	if !strings.HasPrefix(pm, "pm_") {
-		return nil, fail(400, "invalid_request_error", "resource_missing", "payment_method", fmt.Sprintf("No such PaymentMethod: '%s'", pm))
-	}
-	amount, _ := integer(pi["amount"])
-	charge := object{
-		"id": f.newID("ch"), "object": "charge", "amount": amount, "amount_refunded": int64(0),
-		"currency": pi["currency"], "paid": true, "captured": true, "refunded": false, "status": "succeeded",
-		"payment_intent": id, "payment_method": pm, "created": f.now(), "livemode": false, "metadata": pi["metadata"],
-	}
-	f.data.Objects[charge["id"].(string)] = charge
-	pi["status"] = "succeeded"
-	pi["amount_received"] = amount
-	pi["latest_charge"] = charge["id"]
-	pi["last_payment_error"] = nil
-	f.emit("payment_intent.succeeded", pi)
-	f.chargeConnect(pi, charge)
-	return pi, nil
-}
-
-func (f *Fake) cancelIntent(id string, p map[string]any) (object, *apiError) {
-	pi, err := f.get("pi", "payment_intent", id)
-	if err != nil {
-		return nil, err
-	}
-	if s := pi["status"]; s == "succeeded" || s == "canceled" {
-		return nil, fail(400, "invalid_request_error", "payment_intent_unexpected_state", "",
-			fmt.Sprintf("You cannot cancel this PaymentIntent because it has a status of %s.", s))
-	}
-	pi["status"] = "canceled"
-	pi["cancellation_reason"] = nullable(str(p, "cancellation_reason"))
-	f.emit("payment_intent.canceled", pi)
 	return pi, nil
 }
 
@@ -483,11 +461,15 @@ func (f *Fake) createRefund(p map[string]any) (object, *apiError) {
 	if err != nil {
 		return nil, err
 	}
-	total, _ := integer(charge["amount"])
+	total := capturedAmount(charge)
 	refunded, _ := integer(charge["amount_refunded"])
 	amount := total - refunded
 	if v, ok := integer(p["amount"]); ok {
 		amount = v
+	}
+	if charge["status"] == "failed" || charge["captured"] == false {
+		return nil, fail(400, "invalid_request_error", "charge_not_refundable", "",
+			fmt.Sprintf("Charge %s was never captured, so it can't be refunded. Cancel its PaymentIntent to release a hold.", chargeID))
 	}
 	if refunded >= total {
 		return nil, fail(400, "invalid_request_error", "charge_already_refunded", "", fmt.Sprintf("Charge %s has already been refunded.", chargeID))
@@ -523,8 +505,8 @@ func (f *Fake) emitChange(typ string, obj object, previous object) {
 		data["previous_attributes"] = previous
 	}
 	event := object{
-		"id": f.newID("evt"), "object": "event", "api_version": "doppel-fake", "created": f.now(),
-		"type": typ, "data": data, "livemode": false, "pending_webhooks": 1,
+		"id": f.newID("evt"), "object": "event", "api_version": nil, "created": f.now(),
+		"type": typ, "data": data, "livemode": false,
 		"request": object{"id": nil, "idempotency_key": nil},
 	}
 	account := f.eventAccount(obj)
@@ -533,11 +515,9 @@ func (f *Fake) emitChange(typ string, obj object, previous object) {
 	}
 	recorded := f.recorded
 	recipients := f.eventRecipients(typ, account)
+	event["pending_webhooks"] = len(recipients)
 	for _, recipient := range recipients {
-		event["api_version"] = recipient.version
-		if recipient.version != "doppel-fake" {
-			event["pending_webhooks"] = len(recipients)
-		}
+		event["api_version"] = f.eventAPIVersion(recipient.version)
 		payload, err := json.Marshal(event)
 		if err != nil {
 			return

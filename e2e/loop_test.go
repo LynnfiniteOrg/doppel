@@ -311,6 +311,13 @@ func TestCallsAreRecorded(t *testing.T) {
 			if c.Service == "app" {
 				continue
 			}
+			if c.Service == "stripe" && c.Path == "/v1/payment_intents" {
+				params, _ := c.Request.(map[string]any)
+				methods, _ := params["automatic_payment_methods"].(map[string]any)
+				if methods["allow_redirects"] != "never" && params["return_url"] == nil {
+					t.Fatalf("Stripe refuses to confirm this payment intent without a return_url: %v", params)
+				}
+			}
 			path := c.Path
 			if c.Service == "s3" && strings.HasPrefix(path, "/invoices/") && strings.HasSuffix(path, ".json") {
 				path = "/invoices/{booking}.json"

@@ -40,6 +40,8 @@ func (f *Fake) routeExtra(method string, parts []string, p map[string]any) (obj 
 
 func (f *Fake) renderExtras(out object) {
 	switch out["object"] {
+	case "payment_intent":
+		f.renderIntent(out)
 	case "coupon":
 		out["valid"] = f.couponValid(out)
 	case "billing_portal.configuration":

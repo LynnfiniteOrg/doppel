@@ -116,7 +116,7 @@ func TestGhostWebhookEndpoints(t *testing.T) {
 		"enabled_events[1]", "checkout.session.done")
 	h.fails(400, "parameter_missing", "POST", "/v1/webhook_endpoints", "url", "http://x/")
 	h.fails(400, "url_invalid", "POST", "/v1/webhook_endpoints", "url", "not a url", "enabled_events[0]", "*")
-	h.fails(400, "", "POST", "/v1/webhook_endpoints", "url", "http://x/", "enabled_events[0]", "*", "api_version", "2024-06-20")
+	h.fails(400, "", "POST", "/v1/webhook_endpoints", "url", "http://x/", "enabled_events[0]", "*", "api_version", "2024-13-20")
 
 	for _, e := range []string{id, only["id"].(string), off["id"].(string)} {
 		if del := h.ok("DELETE", "/v1/webhook_endpoints/"+e); del["deleted"] != true || del["id"] != e {

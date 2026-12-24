@@ -681,6 +681,7 @@ func (f *Fake) createAccountLink(p map[string]any) (object, *apiError) {
 	link := object{"id": f.newID("acctlink"), "object": "account_link", "account": id, "type": typ,
 		"refresh_url": nullable(str(p, "refresh_url")), "return_url": nullable(str(p, "return_url")),
 		"created": f.now(), "expires_at": f.now() + 300, hidden + "used": false}
+	f.keepVersion(link)
 	f.data.Objects[link["id"].(string)] = link
 	return link, nil
 }
