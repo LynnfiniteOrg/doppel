@@ -39,6 +39,7 @@ var annotations = []string{
 	"$schema", "$id", "$anchor", "$comment", "$defs", "definitions", "title", "description", "default",
 	"examples", "deprecated", "readOnly", "writeOnly", "contentEncoding", "contentMediaType", "strict",
 	"nullable", "discriminator", "$dynamicAnchor", "x-stainless-any",
+	"example", "ge", "gt", "le", "lt", "multiple_of", "max_digits", "decimal_places",
 }
 
 var supported = []string{

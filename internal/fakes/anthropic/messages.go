@@ -275,6 +275,12 @@ func parse(m object, h headers, count bool) (*llm.Request, *apiError) {
 		}
 		req.Format = llm.Format{Kind: "json_schema", Schema: schema}
 	}
+	if !count {
+		tools, _ := m["tools"].([]any)
+		if e := checkStrict(model, tools, format); e != nil {
+			return nil, e
+		}
+	}
 	if seqs, ok := m["stop_sequences"].([]any); ok {
 		for _, s := range seqs {
 			ss, ok := s.(string)
