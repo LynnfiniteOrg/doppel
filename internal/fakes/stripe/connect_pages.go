@@ -168,6 +168,7 @@ func (f *Fake) serveWrongHost(w http.ResponseWriter, r *http.Request) bool {
 		query = record.Form(r.URL.Query())
 	}
 	call := record.Call{Service: "stripe", Kind: record.Request, Method: r.Method, Path: r.URL.Path, Query: query, Status: e.status}
+	call.NoteIdempotencyKey(r.Header)
 	call.Response = record.Body("application/json", writeJSON(w, e.status, e.body))
 	f.rec.Add(call)
 	return true

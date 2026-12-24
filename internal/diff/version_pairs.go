@@ -194,13 +194,15 @@ func comparableCalls(a, b, control *Side) (ac, bc, cc []record.Call) {
 	if control != nil {
 		cc = control.Calls
 	}
+	keyed := comparableKeys(a.Calls, b.Calls, cc)
+	ac, bc, cc = keyed[0], keyed[1], keyed[2]
 	mixed := mixedVersions(a, b, control)
 	if len(mixed) == 0 {
-		return a.Calls, b.Calls, cc
+		return ac, bc, cc
 	}
-	ab := pairCalls(a.Calls, b.Calls, mixed)
+	ab := pairCalls(ac, bc, mixed)
 	if control != nil {
-		again := pairCalls(a.Calls, cc, mixed)
+		again := pairCalls(ac, cc, mixed)
 		for i, newest := range again.newestA {
 			ab.newestA[i] = ab.newestA[i] || newest
 		}
@@ -208,7 +210,7 @@ func comparableCalls(a, b, control *Side) (ac, bc, cc []record.Call) {
 		share(again.pairs, ab.newestA, again.newestB)
 		cc = inComparableShape(cc, again.newestB)
 	}
-	return inComparableShape(a.Calls, ab.newestA), inComparableShape(b.Calls, ab.newestB), cc
+	return inComparableShape(ac, ab.newestA), inComparableShape(bc, ab.newestB), cc
 }
 
 func tradedVersions(a, b *Side, service, kind string) []string {

@@ -318,3 +318,58 @@ func TestStripeBillingWebhookEndpoint(t *testing.T) {
 		t.Fatalf("the diff lacks the missing event:\n%s", report)
 	}
 }
+
+// The official SDK gives each POST an Idempotency-Key. A version whose own HTTP client drops it sends the same calls
+// otherwise, and could charge twice after a retry.
+func TestStripeLostIdempotencyKey(t *testing.T) {
+	t.Parallel()
+	e := &env{t: t, b: backend{"sqlite", "doppel.billing.json"}, app: fixtureApp(t, "billing", "", "", ""), store: filepath.Join(t.TempDir(), "store")}
+	e.snapshot("base")
+	client := `httpClient: Stripe.createFetchHttpClient((url, init) => {
+      const headers = new Headers(init.headers);
+      %sreturn fetch(url, { ...init, headers });
+    }),
+    ...options,`
+	version := func(drop string) string {
+		return fixtureApp(t, "billing", "billing/common.mjs", "...options,", strings.Replace(client, "%s", drop, 1))
+	}
+	a := e.run(e.fork("base", "a").Name, version(""))
+	kept := e.run(e.fork("base", "kept").Name, version(""))
+	lost := e.run(e.fork("base", "lost").Name, version(`headers.delete("Idempotency-Key"); `))
+	if d := e.diff(a.Fork, kept.Fork); !d.Equal {
+		t.Fatalf("the same code must give an empty diff: %+v", d)
+	}
+	d := e.diff(a.Fork, lost.Fork)
+	if d.Equal || len(d.Calls) == 0 {
+		t.Fatalf("a lost key must show in the diff: %+v", d)
+	}
+	for _, c := range d.Calls {
+		fields, _ := c["fields"].([]any)
+		if len(fields) != 1 || fields[0].(map[string]any)["path"] != "idempotency_key" {
+			t.Fatalf("only the key was lost: %v", c)
+		}
+	}
+	report, _ := e.doppel("diff", a.Fork, lost.Fork)
+	if !strings.Contains(string(report), "idempotency_key") {
+		t.Fatalf("the report doesn't name it:\n%s", report)
+	}
+
+	// A recording from before keys were recorded says nothing about them, so it differs from neither.
+	path := filepath.Join(a.Dir, "calls.jsonl")
+	b, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	old := strings.NewReplacer(`,"idempotency_key":"sent"`, "", `,"idempotency_key":"not sent"`, "").Replace(string(b))
+	if old == string(b) || strings.Contains(old, "idempotency_key\"") {
+		t.Fatalf("couldn't make an old recording from:\n%s", b)
+	}
+	if err := os.WriteFile(path, []byte(old), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	for _, other := range []runOut{kept, lost} {
+		if d := e.diff(a.Fork, other.Fork); !d.Equal {
+			t.Fatalf("an old recording against %s: %+v", other.Fork, d)
+		}
+	}
+}

@@ -139,7 +139,7 @@ func Compare(a, b, control *Side) *Report {
 
 func identicalCall(a, b record.Call) bool {
 	return a.Seq == b.Seq && a.Service == b.Service && a.Kind == b.Kind && a.Method == b.Method &&
-		a.Host == b.Host && a.Path == b.Path && a.Status == b.Status && identicalObject(a.Headers, b.Headers) &&
+		a.Host == b.Host && a.Path == b.Path && a.Status == b.Status && a.IdempotencyKey == b.IdempotencyKey && identicalObject(a.Headers, b.Headers) &&
 		identicalValue(a.Query, b.Query) && identicalValue(a.Request, b.Request) && identicalValue(a.Response, b.Response)
 }
 
@@ -584,6 +584,9 @@ func split(calls []record.Call) sections {
 			item["response"] = c.Response
 		}
 		item["headers"] = c.Headers
+		if c.IdempotencyKey != "" {
+			item["idempotency_key"] = c.IdempotencyKey
+		}
 		switch {
 		case c.Service == "blocked":
 			item["host"] = c.Host

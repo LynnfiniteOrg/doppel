@@ -40,6 +40,21 @@ Any `Bearer` or `Basic` key works (`Authorization` missing/invalid returns `401`
 - **Lists & expand:** Lists return newest first (`limit` 1–100 default 10, `starting_after`, `ending_before`). `expand[]` resolves IDs up to 4 levels (incl. session `line_items` and non-canceled customer `subscriptions` with `total_count`). Subscription items and invoice lines embed `price` and legacy `plan`; `discounts` can be expanded, and so can an invoice's `payments` and `confirmation_secret` from `2025-03-31.basil`.
 - **Errors & idempotency:** Unimplemented routes return `404`; unknown/unsupported params return `400`, except legacy payment endpoints (`customers` create, `payment_intents`, `refunds` create) which ignore unknown params. `Idempotency-Key` on `POST` replays matching `(method, path, params)` with `Idempotent-Replayed: true` within the current run only (`400 idempotency_error` on mismatch; 4xx validation errors except `402` are not cached).
 
+## Lost idempotency keys
+
+Without an `Idempotency-Key`, a request that is retried after a lost answer can charge a customer twice. So recordings say for each call whether it had one, as `idempotency_key`: `sent` or `not sent`. A version that stops sending it, or starts to, differs in `calls`:
+
+```
+idempotency_key: sent → not sent
+```
+
+- **The key itself is never recorded or shown.** Where Stripe's answer quotes a reused key, the recording has `[key]`. Your app still gets the original answer.
+- **It's recorded where Stripe reads it:** on every `POST` ([API v1](https://docs.stripe.com/api/idempotent_requests)), and in [API v2](https://docs.stripe.com/api-v2-overview) on `DELETE` too, although the fake doesn't serve v2. Elsewhere a key has no effect. An empty key counts as `not sent`.
+- **Reports show it only where it can matter:** when some of the compared calls to a resource, such as `payment_intents`, had a key and others didn't.
+- **Older recordings don't say.** If one of the compared runs has such calls to a resource, keys on that resource aren't compared.
+- **Official SDKs can send a key by themselves.** Those for Python, Go and Java and current ones for Node send one on every `POST`. PHP, Ruby and older Node versions do so only when retries are on. Upgrading the SDK or changing its retries can therefore turn keys on or off. That is a real difference in what your app sends, so doppel reports it.
+- **Doppel doesn't check which key was sent.** If your app stops passing its own key and the SDK sends a random one instead, that counts as `sent`, although your app's own retry would then charge again. The same goes for two charges that share a key by mistake.
+
 ## API versions
 
 The fake supports the 35 versions that Stripe's official SDKs have sent since 2020: `2020-08-27`, and every version from `2022-08-01` to `2026-12-16.endive`, without previews. Answers and events have the shape Stripe documents for the version, for the fields listed in [what changes by version](#what-changes-by-version). Defaults, refused parameters and side effects follow it too.

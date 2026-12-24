@@ -60,6 +60,8 @@ type Call struct {
 	Headers map[string]any `json:"headers,omitempty"`
 	Span    *Span          `json:"span,omitempty"`
 
+	IdempotencyKey string `json:"idempotency_key,omitempty"`
+
 	APIVersion         string   `json:"api_version,omitempty"`
 	APIVersionWarnings []string `json:"api_version_warnings,omitempty"`
 	APIVersionFrom     string   `json:"api_version_from,omitempty"`
