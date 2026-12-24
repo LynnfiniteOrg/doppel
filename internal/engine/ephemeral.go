@@ -205,7 +205,7 @@ func copyEphemeralFork(src, dst string) error {
 	if err != nil {
 		return err
 	}
-	opts := clone.Options{Skip: func(rel string, d fs.DirEntry) bool {
+	opts := clone.Options{AllowOutsideLinks: true, Skip: func(rel string, d fs.DirEntry) bool {
 		return !d.IsDir() && filepath.ToSlash(rel) == "fork.json"
 	}}
 	if sqliteWritebackMode() != writebackOff {

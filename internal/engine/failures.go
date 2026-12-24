@@ -58,6 +58,16 @@ func outcomeWarnings(s *ScenarioCheckResult) []string {
 	case s.controlUnusable():
 		out = append(out, fmt.Sprintf("scenario %q ended differently in two runs of the base code (base: %s, control: %s). Base and branch still matched, but the scenario is unreliable.", s.Name, outcomeText(s.Base), outcomeText(s.Control)))
 	}
+	for _, side := range []struct {
+		name string
+		run  *RunResult
+	}{{"base", s.Base}, {"branch", s.Branch}, {"control", s.Control}} {
+		if side.run != nil {
+			for _, w := range side.run.linkWarnings() {
+				out = append(out, side.name+": "+w)
+			}
+		}
+	}
 	if !s.Base.OK && s.Branch.OK || s.Base.OK && !s.Branch.OK || s.Branch.replayed {
 		return out
 	}
@@ -246,8 +256,14 @@ func (p *Project) failedRunWarnings(forks ...string) []string {
 		failed := 0
 		for _, dir := range done {
 			var r RunResult
-			if readJSON(filepath.Join(dir, "run.json"), &r) == nil && !r.OK && !r.AppExited {
+			if readJSON(filepath.Join(dir, "run.json"), &r) != nil {
+				continue
+			}
+			if !r.OK && !r.AppExited {
 				failed++
+			}
+			for _, w := range r.linkWarnings() {
+				out = append(out, fmt.Sprintf("fork %s: %s", name, w))
 			}
 		}
 		if failed > 0 {

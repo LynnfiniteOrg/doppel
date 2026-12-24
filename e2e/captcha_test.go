@@ -63,6 +63,20 @@ func TestCaptchaFake(t *testing.T) {
 		t.Fatalf("the same code must give an empty diff: %+v", d)
 	}
 
+	formData := fixtureApp(t, "captcha", "captcha/server.mjs", `      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ secret: process.env.TURNSTILE_SECRET, response: token, remoteip: ip }),`,
+		`      body: Object.entries({ secret: process.env.TURNSTILE_SECRET, response: token, remoteip: ip })
+        .reduce((form, [k, v]) => (form.append(k, v), form), new FormData()),`)
+	form, formAgain := e.run(e.fork("base", "form").Name, formData), e.run(e.fork("base", "form-again").Name, formData)
+	if got := strings.Join(captchaTrace(t, form), "\n"); got != want {
+		t.Fatalf("with FormData verified\n%s\nwant\n%s", got, want)
+	}
+	for _, fork := range []string{formAgain.Fork, a.Fork} {
+		if d := e.diff(form.Fork, fork); !d.Equal {
+			t.Fatalf("FormData must give an empty diff against %s: %+v", fork, d)
+		}
+	}
+
 	skip := fixtureApp(t, "captcha", "captcha/server.mjs", "const check = await verify(provider, token);", "const check = { ok: true };")
 	c := e.run(e.fork("base", "c").Name, skip)
 	d := e.diff(a.Fork, c.Fork)

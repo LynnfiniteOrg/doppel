@@ -25,7 +25,9 @@ type Options struct {
 	ParallelCopyReserve bool
 	PerDirectory        bool
 	Skip                func(rel string, d fs.DirEntry) bool
+	AllowOutsideLinks   bool
 	regularBytes        *int64
+	links               *Links
 }
 
 func Dir(src, dst string) (Method, error) {
@@ -43,6 +45,7 @@ func DirWithOptions(src, dst string, opts Options) (Method, error) {
 	if _, err := os.Lstat(dst); err == nil {
 		return "", fmt.Errorf("clone: %s already exists", dst)
 	}
+	opts.links = NewLinks(src)
 	if os.Getenv("DOPPEL_CLONE") != "copy" {
 		method, err := cowDir(src, dst, opts)
 		if err == nil {
@@ -96,12 +99,8 @@ func walk(src, dst string, opts Options, stopped func() error, file func(src, ds
 		switch {
 		case d.IsDir():
 			return os.MkdirAll(target, info.Mode().Perm())
-		case d.Type()&fs.ModeSymlink != 0:
-			link, err := os.Readlink(path)
-			if err != nil {
-				return err
-			}
-			return os.Symlink(link, target)
+		case IsLink(d.Type()):
+			return opts.copyLink(rel, target)
 		case d.Type().IsRegular():
 			if opts.regularBytes != nil {
 				*opts.regularBytes += info.Size()
@@ -125,7 +124,7 @@ func copyDir(src, dst string, opts Options) error {
 		mode     fs.FileMode
 	}
 	type linkEntry struct {
-		rel, src, dst string
+		rel, dst, text string
 	}
 	type fileEntry struct {
 		rel, src, dst string
@@ -157,8 +156,14 @@ func copyDir(src, dst string, opts Options) error {
 				return err
 			}
 			dirs = append(dirs, dirEntry{rel: rel, dst: target, mode: info.Mode().Perm()})
-		case d.Type()&fs.ModeSymlink != 0:
-			links = append(links, linkEntry{rel: rel, src: path, dst: target})
+		case IsLink(d.Type()):
+			text, err := opts.linkText(rel)
+			if err != nil {
+				return err
+			}
+			if text != "" {
+				links = append(links, linkEntry{rel: rel, dst: target, text: text})
+			}
 		case d.Type().IsRegular():
 			info, err := d.Info()
 			if err != nil {
@@ -264,11 +269,7 @@ func copyDir(src, dst string, opts Options) error {
 		if isUnderFailedDir(l.rel) {
 			continue
 		}
-		target, err := os.Readlink(l.src)
-		if err != nil {
-			return err
-		}
-		if err := os.Symlink(target, l.dst); err != nil {
+		if err := os.Symlink(l.text, l.dst); err != nil {
 			return err
 		}
 	}

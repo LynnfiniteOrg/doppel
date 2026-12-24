@@ -10,29 +10,44 @@ import (
 
 func checkToolPairs(msgs []any) *apiError {
 	var pending []string
+	open, left := map[string]int{}, 0
+	missing := func() string {
+		var ids []string
+		for _, id := range slices.Backward(pending) {
+			if open[id] > 0 {
+				open[id]--
+				ids = append(ids, id)
+			}
+		}
+		slices.Reverse(ids)
+		return strings.Join(ids, ", ")
+	}
 	for i, raw := range msgs {
 		m, _ := raw.(map[string]any)
 		if m["role"] == "tool" {
 			id, _ := m["tool_call_id"].(string)
-			j := slices.Index(pending, id)
-			if j < 0 {
+			if open[id] == 0 {
 				return invalid(fmt.Sprintf("messages[%d].tool_call_id", i), "Tool message must respond to a preceding tool call: %s.", id)
 			}
-			pending = slices.Delete(pending, j, j+1)
+			open[id]--
+			left--
 			continue
 		}
-		if len(pending) > 0 {
-			return invalid(fmt.Sprintf("messages[%d].role", i), "An assistant message with 'tool_calls' must be followed by tool messages responding to each 'tool_call_id'. Missing: %s", strings.Join(pending, ", "))
+		if left > 0 {
+			return invalid(fmt.Sprintf("messages[%d].role", i), "An assistant message with 'tool_calls' must be followed by tool messages responding to each 'tool_call_id'. Missing: %s", missing())
 		}
+		pending = pending[:0]
 		calls, _ := m["tool_calls"].([]any)
 		for _, raw := range calls {
 			c, _ := raw.(map[string]any)
 			id, _ := c["id"].(string)
 			pending = append(pending, id)
+			open[id]++
+			left++
 		}
 	}
-	if len(pending) > 0 {
-		return invalid("messages", "An assistant message with 'tool_calls' must be followed by tool messages responding to each 'tool_call_id'. Missing: %s", strings.Join(pending, ", "))
+	if left > 0 {
+		return invalid("messages", "An assistant message with 'tool_calls' must be followed by tool messages responding to each 'tool_call_id'. Missing: %s", missing())
 	}
 	return nil
 }

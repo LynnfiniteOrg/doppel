@@ -46,6 +46,27 @@ Snapshots record SHA-256 fingerprints of `state`, `env`, `runtime`, `runtime.env
 
 Tracked files automatically include existing files named in `snapshot.setup`/`snapshot.seed`/`app.command` arguments (or in expanded user env vars) and any standard lockfiles (`package-lock.json`, `go.sum`, `Cargo.lock`, etc.) under the project root. Add indirect assets/templates/fixtures via `snapshot.inputs` relative paths or globs (symlinks outside or inside globs are skipped). Generated `DOPPEL_*` and proxy vars stay symbolic so dynamic ports/dirs don't cause rebuilds.
 
+## Copy data in the setup, don't link to it
+
+`snapshot.setup` must **copy** existing data into `DOPPEL_STATE_DIR` and `DOPPEL_FILES_DIR`. A link leads every fork to the same original, so the runs would overwrite your data and each other's.
+
+```sh
+cp -R uploads "$DOPPEL_FILES_DIR/uploads"            # right
+ln -s "$PWD/uploads" "$DOPPEL_FILES_DIR/uploads"     # refused: outside_link
+```
+
+Doppel stops with `outside_link` when a symbolic link leads out of its data folder, even if the app only reads what is there. It checks after `snapshot.setup`, after the seed, when it makes a fork, after `run.setup` and before a fork runs. Symbolic links that stay inside keep working, and one to a full path inside the folder is turned into a relative one. It also refuses:
+
+- Windows junctions, also those that stay inside, because a junction can't move along with its folder
+- PostgreSQL tablespaces, because forks would share their files
+- folders that doppel can't list but the app may enter, because a link in there would go unseen
+
+If a run makes a link that leads out, doppel leaves it alone and reports it.
+
+A hard link (`ln` without `-s`) also shares a file with the original. After `snapshot.setup`, the seed and `run.setup`, and before a fork runs again, doppel gives the snapshot or fork its own copy of each file that has another name outside it. Until then a write goes to the original, so a setup command, app or scenario that links a file and writes to it in the same step still changes your data. A sparse file may take its full size once it is separated. Doppel doesn't look for hard links in PostgreSQL's own data folder.
+
+A snapshot from an older doppel may contain such a link. Change the setup to copy the data, then run `doppel snapshot base --replace`.
+
 ## Variables doppel provides
 
 - **App & scenario:** `DOPPEL_APP_URL` (includes a per-run secret path prefix; append paths cleanly without discarding it; [`/_doppel/wait`](#the-wait-endpoint) and [`/_doppel/inbox`](#the-live-inbox-endpoint) live under it), `DOPPEL_APP_PUBLIC_URL` (set when `app.host` is configured), `DOPPEL_APP_SOCKET` (private app socket or Windows named pipe), `DOPPEL_PORT`.
@@ -179,7 +200,7 @@ Filter results with query parameters (unknown parameters return `400 {"error": "
 |---|---|
 | `kind` | One of `email`, `sms`, `webhook` or `slack`. |
 | `service` | Exact fake service name (`mail`, `mailgun`, `sendgrid`, `postmark`, `ses`, `sms`, `webhooks`, `slack`). |
-| `to` | Recipient address for `email` (`to`, `cc` or `bcc`, bare address, case-insensitive) or `To` for `sms`. |
+| `to` | Recipient address for `email` (`to`, `cc` or `bcc`, bare address, case-insensitive; people in `not_sent_to` don't match) or `To` for `sms`. |
 | `channel` | Slack channel (leading `#` optional) or Twilio Verify channel. |
 | `subject` | Case-insensitive substring of an email's `subject`. |
 | `event` | Exact webhook `event`. |
