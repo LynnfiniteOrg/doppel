@@ -122,7 +122,7 @@ function webhook(req, raw) {
       obj.id, obj.customer, obj.status, obj.items.data[0].price.id, obj.cancel_at_period_end ? 1 : 0);
     db.prepare("UPDATE users SET status = ? WHERE subscription_id = ?").run(obj.status, obj.id);
   } else if (event.type === "invoice.paid") {
-    db.prepare("INSERT INTO invoices (id, subscription_id, amount_paid) VALUES (?, ?, ?)").run(obj.id, obj.subscription, obj.amount_paid);
+    db.prepare("INSERT INTO invoices (id, subscription_id, amount_paid) VALUES (?, ?, ?)").run(obj.id, obj.parent.subscription_details.subscription, obj.amount_paid);
   }
   return { received: true };
 }

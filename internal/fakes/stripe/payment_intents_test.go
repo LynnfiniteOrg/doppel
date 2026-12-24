@@ -209,6 +209,7 @@ func TestThreeDSecureWithNobodyThere(t *testing.T) {
 
 func TestSubscriptionWaitsForItsFirstPayment(t *testing.T) {
 	h := newHarness(t, t.TempDir())
+	h.version = "2024-06-20"
 	base, plus := h.seedPlans()
 	_ = base
 	h.takeEvents()
@@ -452,6 +453,7 @@ func TestSubscriptionUpdateThatCannotBePaid(t *testing.T) {
 			{"pm_card_chargeCustomerFail", "pm_card_visa", "active", "succeeded", paid},
 		} {
 			h := newHarness(t, t.TempDir())
+			h.version = "2024-06-20"
 			_, plus := h.seedPlans()
 			dear := h.ok("POST", "/v1/prices", "product", plus["product"].(string), "unit_amount", "5000", "currency", "usd", "recurring[interval]", "month")["id"].(string)
 			customer := h.ok("POST", "/v1/customers")["id"].(string)
@@ -503,6 +505,7 @@ func TestSubscriptionUpdateThatCannotBePaid(t *testing.T) {
 
 func TestInvoiceIsPaidWhenItsHoldIsCaptured(t *testing.T) {
 	h := newHarness(t, t.TempDir())
+	h.version = "2024-06-20"
 	_, plus := h.seedPlans()
 	customer := h.ok("POST", "/v1/customers")["id"].(string)
 	sub := h.ok("POST", "/v1/subscriptions", "customer", customer, "items[0][price]", plus["id"].(string),

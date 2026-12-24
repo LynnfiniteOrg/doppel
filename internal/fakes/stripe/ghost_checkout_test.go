@@ -18,6 +18,7 @@ func (h *harness) callKeyed(key, method, path string, params ...string) (int, ht
 		form.Add(params[i], params[i+1])
 	}
 	req, _ := http.NewRequest(method, h.srv.URL+path, strings.NewReader(form.Encode()))
+	req.Header.Set("Stripe-Version", h.version)
 	req.Header.Set("Authorization", "Bearer sk_test_doppel")
 	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
 	req.Header.Set("Idempotency-Key", key)
@@ -46,7 +47,7 @@ func dataObject(e map[string]any) map[string]any {
 }
 
 func TestGhostCheckoutLegacySubscription(t *testing.T) {
-	h := newHarness(t, t.TempDir())
+	h := ghostHarness(t, t.TempDir())
 	base, plus := h.seedPlans()
 	s := h.ghostCheckout(base["id"].(string), "customer_email", "ada@example.com")
 	if s["mode"] != "subscription" || s["amount_total"] != float64(800) || s["currency"] != "usd" || s["status"] != "open" ||
@@ -127,7 +128,7 @@ func TestGhostCheckoutLegacySubscription(t *testing.T) {
 }
 
 func TestGhostCheckoutCollection(t *testing.T) {
-	h := newHarness(t, t.TempDir())
+	h := ghostHarness(t, t.TempDir())
 	_, plus := h.seedPlans()
 	cus := h.ok("POST", "/v1/customers", "email", "ada@example.com")
 	expires := clock.Unix() + 3600
@@ -163,9 +164,16 @@ func TestGhostCheckoutCollection(t *testing.T) {
 	shipping := got["shipping"].(map[string]any)
 	if details["phone"] != "+442071838750" || details["name"] != "Ada Lovelace" || shipping["name"] != "Ada Lovelace" ||
 		shipping["address"].(map[string]any)["country"] != "US" ||
-		got["shipping_details"].(map[string]any)["name"] != "Ada Lovelace" ||
-		got["collected_information"].(map[string]any)["shipping_details"].(map[string]any)["address"] == nil {
+		got["shipping_details"] != nil || got["collected_information"] != nil {
 		t.Fatalf("collected: %v", got)
+	}
+	if _, later := h.callAs("2024-06-20", "GET", "/v1/checkout/sessions/"+s["id"].(string)); later["shipping"] != nil ||
+		later["shipping_details"].(map[string]any)["name"] != "Ada Lovelace" {
+		t.Fatalf("collected, in 2024-06-20: %v", later)
+	}
+	if _, newest := h.callAs(latestVersion().shape, "GET", "/v1/checkout/sessions/"+s["id"].(string)); newest["shipping_details"] != nil ||
+		newest["collected_information"].(map[string]any)["shipping_details"].(map[string]any)["address"] == nil {
+		t.Fatalf("collected, in the newest version: %v", newest)
 	}
 	c := h.ok("GET", "/v1/customers/"+cus["id"].(string))
 	if c["name"] != "Ada Lovelace" || c["shipping"].(map[string]any)["name"] != "Ada Lovelace" {
@@ -203,7 +211,7 @@ func TestCheckoutCustomFieldKey(t *testing.T) {
 }
 
 func TestGhostCheckoutDonation(t *testing.T) {
-	h := newHarness(t, t.TempDir())
+	h := ghostHarness(t, t.TempDir())
 	prod := h.ok("POST", "/v1/products", "name", "Support Ghost")
 	price := h.ok("POST", "/v1/prices", "product", prod["id"].(string), "currency", "usd", "unit_amount", "500", "nickname", "Donation")
 	s := h.ok("POST", "/v1/checkout/sessions", "mode", "payment", "managed_payments[enabled]", "false",
@@ -255,7 +263,7 @@ func TestGhostCheckoutDonation(t *testing.T) {
 
 func TestGhostCheckoutGiftIdempotency(t *testing.T) {
 	dir := t.TempDir()
-	h := newHarness(t, dir)
+	h := ghostHarness(t, dir)
 	gift := []string{"mode", "payment", "managed_payments[enabled]", "false", "success_url", "http://ghost.test/?gift=1",
 		"cancel_url", "http://ghost.test/", "automatic_tax[enabled]", "false", "metadata[ghost_gift]", "true",
 		"metadata[gift_token]", "tok1", "customer_email", "ada@example.com", "submit_type", "pay", "invoice_creation[enabled]", "true",
@@ -290,14 +298,14 @@ func TestGhostCheckoutGiftIdempotency(t *testing.T) {
 		t.Fatalf("paid gift: %v", done)
 	}
 	h.close()
-	next := newHarness(t, dir)
+	next := ghostHarness(t, dir)
 	if status, _, s := next.callKeyed("gift-tok1", "POST", "/v1/checkout/sessions", gift...); status != 200 || s["id"] == first["id"] {
 		t.Fatalf("after reload: %d %v", status, s)
 	}
 }
 
 func TestIdempotencyKeyReusedForAnotherRequest(t *testing.T) {
-	h := newHarness(t, t.TempDir())
+	h := ghostHarness(t, t.TempDir())
 	key := "stripe-node-retry-0881f577-24e1-4a59-98fd-73e1036e4b6b"
 	status, _, prod := h.callKeyed(key, "POST", "/v1/products", "name", "Seed process probe")
 	if status != 200 {
@@ -332,7 +340,7 @@ func TestIdempotencyKeyReusedForAnotherRequest(t *testing.T) {
 }
 
 func TestIdempotentFailureReplay(t *testing.T) {
-	h := newHarness(t, t.TempDir())
+	h := ghostHarness(t, t.TempDir())
 	params := []string{"amount", "500", "currency", "usd", "confirm", "true", "payment_method", "pm_card_chargeDeclined"}
 	status, _, first := h.callKeyed("decline", "POST", "/v1/payment_intents", params...)
 	status2, hdr, second := h.callKeyed("decline", "POST", "/v1/payment_intents", params...)
@@ -345,7 +353,7 @@ func TestIdempotentFailureReplay(t *testing.T) {
 }
 
 func TestGhostCheckoutSetup(t *testing.T) {
-	h := newHarness(t, t.TempDir())
+	h := ghostHarness(t, t.TempDir())
 	_, plus := h.seedPlans()
 	s := h.ghostCheckout(plus["id"].(string), "customer_email", "ada@example.com")
 	h.visit(s["url"].(string))
@@ -406,7 +414,7 @@ func TestGhostCheckoutSetup(t *testing.T) {
 }
 
 func TestGhostCheckoutBranding(t *testing.T) {
-	h := newHarness(t, t.TempDir())
+	h := ghostHarness(t, t.TempDir())
 	s := h.ok("POST", "/v1/checkout/sessions", "mode", "setup", "managed_payments[enabled]", "false",
 		"payment_method_types[0]", "card", "success_url", "http://ghost.test/?stripe=billing-update-success",
 		"metadata[ghost_checkout_preview]", "true")

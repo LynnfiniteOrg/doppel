@@ -50,7 +50,7 @@ func endpointApp(t *testing.T) (*httptest.Server, func() []delivery) {
 }
 
 func TestGhostWebhookEndpoints(t *testing.T) {
-	h := newHarness(t, t.TempDir())
+	h := ghostHarness(t, t.TempDir())
 	app, deliveries := endpointApp(t)
 	h.f.SetAppTarget(app.URL, nil)
 	_, plus := h.seedPlans()
@@ -63,7 +63,7 @@ func TestGhostWebhookEndpoints(t *testing.T) {
 		len(created["enabled_events"].([]any)) != 8 || created["object"] != "webhook_endpoint" {
 		t.Fatalf("created: %v", created)
 	}
-	if again := newHarness(t, t.TempDir()).ok("POST", "/v1/webhook_endpoints", "url", "http://x/", "enabled_events[0]", "*"); again["secret"] != secret {
+	if again := ghostHarness(t, t.TempDir()).ok("POST", "/v1/webhook_endpoints", "url", "http://x/", "enabled_events[0]", "*"); again["secret"] != secret {
 		t.Fatalf("secrets differ between forks: %v %v", again["secret"], secret)
 	}
 	got := h.ok("GET", "/v1/webhook_endpoints/"+id)
@@ -136,7 +136,7 @@ func TestGhostWebhookEndpoints(t *testing.T) {
 }
 
 func TestGhostCoupons(t *testing.T) {
-	h := newHarness(t, t.TempDir())
+	h := ghostHarness(t, t.TempDir())
 	_, plus := h.seedPlans()
 	pct := h.ok("POST", "/v1/coupons", "name", "Black Friday", "duration", "repeating", "duration_in_months", "3", "percent_off", "20")
 	if pct["object"] != "coupon" || pct["percent_off"] != float64(20) || pct["duration"] != "repeating" ||
@@ -209,7 +209,7 @@ func TestGhostCoupons(t *testing.T) {
 }
 
 func TestGhostCustomerSearch(t *testing.T) {
-	h := newHarness(t, t.TempDir())
+	h := ghostHarness(t, t.TempDir())
 	_, plus := h.seedPlans()
 	ada := h.ok("POST", "/v1/customers", "email", "ada@example.com", "name", "Ada King Lovelace", "metadata[member]", "1")
 	bob := h.ok("POST", "/v1/customers", "email", "bob@example.com", "name", "Bob")
@@ -266,7 +266,7 @@ func TestGhostCustomerSearch(t *testing.T) {
 }
 
 func TestGhostSubscriptionUpdates(t *testing.T) {
-	h := newHarness(t, t.TempDir())
+	h := ghostHarness(t, t.TempDir())
 	base, plus := h.seedPlans()
 	cus := h.ok("POST", "/v1/customers", "email", "ada@example.com")
 	cusID := cus["id"].(string)
@@ -355,7 +355,7 @@ func TestGhostSubscriptionUpdates(t *testing.T) {
 }
 
 func TestGhostChargeRefunded(t *testing.T) {
-	h := newHarness(t, t.TempDir())
+	h := ghostHarness(t, t.TempDir())
 	pi := h.ok("POST", "/v1/payment_intents", "amount", "5000", "currency", "usd", "confirm", "true", "payment_method", "pm_card_visa")
 	h.takeEvents()
 	h.ok("POST", "/v1/refunds", "payment_intent", pi["id"].(string))
@@ -369,7 +369,7 @@ func TestGhostChargeRefunded(t *testing.T) {
 }
 
 func TestAcceptedParamsAreHonored(t *testing.T) {
-	h := newHarness(t, t.TempDir())
+	h := ghostHarness(t, t.TempDir())
 	_, plus := h.seedPlans()
 	s := h.ok("POST", "/v1/checkout/sessions", "mode", "payment", "success_url", "http://x",
 		"line_items[0][price_data][currency]", "usd", "line_items[0][price_data][unit_amount]", "100",
@@ -388,7 +388,7 @@ func TestAcceptedParamsAreHonored(t *testing.T) {
 }
 
 func TestGhostSubscriptionNewInterval(t *testing.T) {
-	h := newHarness(t, t.TempDir())
+	h := ghostHarness(t, t.TempDir())
 	prod := h.ok("POST", "/v1/products", "name", "Gold")
 	monthly := h.ok("POST", "/v1/prices", "product", prod["id"].(string), "currency", "usd", "unit_amount", "500", "recurring[interval]", "month")
 	yearly := h.ok("POST", "/v1/prices", "product", prod["id"].(string), "currency", "usd", "unit_amount", "5000", "recurring[interval]", "year")

@@ -10,7 +10,7 @@ db.exec(`CREATE TABLE IF NOT EXISTS members (
   id INTEGER PRIMARY KEY, email TEXT NOT NULL, customer_id TEXT, subscription_id TEXT, price_id TEXT,
   status TEXT, trial_end INTEGER, card TEXT, attribution TEXT
 )`);
-const stripe = stripeClient();
+const stripe = stripeClient({ apiVersion: "2020-08-27" });
 const BASE = process.env.BASE_URL;
 let webhookSecret = process.env.STRIPE_WEBHOOK_SECRET;
 // Ghost in production mode registers its own webhook endpoint on every boot: created the first

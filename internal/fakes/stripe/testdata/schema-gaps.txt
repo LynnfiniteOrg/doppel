@@ -1,0 +1,49 @@
+billing_portal.configuration features.subscription_update.schedule_at_period_end: not in this version
+billing_portal.configuration login_page: not in this version
+billing_portal.configuration name: not in this version
+charge billing_details: missing
+charge disputed: missing
+charge refunds.total_count: not in this version
+checkout.session automatic_tax.liability: not in this version
+checkout.session branding_settings: not in this version
+checkout.session cancel_url: null not allowed
+checkout.session collected_information.business_name: not in this version
+checkout.session collected_information.individual_name: not in this version
+checkout.session created: not in this version
+checkout.session custom_fields: not in this version
+checkout.session custom_text.after_submit: not in this version
+checkout.session custom_text.terms_of_service_acceptance: not in this version
+checkout.session custom_text: not in this version
+checkout.session discounts: not in this version
+checkout.session invoice: not in this version
+checkout.session invoice_creation.invoice_data.issuer: not in this version
+checkout.session invoice_creation: not in this version
+checkout.session payment_method_collection: not in this version
+checkout.session tax_id_collection.required: not in this version
+checkout.session ui_mode: not in this version
+invoice auto_advance: missing
+invoice automatic_tax: missing
+invoice default_tax_rates: missing
+invoice lines.total_count: not in this version
+invoice payment_settings: missing
+invoice post_payment_credit_notes_amount: missing
+invoice pre_payment_credit_notes_amount: missing
+invoice rendering_options: gone since an earlier version
+invoice starting_balance: missing
+line_item invoice: not in this version
+line_item plan: not in this version
+payment_intent charges.total_count: not in this version
+payment_intent latest_charge: not in this version
+price recurring.meter: not in this version
+price recurring.trial_period_days: not in this version
+product attributes: not in this version
+product type: not in this version
+subscription automatic_tax: missing
+subscription cancellation_details: not in this version
+subscription discounts: not in this version
+subscription items.total_count: not in this version
+subscription plan: not in this version
+subscription quantity: not in this version
+subscription trial_settings: not in this version
+subscription_item discounts: not in this version
+subscription_item plan: not in this version

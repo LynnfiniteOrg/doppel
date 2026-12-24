@@ -233,10 +233,13 @@ func (f *Fake) noteOnCall(call *record.Call, version apiVersion, warnings []stri
 	}
 }
 
-func (f *Fake) downgrade(out, stored object) {
-	kind, shape := out["object"], f.shape()
+func (f *Fake) reshape(out, stored object) {
+	kind, shape := str(out, "object"), f.shape()
+	if upgrade := newestShapes[kind]; upgrade != nil && out["deleted"] != true {
+		upgrade(f, out, stored)
+	}
 	for i := len(changes) - 1; i >= 0; i-- {
-		if c := changes[i]; c.object == kind && shape < c.since {
+		if c := changes[i]; c.object == kind && shape < c.since && out["deleted"] != true {
 			c.down(f, out, stored)
 		}
 	}
@@ -244,6 +247,7 @@ func (f *Fake) downgrade(out, stored object) {
 
 func (f *Fake) newest(obj object, p map[string]any) object {
 	defer f.as(latestVersion().shape)()
+	defer f.onlyReading()()
 	out := f.render(obj)
 	for _, path := range strings_(p["expand"]) {
 		f.expand(out, strings.Split(path, "."), path)
