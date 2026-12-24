@@ -6,6 +6,7 @@ import (
 	"crypto/md5"
 	"crypto/sha1"
 	"crypto/sha256"
+	"crypto/sha512"
 	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
@@ -20,7 +21,7 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
-
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -51,6 +52,7 @@ type Object struct {
 	Text         bool              `json:"text,omitempty"`
 	ContentType  string            `json:"content_type"`
 	Metadata     map[string]string `json:"metadata,omitempty"`
+	Settings     headerValues      `json:"settings,omitempty"`
 	Checksum     *Checksum         `json:"checksum,omitempty"`
 	ChecksumType string            `json:"checksum_type,omitempty"`
 }
@@ -71,6 +73,7 @@ type multipartUpload struct {
 	Key               string              `json:"key"`
 	ContentType       string              `json:"content_type"`
 	Metadata          map[string]string   `json:"metadata,omitempty"`
+	Settings          headerValues        `json:"settings,omitempty"`
 	ChecksumAlgorithm string              `json:"checksum_algorithm,omitempty"`
 	ChecksumType      string              `json:"checksum_type,omitempty"`
 	Initiated         string              `json:"initiated"`
@@ -201,7 +204,7 @@ func Objects(dir string) (map[string]files.File, error) {
 				ContentType: o.ContentType,
 				ETag:        o.ETag,
 				Checksum:    formatObjectChecksum(o.Checksum, o.ChecksumType),
-				Metadata:    o.Metadata,
+				Metadata:    comparedMetadata(o.Metadata, o.Settings),
 			}
 		}
 	}
@@ -214,7 +217,7 @@ func Objects(dir string) (map[string]files.File, error) {
 			SHA256:      emptyHex,
 			ContentType: u.ContentType,
 			Checksum:    formatUploadChecksum(u.ChecksumAlgorithm, u.ChecksumType),
-			Metadata:    u.Metadata,
+			Metadata:    comparedMetadata(u.Metadata, u.Settings),
 		}
 		for _, p := range u.Parts {
 			out[fmt.Sprintf("%s/part-%05d", prefix, p.PartNumber)] = files.File{
@@ -272,6 +275,10 @@ func notImplemented(what string) *apiError {
 
 func noSuchBucket(name string) *apiError {
 	return &apiError{status: 404, code: "NoSuchBucket", message: "The specified bucket does not exist", bucket: name}
+}
+
+func noSuchKey() *apiError {
+	return failure(404, "NoSuchKey", "The specified key does not exist.")
 }
 
 func noSuchUpload() *apiError {
@@ -449,7 +456,7 @@ func (f *Fake) handle(r *http.Request, query url.Values, location string) (respo
 				if err := allow(query, "partNumber", "uploadId"); err != nil {
 					return response{}, err
 				}
-				p, err := f.uploadPart(r, name, key, query)
+				p, stored, err := f.uploadPart(r, name, key, query)
 				if p != nil {
 					request = map[string]any{"part_number": p.PartNumber, "size": p.Size, "sha256": p.SHA256}
 				}
@@ -460,6 +467,7 @@ func (f *Fake) handle(r *http.Request, query url.Values, location string) (respo
 				if p.Checksum != nil {
 					h.Set("X-Amz-Checksum-"+p.Checksum.Algorithm, p.Checksum.Value)
 				}
+				returnSettings(h, stored, onPart)
 				return response{status: 200, header: h, record: map[string]any{"etag": `"` + p.MD5 + `"`}}, nil
 			}
 			if err := allow(query); err != nil {
@@ -477,6 +485,7 @@ func (f *Fake) handle(r *http.Request, query url.Values, location string) (respo
 				h.Set("X-Amz-Checksum-"+o.Checksum.Algorithm, o.Checksum.Value)
 				h.Set("X-Amz-Checksum-Type", checksumType(o))
 			}
+			returnSettings(h, o.Settings, onUpload)
 			return response{status: 200, header: h, record: map[string]any{"etag": etag(o)}}, nil
 		case http.MethodGet:
 			if query.Has("uploadId") {
@@ -484,6 +493,12 @@ func (f *Fake) handle(r *http.Request, query url.Values, location string) (respo
 					return response{}, err
 				}
 				return f.listParts(name, key, query)
+			}
+			if query.Has("tagging") {
+				if err := allow(query, "tagging"); err != nil {
+					return response{}, err
+				}
+				return f.getObjectTagging(name, key)
 			}
 			if err := allow(query, "response-content-type", "response-content-language", "response-expires", "response-cache-control", "response-content-disposition", "response-content-encoding"); err != nil {
 				return response{}, err
@@ -764,7 +779,7 @@ func (f *Fake) listObjects(name string, q url.Values) (response, *apiError) {
 			continue
 		}
 		o := objects[k]
-		c := content{Key: enc(k), LastModified: f.timestamp(), ETag: etag(&o), Size: o.Size, StorageClass: "STANDARD"}
+		c := content{Key: enc(k), LastModified: f.timestamp(), ETag: etag(&o), Size: o.Size, StorageClass: classOf(o.Settings)}
 		if o.Checksum != nil {
 			c.ChecksumAlgorithm, c.ChecksumType = o.Checksum.Algorithm, checksumType(&o)
 		}
@@ -798,7 +813,10 @@ func (f *Fake) getObject(r *http.Request, name, key string, q url.Values) (respo
 		return response{}, noSuchBucket(name)
 	}
 	if !found {
-		return response{}, failure(404, "NoSuchKey", "The specified key does not exist.")
+		return response{}, noSuchKey()
+	}
+	if class := classOf(o.Settings); r.Method == http.MethodGet && (class == "GLACIER" || class == "DEEP_ARCHIVE") {
+		return response{}, failure(403, "InvalidObjectState", "The operation is not valid for the object's storage class")
 	}
 	h := http.Header{
 		"Content-Type":   {o.ContentType},
@@ -810,6 +828,7 @@ func (f *Fake) getObject(r *http.Request, name, key string, q url.Values) (respo
 	for k, v := range o.Metadata {
 		h["X-Amz-Meta-"+k] = []string{v}
 	}
+	returnSettings(h, o.Settings, onRead)
 	if o.Checksum != nil && strings.EqualFold(r.Header.Get("X-Amz-Checksum-Mode"), "ENABLED") {
 		h.Set("X-Amz-Checksum-"+o.Checksum.Algorithm, o.Checksum.Value)
 		h.Set("X-Amz-Checksum-Type", checksumType(&o))
@@ -842,7 +861,11 @@ var checksums = []struct {
 	{"CRC64NVME", func() hash.Hash { return crc64.New(crc64NVME) }},
 	{"SHA1", sha1.New},
 	{"SHA256", sha256.New},
+	{"SHA512", sha512.New},
+	{"MD5", md5.New},
 }
+
+var unsupportedChecksums = []string{"XXHASH64", "XXHASH3", "XXHASH128"}
 
 var crc64NVME = crc64.MakeTable(0x9a6c9329ac4bc9b5)
 
@@ -864,12 +887,16 @@ func (f *Fake) putObject(r *http.Request, name, key string) (*Object, *apiError)
 	if err != nil {
 		return nil, err
 	}
+	stored, err := readSettings(r.Header)
+	if err != nil {
+		return nil, err
+	}
 	sum := sha256.Sum256(body)
 	md := md5.Sum(body)
 	o := &Object{
 		Size: int64(len(body)), SHA256: hex.EncodeToString(sum[:]), MD5: hex.EncodeToString(md[:]),
 		Text: len(body) <= files.NoiseLimit && files.IsText(body), ContentType: r.Header.Get("Content-Type"),
-		Metadata: extractMetadata(r.Header),
+		Metadata: extractMetadata(r.Header), Settings: stored,
 	}
 	if o.ContentType == "" {
 		o.ContentType = defaultType
@@ -911,6 +938,11 @@ func verifyDigests(r *http.Request, body []byte, trailer map[string]string, md [
 	if v := r.Header.Get("X-Amz-Content-Sha256"); len(v) == 64 {
 		if want, err := hex.DecodeString(v); err == nil && !bytes.Equal(want, sum[:]) {
 			return nil, failure(400, "XAmzContentSHA256Mismatch", "The provided 'x-amz-content-sha256' header does not match what was computed.")
+		}
+	}
+	for _, alg := range unsupportedChecksums {
+		if header := "x-amz-checksum-" + strings.ToLower(alg); r.Header.Get(header) != "" || trailer[header] != "" {
+			return nil, notImplemented("the " + header + " header")
 		}
 	}
 	var chk *Checksum
@@ -1097,6 +1129,9 @@ func (f *Fake) createMultipartUpload(r *http.Request, name, key string, reqOut *
 	if chkType != "" && alg == "" {
 		return response{}, failure(400, "InvalidArgument", "x-amz-checksum-type requires x-amz-checksum-algorithm.")
 	}
+	if slices.Contains(unsupportedChecksums, alg) {
+		return response{}, notImplemented("the " + alg + " checksum")
+	}
 	if alg != "" {
 		canon, _, ok := checksumSpec(alg)
 		if !ok {
@@ -1116,7 +1151,7 @@ func (f *Fake) createMultipartUpload(r *http.Request, name, key string, reqOut *
 				return response{}, failure(400, "InvalidRequest", "CRC64NVME checksum type must be FULL_OBJECT.")
 			}
 		case "FULL_OBJECT":
-			if alg == "SHA1" || alg == "SHA256" {
+			if alg != "CRC32" && alg != "CRC32C" && alg != "CRC64NVME" {
 				return response{}, failure(400, "InvalidRequest", alg+" checksum type must be COMPOSITE.")
 			}
 		default:
@@ -1126,6 +1161,10 @@ func (f *Fake) createMultipartUpload(r *http.Request, name, key string, reqOut *
 	ct := r.Header.Get("Content-Type")
 	if ct == "" {
 		ct = defaultType
+	}
+	stored, aerr := readSettings(r.Header)
+	if aerr != nil {
+		return response{}, aerr
 	}
 	meta := extractMetadata(r.Header)
 	recMeta := map[string]any{"content_type": ct}
@@ -1153,6 +1192,7 @@ func (f *Fake) createMultipartUpload(r *http.Request, name, key string, reqOut *
 		Key:               key,
 		ContentType:       ct,
 		Metadata:          meta,
+		Settings:          stored,
 		ChecksumAlgorithm: alg,
 		ChecksumType:      chkType,
 		Initiated:         f.timestamp(),
@@ -1170,21 +1210,22 @@ func (f *Fake) createMultipartUpload(r *http.Request, name, key string, reqOut *
 		resp.header.Set("X-Amz-Checksum-Algorithm", alg)
 		resp.header.Set("X-Amz-Checksum-Type", chkType)
 	}
+	returnSettings(resp.header, stored, onUpload)
 	return resp, nil
 }
 
-func (f *Fake) uploadPart(r *http.Request, name, key string, query url.Values) (*uploadPart, *apiError) {
+func (f *Fake) uploadPart(r *http.Request, name, key string, query url.Values) (*uploadPart, map[string]string, *apiError) {
 	uploadID := query.Get("uploadId")
 	if uploadID == "" {
-		return nil, failure(400, "InvalidArgument", "Missing uploadId.")
+		return nil, nil, failure(400, "InvalidArgument", "Missing uploadId.")
 	}
 	partNum, err := strconv.Atoi(query.Get("partNumber"))
 	if err != nil || partNum < 1 || partNum > 10000 {
-		return nil, failure(400, "InvalidArgument", "Part number must be an integer between 1 and 10000, inclusive")
+		return nil, nil, failure(400, "InvalidArgument", "Part number must be an integer between 1 and 10000, inclusive")
 	}
 	body, trailer, aerr := readBody(r)
 	if aerr != nil {
-		return nil, aerr
+		return nil, nil, aerr
 	}
 	sum := sha256.Sum256(body)
 	md := md5.Sum(body)
@@ -1201,22 +1242,22 @@ func (f *Fake) uploadPart(r *http.Request, name, key string, query url.Values) (
 	u := f.data.Uploads[uploadID]
 	if bk == nil {
 		f.mu.Unlock()
-		return p, noSuchBucket(name)
+		return p, nil, noSuchBucket(name)
 	}
 	if u == nil || u.Bucket != name || u.Key != key {
 		f.mu.Unlock()
-		return p, noSuchUpload()
+		return p, nil, noSuchUpload()
 	}
 	wantAlg := u.ChecksumAlgorithm
 	f.mu.Unlock()
 
 	chk, aerr := verifyDigests(r, body, trailer, md, sum)
 	if aerr != nil {
-		return p, aerr
+		return p, nil, aerr
 	}
 	if wantAlg != "" {
 		if chk != nil && chk.Algorithm != wantAlg {
-			return p, failure(400, "InvalidRequest", "Checksum algorithm does not match multipart upload.")
+			return p, nil, failure(400, "InvalidRequest", "Checksum algorithm does not match multipart upload.")
 		}
 		if chk == nil {
 			chk = &Checksum{Algorithm: wantAlg, Value: checksumValue(wantAlg, body)}
@@ -1225,20 +1266,20 @@ func (f *Fake) uploadPart(r *http.Request, name, key string, query url.Values) (
 	p.Checksum = chk
 
 	if err := f.writeBlob(p.SHA256, body); err != nil {
-		return p, failure(500, "InternalError", "doppel: store part: "+err.Error())
+		return p, nil, failure(500, "InternalError", "doppel: store part: "+err.Error())
 	}
 
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	if f.data.Buckets[name] == nil {
-		return p, noSuchBucket(name)
+		return p, nil, noSuchBucket(name)
 	}
 	if f.data.Uploads[uploadID] != u {
-		return p, noSuchUpload()
+		return p, nil, noSuchUpload()
 	}
 	p.LastModified = f.timestamp()
 	u.Parts[partNum] = p
-	return p, nil
+	return p, u.Settings, nil
 }
 
 type completePartXML struct {
@@ -1249,6 +1290,8 @@ type completePartXML struct {
 	ChecksumCRC64NVME string
 	ChecksumSHA1      string
 	ChecksumSHA256    string
+	ChecksumSHA512    string
+	ChecksumMD5       string
 }
 
 func completePartChecksums(p completePartXML) []Checksum {
@@ -1259,6 +1302,8 @@ func completePartChecksums(p completePartXML) []Checksum {
 		{Algorithm: "CRC64NVME", Value: p.ChecksumCRC64NVME},
 		{Algorithm: "SHA1", Value: p.ChecksumSHA1},
 		{Algorithm: "SHA256", Value: p.ChecksumSHA256},
+		{Algorithm: "SHA512", Value: p.ChecksumSHA512},
+		{Algorithm: "MD5", Value: p.ChecksumMD5},
 	} {
 		if strings.TrimSpace(item.Value) != "" {
 			out = append(out, Checksum{Algorithm: item.Algorithm, Value: strings.TrimSpace(item.Value)})
@@ -1357,7 +1402,7 @@ func (f *Fake) completeMultipartUpload(r *http.Request, name, key, uploadID, loc
 	for k, v := range u.Metadata {
 		meta[k] = v
 	}
-	alg, chkType := u.ChecksumAlgorithm, u.ChecksumType
+	alg, chkType, stored := u.ChecksumAlgorithm, u.ChecksumType, u.Settings
 	f.mu.Unlock()
 
 	reqChkType := strings.ToUpper(strings.TrimSpace(r.Header.Get("X-Amz-Checksum-Type")))
@@ -1459,6 +1504,7 @@ func (f *Fake) completeMultipartUpload(r *http.Request, name, key, uploadID, loc
 		Text:         len(assembled) <= files.NoiseLimit && files.IsText(assembled),
 		ContentType:  contentType,
 		Metadata:     meta,
+		Settings:     stored,
 		Checksum:     finalChecksum,
 		ChecksumType: finalChecksumType,
 	}
@@ -1503,6 +1549,8 @@ func (f *Fake) completeMultipartUpload(r *http.Request, name, key, uploadID, loc
 		ChecksumCRC64NVME string `xml:",omitempty" json:",omitempty"`
 		ChecksumSHA1      string `xml:",omitempty" json:",omitempty"`
 		ChecksumSHA256    string `xml:",omitempty" json:",omitempty"`
+		ChecksumSHA512    string `xml:",omitempty" json:",omitempty"`
+		ChecksumMD5       string `xml:",omitempty" json:",omitempty"`
 		ChecksumType      string `xml:",omitempty" json:",omitempty"`
 	}{
 		Location:     location,
@@ -1523,10 +1571,15 @@ func (f *Fake) completeMultipartUpload(r *http.Request, name, key, uploadID, loc
 			out.ChecksumSHA1 = obj.Checksum.Value
 		case "SHA256":
 			out.ChecksumSHA256 = obj.Checksum.Value
+		case "SHA512":
+			out.ChecksumSHA512 = obj.Checksum.Value
+		case "MD5":
+			out.ChecksumMD5 = obj.Checksum.Value
 		}
 	}
 	resp := ok(out)
 	resp.header.Set("Etag", etag(obj))
+	returnSettings(resp.header, stored, onFinish)
 	if obj.Checksum != nil {
 		resp.header.Set("X-Amz-Checksum-"+obj.Checksum.Algorithm, obj.Checksum.Value)
 		resp.header.Set("X-Amz-Checksum-Type", checksumType(obj))
@@ -1587,7 +1640,7 @@ func (f *Fake) listParts(name, key string, q url.Values) (response, *apiError) {
 		f.mu.Unlock()
 		return response{}, noSuchUpload()
 	}
-	alg, chkType := u.ChecksumAlgorithm, u.ChecksumType
+	alg, chkType, class := u.ChecksumAlgorithm, u.ChecksumType, classOf(u.Settings)
 	parts := make([]uploadPart, 0, len(u.Parts))
 	for _, p := range u.Parts {
 		parts = append(parts, *p)
@@ -1606,6 +1659,8 @@ func (f *Fake) listParts(name, key string, q url.Values) (response, *apiError) {
 		ChecksumCRC64NVME string `xml:",omitempty" json:",omitempty"`
 		ChecksumSHA1      string `xml:",omitempty" json:",omitempty"`
 		ChecksumSHA256    string `xml:",omitempty" json:",omitempty"`
+		ChecksumSHA512    string `xml:",omitempty" json:",omitempty"`
+		ChecksumMD5       string `xml:",omitempty" json:",omitempty"`
 	}
 	out := struct {
 		XMLName              xml.Name `xml:"ListPartsResult" json:"-"`
@@ -1634,7 +1689,7 @@ func (f *Fake) listParts(name, key string, q url.Values) (response, *apiError) {
 		ChecksumType:      chkType,
 		Initiator:         theOwner,
 		Owner:             theOwner,
-		StorageClass:      "STANDARD",
+		StorageClass:      class,
 	}
 	for _, p := range parts {
 		if p.PartNumber <= marker {
@@ -1671,6 +1726,10 @@ func (f *Fake) listParts(name, key string, q url.Values) (response, *apiError) {
 				entry.ChecksumSHA1 = p.Checksum.Value
 			case "SHA256":
 				entry.ChecksumSHA256 = p.Checksum.Value
+			case "SHA512":
+				entry.ChecksumSHA512 = p.Checksum.Value
+			case "MD5":
+				entry.ChecksumMD5 = p.Checksum.Value
 			}
 		}
 		out.Part = append(out.Part, entry)
@@ -1804,7 +1863,7 @@ func (f *Fake) listMultipartUploads(name string, q url.Values) (response, *apiEr
 			UploadId:          u.UploadID,
 			Initiator:         theOwner,
 			Owner:             theOwner,
-			StorageClass:      "STANDARD",
+			StorageClass:      classOf(u.Settings),
 			Initiated:         u.Initiated,
 			ChecksumAlgorithm: u.ChecksumAlgorithm,
 			ChecksumType:      u.ChecksumType,
