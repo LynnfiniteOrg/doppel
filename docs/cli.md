@@ -322,7 +322,7 @@ With a control run, doppel can compare Engine.IO polling packets and server-sent
 
 ## ui
 
-`doppel ui [--listen 127.0.0.1:7846] [--config path] [--store dir] [--json]`. Serves the interactive local UI for the selected project until interrupted (see [ui.md](ui.md)).
+`doppel ui [--listen 127.0.0.1:7846] [--config path] [--store dir] [--json]`. Serves the interactive local UI for the selected project until interrupted and prints the link to open (`url` with `--json`; keep the part after `#`, which signs the tab in) (see [ui.md](ui.md)).
 
 ## doppellint
 
