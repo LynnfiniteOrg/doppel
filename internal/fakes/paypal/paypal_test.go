@@ -579,3 +579,136 @@ func TestStateCarriesOver(t *testing.T) {
 		t.Fatalf("token %q", h2.token)
 	}
 }
+
+func usd(value string) map[string]any { return cash("USD", value) }
+
+func cash(currency, value string) map[string]any {
+	return map[string]any{"currency_code": currency, "value": value}
+}
+
+func orderOf(amount map[string]any, items ...any) map[string]any {
+	unit := map[string]any{"amount": amount}
+	if items != nil {
+		unit["items"] = items
+	}
+	return map[string]any{"intent": "CAPTURE", "purchase_units": []any{unit}}
+}
+
+func refusal(t *testing.T, name string, r response, issue, field string) {
+	t.Helper()
+	if r.status != 422 || r.body["name"] != "UNPROCESSABLE_ENTITY" || issueOf(r.body) != issue {
+		t.Errorf("%s: %d %s, want 422 %s", name, r.status, r.raw, issue)
+		return
+	}
+	if d := r.body["details"].([]any)[0].(map[string]any); d["field"] != field {
+		t.Errorf("%s: field %v, want %s", name, d["field"], field)
+	}
+}
+
+func TestOrderAmountsAndCurrencies(t *testing.T) {
+	h := newHarness(t, t.TempDir(), nil)
+	h.login()
+	const unit = "/purchase_units/0"
+	item := func(price, tax string) map[string]any {
+		return map[string]any{"name": "a", "quantity": "1", "unit_amount": usd(price), "tax": usd(tax)}
+	}
+	with := func(total string, breakdown map[string]any) map[string]any {
+		return map[string]any{"currency_code": "USD", "value": total, "breakdown": breakdown}
+	}
+	for _, c := range []struct {
+		name         string
+		body         map[string]any
+		issue, field string
+	}{
+		{"zero", orderOf(usd("0.00")), "CANNOT_BE_ZERO_OR_NEGATIVE", unit + "/amount/value"},
+		{"negative", orderOf(usd("-5.00")), "CANNOT_BE_ZERO_OR_NEGATIVE", unit + "/amount/value"},
+		{"negative below one", orderOf(usd("-0.50")), "CANNOT_BE_ZERO_OR_NEGATIVE", unit + "/amount/value"},
+		{"zero yen", orderOf(cash("JPY", "0")), "CANNOT_BE_ZERO_OR_NEGATIVE", unit + "/amount/value"},
+		{"discounted to zero", orderOf(with("0.00", map[string]any{"item_total": usd("5.00"), "discount": usd("5.00")})), "CANNOT_BE_ZERO_OR_NEGATIVE", unit + "/amount/value"},
+		{"negative shipping", orderOf(with("4.00", map[string]any{"item_total": usd("5.00"), "shipping": usd("-1.00")})), "CANNOT_BE_NEGATIVE", unit + "/amount/breakdown/shipping/value"},
+		{"negative discount", orderOf(with("6.00", map[string]any{"item_total": usd("5.00"), "discount": usd("-1.00")})), "CANNOT_BE_NEGATIVE", unit + "/amount/breakdown/discount/value"},
+		{"negative item", orderOf(with("4.00", map[string]any{"item_total": usd("4.00"), "tax_total": usd("0.00")}), item("5.00", "0.00"), item("-1.00", "0.00")), "CANNOT_BE_NEGATIVE", unit + "/items/1/unit_amount/value"},
+		{"negative item tax", orderOf(with("5.00", map[string]any{"item_total": usd("5.00"), "tax_total": usd("0.00")}), item("5.00", "-1.00")), "CANNOT_BE_NEGATIVE", unit + "/items/0/tax/value"},
+		{"made-up currency", orderOf(cash("ZZZ", "1.00")), "INVALID_CURRENCY_CODE", unit + "/amount/currency_code"},
+		{"won", orderOf(cash("KRW", "1000")), "INVALID_CURRENCY_CODE", unit + "/amount/currency_code"},
+		{"three decimals in dinar", orderOf(cash("BHD", "1.000")), "INVALID_CURRENCY_CODE", unit + "/amount/currency_code"},
+		{"forint with decimals", orderOf(cash("HUF", "10.00")), "DECIMAL_PRECISION", unit + "/amount/value"},
+	} {
+		refusal(t, c.name, h.api("POST", "/v2/checkout/orders", c.body), c.issue, c.field)
+	}
+	if len(h.f.data.Orders) != 0 {
+		t.Fatalf("refused orders were kept: %v", h.f.data.Orders)
+	}
+
+	free := orderOf(with("5.00", map[string]any{"item_total": usd("5.00"), "tax_total": usd("0.00"), "shipping": usd("0.00"), "handling": usd("0.00"),
+		"insurance": usd("0.00"), "shipping_discount": usd("0.00"), "discount": usd("0.00")}), item("5.00", "0.00"), item("0.00", "0.00"))
+	id := h.expect(h.api("POST", "/v2/checkout/orders", free), 201)["id"].(string)
+	for _, code := range strings.Fields("AUD BRL CAD CNY CZK DKK EUR HKD HUF ILS JPY MYR MXN TWD NZD NOK PHP PLN RUB GBP SGD SEK CHF THB USD") {
+		h.expect(h.api("POST", "/v2/checkout/orders", orderOf(cash(code, "10"))), 201)
+	}
+
+	patch := func(amount map[string]any) response {
+		return h.api("PATCH", "/v2/checkout/orders/"+id, []any{map[string]any{"op": "replace", "path": "/purchase_units/@reference_id=='default'/amount", "value": amount}})
+	}
+	refusal(t, "patch to zero", patch(usd("0.00")), "CANNOT_BE_ZERO_OR_NEGATIVE", unit+"/amount/value")
+	refusal(t, "patch the currency", patch(cash("KRW", "5")), "INVALID_CURRENCY_CODE", unit+"/amount/currency_code")
+}
+
+func TestPaymentAmounts(t *testing.T) {
+	h := newHarness(t, t.TempDir(), nil)
+	h.login()
+	authorize := func(currency, value string) string {
+		body := orderOf(cash(currency, value))
+		body["intent"] = "AUTHORIZE"
+		o := h.expect(h.api("POST", "/v2/checkout/orders", body), 201)
+		h.do("GET", strings.TrimPrefix(linkOf(o, "approve"), StableURL), nil, nil)
+		done := h.expect(h.api("POST", "/v2/checkout/orders/"+o["id"].(string)+"/authorize", nil), 201)
+		pay := done["purchase_units"].([]any)[0].(map[string]any)["payments"].(map[string]any)
+		return "/v2/payments/authorizations/" + pay["authorizations"].([]any)[0].(map[string]any)["id"].(string)
+	}
+	pay := func(path string, amount map[string]any) response {
+		return h.api("POST", path, map[string]any{"amount": amount})
+	}
+	auth := authorize("USD", "100.00")
+	yen := authorize("JPY", "1000")
+	capture := func(name, path string) {
+		for _, v := range []string{"0.00", "-10.00"} {
+			refusal(t, name+" "+v, pay(path, usd(v)), "CANNOT_BE_ZERO_OR_NEGATIVE", "/amount/value")
+		}
+		refusal(t, name+" ZZZ", pay(path, cash("ZZZ", "1.00")), "INVALID_CURRENCY_CODE", "/amount/currency_code")
+	}
+	capture("capture", auth+"/capture")
+	refusal(t, "capture yen", pay(yen+"/capture", cash("JPY", "10.50")), "DECIMALS_NOT_SUPPORTED", "/amount/value")
+	refusal(t, "capture three decimals", pay(auth+"/capture", usd("1.001")), "DECIMAL_PRECISION", "/amount/value")
+	if b := h.expect(pay(auth+"/capture", usd("110.00")), 422); issueOf(b) != "MAX_CAPTURE_AMOUNT_EXCEEDED" {
+		t.Fatalf("capture too much: %v", b)
+	}
+	if a := h.expect(h.api("GET", auth, nil), 200); a["status"] != "CREATED" || len(h.f.data.Captures) != 0 {
+		t.Fatalf("refused captures changed the authorization: %v", a)
+	}
+	c := h.expect(pay(auth+"/capture", usd("100.00")), 201)
+	refund := "/v2/payments/captures/" + c["id"].(string) + "/refund"
+	capture("refund", refund)
+	h.expect(h.api("POST", refund, nil), 201)
+	if ds := h.deliveries(); strings.Count(strings.Join(eventTypesOf(ds), " "), "PAYMENT.CAPTURE") != 2 {
+		t.Fatalf("events: %v", eventTypesOf(ds))
+	}
+}
+
+func TestEarlierStateWithAnUnsupportedCurrency(t *testing.T) {
+	dir := t.TempDir()
+	h := newHarness(t, dir, nil)
+	h.login()
+	h.f.data.Orders["ODOPPEL0000000009"] = object{"id": "ODOPPEL0000000009", "intent": "CAPTURE", "status": "APPROVED",
+		"purchase_units": []any{object{"reference_id": "default", "amount": object{"currency_code": "KRW", "value": "1000.00"}}}}
+	h.close()
+	h = newHarness(t, dir, nil)
+	h.login()
+	done := h.expect(h.api("POST", "/v2/checkout/orders/ODOPPEL0000000009/capture", nil), 201)
+	pay := done["purchase_units"].([]any)[0].(map[string]any)["payments"].(map[string]any)
+	got := pay["captures"].([]any)[0].(map[string]any)
+	if amt := got["amount"].(map[string]any); amt["currency_code"] != "KRW" || amt["value"] != "1000.00" {
+		t.Fatalf("capture: %v", got)
+	}
+	h.expect(h.api("POST", "/v2/payments/captures/"+got["id"].(string)+"/refund", nil), 201)
+}
