@@ -3,7 +3,9 @@ package gcal
 import (
 	"fmt"
 	"net/url"
+	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -270,11 +272,85 @@ func TestFilesOfACancelledSeries(t *testing.T) {
 			g.close()
 			want := "3 true"
 			if name == "DELETE" {
-				want = "2 false"
+				want = "3 false"
 			}
 			same(t, "files after restoring the series", files(), want)
 		})
 	}
+}
+
+func TestFilesOfCancelledMeetings(t *testing.T) {
+	const moved, second = "meet1_20260112T100000Z", "meet1_20260119T100000Z"
+	calendar := "gcal://" + googleauth.ClientEmail(project)
+	byDelete := func(id string) func(*rig) { return func(g *rig) { g.cancel(id) } }
+	byStatus := func(id string) func(*rig) {
+		return func(g *rig) { g.patch(id, `{"status":"cancelled"}`) }
+	}
+	restore := func(id string) func(*rig) {
+		return func(g *rig) { g.patch(id, `{"status":"confirmed"}`) }
+	}
+	move := func(g *rig) { g.patch(moved, timed("2026-01-14T10:00:00Z", "2026-01-14T11:00:00Z")) }
+	report := func(t *testing.T, steps ...func(*rig)) (string, map[string]string) {
+		dir := t.TempDir()
+		g := newRig(t, dir)
+		g.insert(weekly)
+		for _, step := range steps {
+			step(g)
+		}
+		g.close()
+		got, err := Calendars(filepath.Join(dir, "gcal"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		var names []string
+		text := map[string]string{}
+		for name, f := range got {
+			b, err := os.ReadFile(f.Blob)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if name = strings.TrimPrefix(name, calendar+"/"); name != calendar && name != "meet1" {
+				names = append(names, name)
+				text[name] = show(f.Metadata) + "\n" + string(b)
+			}
+		}
+		slices.Sort(names)
+		return strings.Join(names, ", "), text
+	}
+	for _, tc := range []struct {
+		name  string
+		steps []func(*rig)
+		want  string
+	}{
+		{"DELETE", []func(*rig){byDelete(second)}, "cancelled/" + second},
+		{"PATCH", []func(*rig){byStatus(second)}, "cancelled/" + second},
+		{"moved, then cancelled", []func(*rig){move, byDelete(moved)}, "cancelled/" + moved},
+		{"brought back", []func(*rig){byDelete(second), restore(second)}, second},
+		{"with the series deleted", []func(*rig){byDelete(second), byDelete("meet1")}, ""},
+		{"with the series cancelled", []func(*rig){byStatus(second), byStatus("meet1")}, ""},
+		{"an event of its own", []func(*rig){func(g *rig) {
+			g.cancel(g.insert(`{"summary":"x","start":{"date":"2026-01-20"},"end":{"date":"2026-01-21"}}`)["id"].(string))
+		}}, ""},
+	} {
+		got, _ := report(t, tc.steps...)
+		same(t, tc.name, got, tc.want)
+	}
+	_, text := report(t, byDelete(second))
+	same(t, "what it says", text["cancelled/"+second], `{"kind":"event","original_start":"2026-01-19T10:00:00Z","status":"cancelled","summary":"w"}
+{
+  "id": "`+second+`",
+  "originalStartTime": {
+    "dateTime": "2026-01-19T10:00:00Z",
+    "timeZone": "UTC"
+  },
+  "recurringEventId": "meet1",
+  "status": "cancelled",
+  "summary": "w"
+}
+`)
+	_, deleted := report(t, move, byDelete(moved))
+	_, patched := report(t, move, byStatus(moved))
+	same(t, "DELETE and PATCH of a moved meeting", show(patched), show(deleted))
 }
 
 func TestInstanceOfADeletedSeriesCannotBeWritten(t *testing.T) {

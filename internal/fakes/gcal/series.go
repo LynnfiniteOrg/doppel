@@ -23,6 +23,11 @@ func (c *calendar) cancelled(e *event) bool {
 	return cancelledItself(e) || master != nil && cancelledItself(master)
 }
 
+func (c *calendar) cancelledMeeting(e *event) bool {
+	master := c.Events[str(e.R, "recurringEventId")]
+	return cancelledItself(e) && master != nil && !cancelledItself(master)
+}
+
 func (f *Fake) spanOf(c *calendar, e *event) span {
 	s, en := f.startOf(c, e)
 	return span{e, s, en}

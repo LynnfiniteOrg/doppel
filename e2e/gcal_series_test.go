@@ -1,0 +1,71 @@
+package e2e
+
+import (
+	"path/filepath"
+	"slices"
+	"strings"
+	"testing"
+)
+
+func TestGcalCancelledMeetings(t *testing.T) {
+	t.Parallel()
+	does := func(line string) string {
+		return fixtureApp(t, "gcalseries", "series/server.mjs", "// holiday\n", line+"\n")
+	}
+	const (
+		calendar      = "gcal://firebase-adminsdk-doppel@booking-demo.iam.gserviceaccount.com/"
+		series        = "doppel0000000000000002"
+		nothing       = "// nothing"
+		deleteTuesday = `await api("DELETE", meeting(series, "06"));`
+		cancelTuesday = `await api("PATCH", meeting(series, "06"), { status: "cancelled" });`
+		tuesday       = calendar + "cancelled/" + series + "_20260106T100000Z"
+		wednesday     = calendar + "cancelled/" + series + "_20260107T100000Z"
+		friday        = calendar + "cancelled/" + series + "_20260109T100000Z"
+		liveFriday    = calendar + series + "_20260109T100000Z"
+	)
+	e := &env{t: t, b: backend{"sqlite", "doppel.gcalseries.json"}, app: does(nothing), store: filepath.Join(t.TempDir(), "store")}
+	e.snapshot("base")
+	apps := map[string]string{nothing: e.app}
+	for _, tc := range []struct {
+		name, base, branch string
+		files              []string
+	}{
+		{"unchanged", nothing, nothing, nil},
+		{"unchanged, cancelling", cancelTuesday, cancelTuesday, nil},
+		{"DELETE", nothing, deleteTuesday, []string{"added " + tuesday}},
+		{"PATCH", nothing, cancelTuesday, []string{"added " + tuesday}},
+		{"no longer cancelled", deleteTuesday, nothing, []string{"added " + tuesday}},
+		{"DELETE or PATCH", deleteTuesday, cancelTuesday, nil},
+		{"another day", deleteTuesday, `await api("DELETE", meeting(series, "07"));`, []string{"added " + tuesday, "added " + wednesday}},
+		{"brought back", nothing, `await api("PATCH", meeting(series, "09"), { status: "confirmed" });`, []string{"removed " + friday, "added " + liveFriday}},
+		{"made and deleted", nothing, `const { id } = await api("POST", "", { summary: "x", start: at("2026-01-06T15:00:00"), end: at("2026-01-06T16:00:00") }); await api("DELETE", "/" + id);`, nil},
+	} {
+		for _, code := range []string{tc.base, tc.branch} {
+			if apps[code] == "" {
+				apps[code] = does(code)
+			}
+		}
+		want := 0
+		if tc.files != nil {
+			want = 1
+		}
+		for _, control := range []string{"off", "always"} {
+			out := e.check(want, "--base", apps[tc.base], "--code", apps[tc.branch], "--control="+control)
+			var got []string
+			for _, f := range out.Diff.Files {
+				view := f.A
+				if view == nil {
+					view = f.B
+				}
+				got = append(got, view.Change+" "+f.Path)
+				if strings.Contains(f.Path, "/cancelled/") && (view.Metadata["summary"] != "Office hours" || view.Metadata["status"] != "cancelled" ||
+					!strings.HasPrefix(view.Metadata["original_start"], "2026-01-0")) {
+					t.Errorf("%s: the report doesn't say what was cancelled: %+v", tc.name, view)
+				}
+			}
+			if !slices.Equal(got, tc.files) || len(out.Diff.Noise) != 0 || len(out.Diff.Calls)+len(out.Diff.Responses)+len(out.Diff.Database) != 0 {
+				t.Errorf("%s, control %s:\n got %q\nwant %q\nnoise %q, calls %v, responses %v", tc.name, control, got, tc.files, out.Diff.Noise, out.Diff.Calls, out.Diff.Responses)
+			}
+		}
+	}
+}

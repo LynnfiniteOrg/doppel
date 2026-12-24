@@ -1,6 +1,7 @@
 package gcal
 
 import (
+	"cmp"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
@@ -34,6 +35,9 @@ func renderAll(s *store) map[string]rendered {
 		out["gcal://"+id] = rendered{indent(r), map[string]string{"kind": "calendar"}}
 		for eid, e := range c.Events {
 			if c.cancelled(e) {
+				if c.cancelledMeeting(e) {
+					out["gcal://"+id+"/cancelled/"+eid] = renderCancelled(eid, e)
+				}
 				continue
 			}
 			meta := map[string]string{"kind": "event"}
@@ -44,6 +48,16 @@ func renderAll(s *store) map[string]rendered {
 		}
 	}
 	return out
+}
+
+func renderCancelled(id string, e *event) rendered {
+	original, _ := e.R["originalStartTime"].(map[string]any)
+	r := map[string]any{"id": id, "status": "cancelled", "recurringEventId": e.R["recurringEventId"], "originalStartTime": original}
+	meta := map[string]string{"kind": "event", "status": "cancelled", "original_start": cmp.Or(str(original, "dateTime"), str(original, "date"))}
+	if s := str(e.R, "summary"); s != "" {
+		r["summary"], meta["summary"] = s, s
+	}
+	return rendered{indent(r), meta}
 }
 
 func indent(v any) []byte {
