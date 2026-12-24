@@ -282,6 +282,10 @@ func TestFilesOfACancelledSeries(t *testing.T) {
 func TestFilesOfCancelledMeetings(t *testing.T) {
 	const moved, second = "meet1_20260112T100000Z", "meet1_20260119T100000Z"
 	calendar := "gcal://" + googleauth.ClientEmail(project)
+	entry := func(id string) string {
+		series, start, _ := strings.Cut(id, "_")
+		return series + "/cancelled/" + start
+	}
 	byDelete := func(id string) func(*rig) { return func(g *rig) { g.cancel(id) } }
 	byStatus := func(id string) func(*rig) {
 		return func(g *rig) { g.patch(id, `{"status":"cancelled"}`) }
@@ -333,19 +337,19 @@ func TestFilesOfCancelledMeetings(t *testing.T) {
 		steps []func(*rig)
 		want  string
 	}{
-		{"DELETE", []func(*rig){byDelete(second)}, "cancelled/" + second},
-		{"PATCH", []func(*rig){byStatus(second)}, "cancelled/" + second},
-		{"moved, then cancelled", []func(*rig){move, byDelete(moved)}, "cancelled/" + moved},
+		{"DELETE", []func(*rig){byDelete(second)}, entry(second)},
+		{"PATCH", []func(*rig){byStatus(second)}, entry(second)},
+		{"moved, then cancelled", []func(*rig){move, byDelete(moved)}, entry(moved)},
 		{"brought back", []func(*rig){byDelete(second), restore(second)}, second},
-		{"beside a moved one", []func(*rig){move, byDelete(second)}, "cancelled/" + second + ", " + moved},
+		{"beside a moved one", []func(*rig){move, byDelete(second)}, entry(second) + ", " + moved},
 		{"with the series deleted", []func(*rig){byDelete(second), byDelete("meet1")}, ""},
 		{"with the series cancelled", []func(*rig){byStatus(second), byStatus("meet1")}, ""},
 		{"on a day the series no longer has", []func(*rig){byDelete(second), change(`{"recurrence":["RRULE:FREQ=WEEKLY;COUNT=1"]}`)}, ""},
 		{"at a time the series no longer has", []func(*rig){byDelete(second), change(timed("2026-01-12T11:00:00Z", "2026-01-12T12:00:00Z"))}, ""},
 		{"on a day the series leaves out", []func(*rig){byDelete(second), change(`{"recurrence":["RRULE:FREQ=WEEKLY;COUNT=4","EXDATE:20260119T100000Z"]}`)}, ""},
 		{"in a series that no longer repeats", []func(*rig){byDelete(second), change(`{"recurrence":[]}`)}, ""},
-		{"in a longer series", []func(*rig){byDelete(second), change(`{"recurrence":["RRULE:FREQ=WEEKLY;COUNT=9"]}`)}, "cancelled/" + second},
-		{"several", []func(*rig){byDelete(second), move, byDelete(moved)}, "cancelled/" + moved + ", cancelled/" + second},
+		{"in a longer series", []func(*rig){byDelete(second), change(`{"recurrence":["RRULE:FREQ=WEEKLY;COUNT=9"]}`)}, entry(second)},
+		{"several", []func(*rig){byDelete(second), move, byDelete(moved)}, entry(moved) + ", " + entry(second)},
 		{"an event of its own", []func(*rig){func(g *rig) {
 			g.cancel(g.insert(`{"summary":"x","start":{"date":"2026-01-20"},"end":{"date":"2026-01-21"}}`)["id"].(string))
 		}}, ""},
@@ -353,8 +357,12 @@ func TestFilesOfCancelledMeetings(t *testing.T) {
 		got, _ := report(t, tc.steps...)
 		same(t, tc.name, got, tc.want)
 	}
+	const endless = "meet1_20310113T100000Z"
+	got, _ := report(t, change(`{"recurrence":["RRULE:FREQ=WEEKLY"]}`), byDelete(endless))
+	same(t, "years ahead in an endless series", got, entry(endless))
+	same(t, "the path", got, "meet1/cancelled/20310113T100000Z")
 	_, text := report(t, byDelete(second))
-	same(t, "what it says", text["cancelled/"+second], `{"kind":"event","original_start":"2026-01-19T10:00:00Z","status":"cancelled","summary":"w"}
+	same(t, "what it says", text[entry(second)], `{"kind":"event","original_start":"2026-01-19T10:00:00Z","status":"cancelled","summary":"w"}
 {
   "id": "`+second+`",
   "originalStartTime": {
@@ -367,11 +375,11 @@ func TestFilesOfCancelledMeetings(t *testing.T) {
 }
 `)
 	_, text = report(t, move, byDelete(moved))
-	if got := text["cancelled/"+moved]; !strings.Contains(got, `"original_start":"2026-01-12T10:00:00Z"`) || strings.Contains(got, "2026-01-14") {
+	if got := text[entry(moved)]; !strings.Contains(got, `"original_start":"2026-01-12T10:00:00Z"`) || strings.Contains(got, "2026-01-14") {
 		t.Errorf("a moved meeting is named by its original start: %s", got)
 	}
 	_, text = reportOf(t, `{"id":"allda1","summary":"d","start":{"date":"2026-01-12"},"end":{"date":"2026-01-13"},"recurrence":["RRULE:FREQ=DAILY;COUNT=3"]}`, byDelete("allda1_20260113"))
-	same(t, "an all-day meeting", strings.Join(strings.Fields(text["cancelled/allda1_20260113"]), ""),
+	same(t, "an all-day meeting", strings.Join(strings.Fields(text["allda1/cancelled/20260113"]), ""),
 		`{"kind":"event","original_start":"2026-01-13","status":"cancelled","summary":"d"}{"id":"allda1_20260113","originalStartTime":{"date":"2026-01-13"},"recurringEventId":"allda1","status":"cancelled","summary":"d"}`)
 
 	byPut := send("PUT", second, strings.Replace(timed("2026-01-19T10:00:00Z", "2026-01-19T11:00:00Z"), "{", `{"status":"cancelled",`, 1))
@@ -387,7 +395,7 @@ func TestFilesOfCancelledMeetings(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
 			_, want := report(t, append(slices.Clone(others), byDelete(second))...)
-			if want["cancelled/"+second] == "" {
+			if want[entry(second)] == "" {
 				t.Fatal("no entry")
 			}
 			for how, stop := range map[string]func(*rig){"DELETE": byDelete(second), "PATCH": byStatus(second), "PUT": byPut} {
@@ -397,6 +405,19 @@ func TestFilesOfCancelledMeetings(t *testing.T) {
 				same(t, how+" last", show(last), show(want))
 			}
 		})
+	}
+}
+
+func TestEveryCancelledMeetingIsFound(t *testing.T) {
+	g := newRig(t, t.TempDir())
+	g.insert(weekly)
+	for _, day := range []string{"0202", "0112", "0126", "0119"} {
+		g.cancel("meet1_2026" + day + "T100000Z")
+	}
+	for range 200 {
+		if got := len(renderAll(g.f.data)); got != 6 {
+			t.Fatalf("%d entries, want the calendar, the series and four cancelled meetings", got)
+		}
 	}
 }
 

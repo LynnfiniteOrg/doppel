@@ -44,7 +44,8 @@ func renderAll(s *store) map[string]rendered {
 			out["gcal://"+id+"/"+eid] = rendered{indent(e.R), meta}
 		}
 		for _, e := range c.cancelledMeetings() {
-			out["gcal://"+id+"/cancelled/"+str(e.R, "id")] = renderCancelled(e)
+			series := str(e.R, "recurringEventId")
+			out["gcal://"+id+"/"+series+"/cancelled/"+strings.TrimPrefix(str(e.R, "id"), series+"_")] = renderCancelled(e)
 		}
 	}
 	return out

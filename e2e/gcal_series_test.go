@@ -7,6 +7,30 @@ import (
 	"testing"
 )
 
+func TestGcalSeriesComesBeforeItsCancelledMeetings(t *testing.T) {
+	t.Parallel()
+	does := func(old, new string) string { return fixtureApp(t, "gcalseries", "series/server.mjs", old, new) }
+	const (
+		cancelTwelve = `for (let d = 10; d < 22; d++) await api("DELETE", meeting(id, d));`
+		calendar     = "gcal://firebase-adminsdk-doppel@booking-demo.iam.gserviceaccount.com/"
+		seeded       = "doppel0000000000000002"
+	)
+	e := &env{t: t, b: backend{"sqlite", "doppel.gcalseries.json"}, app: does(`await api("DELETE", meeting(id, "09"));`, cancelTwelve), store: filepath.Join(t.TempDir(), "store")}
+	e.snapshot("base")
+	for _, tc := range []struct{ name, line, first string }{
+		{"created", `const { id } = await api("POST", "", hours("Clinic")); ` + cancelTwelve, "added file: " + calendar + "doppel"},
+		{"renamed", `await api("PATCH", "/" + series, { summary: "z" });`, "changed file: " + calendar + seeded},
+		{"deleted", `await api("DELETE", "/" + series);`, "removed file: " + calendar + seeded},
+	} {
+		out, code := e.checkText("--base", e.app, "--code", does("// holiday\n", tc.line+"\n"), "--control=off")
+		_, after, _ := strings.Cut(out, "\n  1. ")
+		first, _, _ := strings.Cut(after, "\n")
+		if code != 1 || !strings.Contains(first, tc.first) || strings.Contains(first, "/cancelled/") || strings.Count(out, "/cancelled/2026") < 12 || !strings.Contains(out, "and 3 more grouped changes") {
+			t.Errorf("%s: exit %d, first %q\n%s", tc.name, code, first, out)
+		}
+	}
+}
+
 func TestGcalCancelledMeetings(t *testing.T) {
 	t.Parallel()
 	does := func(line string) string {
@@ -19,9 +43,9 @@ func TestGcalCancelledMeetings(t *testing.T) {
 		deleteTuesday = `await api("DELETE", meeting(series, "06"));`
 		cancelTuesday = `await api("PATCH", meeting(series, "06"), { status: "cancelled" });`
 		rename        = `await api("PATCH", "/" + series, { summary: "Office hours" + " (new)" });`
-		tuesday       = calendar + "cancelled/" + series + "_20260106T100000Z"
-		wednesday     = calendar + "cancelled/" + series + "_20260107T100000Z"
-		friday        = calendar + "cancelled/" + series + "_20260109T100000Z"
+		tuesday       = calendar + series + "/cancelled/20260106T100000Z"
+		wednesday     = calendar + series + "/cancelled/20260107T100000Z"
+		friday        = calendar + series + "/cancelled/20260109T100000Z"
 		liveFriday    = calendar + series + "_20260109T100000Z"
 	)
 	e := &env{t: t, b: backend{"sqlite", "doppel.gcalseries.json"}, app: does(nothing), store: filepath.Join(t.TempDir(), "store")}

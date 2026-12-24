@@ -1,4 +1,4 @@
-// Office hours on five weekdays in Google Calendar. The seed cancels Friday's. What the app does with
+// Daily office hours in Google Calendar, from Monday 5 January. The seed cancels Friday's. What the app does with
 // the others on a holiday is the line the test changes.
 import { createServer } from "node:http";
 import crypto from "node:crypto";
@@ -35,7 +35,7 @@ async function api(method, path, body) {
 }
 
 const at = (time) => ({ dateTime: time, timeZone: "Europe/London" });
-const hours = (summary) => ({ summary, start: at("2026-01-05T10:00:00"), end: at("2026-01-05T11:00:00"), recurrence: ["RRULE:FREQ=DAILY;COUNT=5"] });
+const hours = (summary) => ({ summary, start: at("2026-01-05T10:00:00"), end: at("2026-01-05T11:00:00"), recurrence: ["RRULE:FREQ=DAILY;COUNT=20"] });
 const meeting = (series, day) => `/${series}_202601${day}T100000Z`;
 
 async function holiday(series) {
