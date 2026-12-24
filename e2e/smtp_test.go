@@ -274,3 +274,32 @@ func TestSMTPAndResendSendTheSameEmails(t *testing.T) {
 		t.Fatalf("emails %+v calls %+v", r.Emails, r.Calls)
 	}
 }
+
+func TestSMTPEnvelopeFromNodemailer(t *testing.T) {
+	t.Parallel()
+	const send = "sendMail({ from: mailFrom, to, subject, text })"
+	withEnvelope := func(rcpts string) string {
+		return appCopy(t, "src/server.ts", send, `sendMail({ from: mailFrom, to: [to, "Office <Office@example.com>"], subject, text, envelope: { from: mailFrom, to: `+rcpts+` } })`)
+	}
+	e := newEnv(t, smtpBackend)
+	both, one := withEnvelope(`[to, "office@example.com"]`), withEnvelope(`[to]`)
+	e.snapshot("base")
+	for fork, code := range map[string]string{"a": both, "b": one, "c": one} {
+		e.fork("base", fork)
+		e.run(fork, code)
+	}
+	if d := e.diff("b", "c"); !d.Equal {
+		t.Fatalf("the same code must give an empty diff: %+v", d)
+	}
+	d := e.diff("a", "b")
+	if len(d.Emails) != 3 || len(d.Calls) != 0 || len(d.Responses) != 0 || len(d.Database) != 0 || len(d.Files) != 0 {
+		t.Fatalf("leaving the office out of the envelope must show in every email and nowhere else: %+v", d)
+	}
+	for _, em := range d.Emails {
+		if fields, _ := json.Marshal(em["fields"]); em["change"] != "changed" || string(fields) != `[{"a":null,"b":"office@example.com","path":"not_sent_to[0]"}]` {
+			t.Fatalf("emails entry: %+v", em)
+		}
+	}
+	saved, _ := e.doppel("diff", "a", "b")
+	e.ok(nil, "diff", "a", "b", "--expect", expectFile(t, saved))
+}

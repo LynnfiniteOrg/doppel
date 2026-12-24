@@ -340,11 +340,7 @@ func (f *Fake) validateV2(body map[string]any) *apiError {
 		if data == "" || !ok {
 			return badRequest("Content.Raw.Data must be a base64-encoded MIME message.")
 		}
-		var rcpts []string
-		for _, k := range []string{"ToAddresses", "CcAddresses", "BccAddresses"} {
-			rcpts = append(rcpts, bare(strList(dest[k]))...)
-		}
-		msg, sent := mailmsg.Parse(b, rcpts)
+		msg, sent := mailmsg.Parse(b, nil)
 		if e := checkRaw(msg, n); e != nil {
 			return e
 		}
@@ -439,6 +435,14 @@ func checkParts(c map[string]any) *apiError {
 	return nil
 }
 
+func destinations(dest map[string]any) []string {
+	var out []string
+	for _, k := range []string{"ToAddresses", "CcAddresses", "BccAddresses"} {
+		out = append(out, bare(strList(dest[k]))...)
+	}
+	return out
+}
+
 func bare(list []string) []string {
 	var out []string
 	for _, a := range mailmsg.Addresses(list...) {
@@ -471,11 +475,14 @@ var v1Lists = map[string][]string{
 	"SendTemplatedEmail": {"Destination.ToAddresses", "Destination.CcAddresses", "Destination.BccAddresses", "ReplyToAddresses", "Tags"},
 }
 
-func knownV1(action, key string) bool {
+func knownV1(action, key string, value any) bool {
 	if key == "Action" || key == "Version" || v1Actions[action][key] {
 		return true
 	}
 	for _, l := range v1Lists[action] {
+		if key == l {
+			return value == ""
+		}
 		rest, ok := strings.CutPrefix(key, l+".member.")
 		if !ok {
 			continue
@@ -510,13 +517,17 @@ func (f *Fake) sendV1(r *http.Request) (any, string, string, *apiError) {
 		return form, action, "", invalidParam(fmt.Sprintf("doppel's fake SES speaks Version 2010-12-01, not %q", v))
 	}
 	for _, k := range sortedKeys(form) {
-		if !knownV1(action, k) {
+		if !knownV1(action, k, form[k]) {
 			return form, action, "", invalidParam(fmt.Sprintf("doppel's fake SES does not support the parameter %q for %s", k, action))
 		}
 	}
 	for _, l := range v1Lists[action] {
+		_, empty := form[l]
 		for _, k := range sortedKeys(form) {
 			if rest, ok := strings.CutPrefix(k, l+".member."); ok {
+				if empty {
+					return form, action, "", invalidParam(l + " is sent both empty and with members")
+				}
 				index, _, _ := strings.Cut(rest, ".")
 				i, _ := strconv.Atoi(index)
 				if i > 1 {
@@ -605,7 +616,7 @@ func validateV1(action string, form map[string]any) *apiError {
 		if !ok {
 			return invalidParam("RawMessage.Data must be base64-encoded.")
 		}
-		msg, sent := mailmsg.Parse(b, bare(members(form, "Destinations")))
+		msg, sent := mailmsg.Parse(b, nil)
 		if e := checkRaw(msg, n); e != nil {
 			return e
 		}

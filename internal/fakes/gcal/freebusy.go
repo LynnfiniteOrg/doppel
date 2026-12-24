@@ -85,25 +85,21 @@ func (f *Fake) freeBusy(who caller, q map[string][]string, raw []byte) reply {
 
 func (f *Fake) busy(c *calendar, from, to time.Time) [][2]time.Time {
 	var ivs [][2]time.Time
-	consider := func(e *event) {
-		if !blocks(c, e) {
-			return
+	consider := func(s span) {
+		if blocks(c, s.event) && s.overlaps(from, to) {
+			ivs = append(ivs, [2]time.Time{maxTime(s.start, from), minTime(s.end, to)})
 		}
-		s, en := f.startOf(c, e)
-		if !en.After(from) || !s.Before(to) {
-			return
-		}
-		ivs = append(ivs, [2]time.Time{maxTime(s, from), minTime(en, to)})
 	}
-	for _, e := range c.Events {
+	exceptions := c.exceptions()
+	for id, e := range c.Events {
 		switch {
-		case str(e.R, "status") == "cancelled" || e.R["recurringEventId"] != nil:
+		case c.cancelled(e) || e.R["recurringEventId"] != nil:
 		case e.R["recurrence"] != nil:
-			for _, inst := range f.instancesOf(c, e, from, to, 0) {
+			for _, inst := range f.instancesOf(c, e, exceptions[id], from, to) {
 				consider(inst)
 			}
 		default:
-			consider(e)
+			consider(f.spanOf(c, e))
 		}
 	}
 	slices.SortFunc(ivs, func(a, b [2]time.Time) int { return a[0].Compare(b[0]) })
@@ -119,7 +115,7 @@ func (f *Fake) busy(c *calendar, from, to time.Time) [][2]time.Time {
 }
 
 func blocks(c *calendar, e *event) bool {
-	if str(e.R, "status") == "cancelled" || str(e.R, "transparency") == "transparent" || str(e.R, "eventType") == "workingLocation" {
+	if c.cancelled(e) || str(e.R, "transparency") == "transparent" || str(e.R, "eventType") == "workingLocation" {
 		return false
 	}
 	if as, ok := e.R["attendees"].([]any); ok {

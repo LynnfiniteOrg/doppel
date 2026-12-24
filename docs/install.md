@@ -86,6 +86,24 @@ directory for the retry.
 
 ### When upgrading changes results
 
+**The fake Stripe follows Stripe's [test cards, holds and API versions](fakes/stripe.md#test-cards) more closely.**
+Snapshots and forks from before still open, and payments already in them don't
+change. **Rebuild a snapshot with `doppel snapshot base --replace`** if its seed
+attaches a failing or 3D Secure test card, or creates a payment with
+`capture_method=manual`. Older versions didn't save either, so such a card keeps
+paying and such a payment is charged at once.
+
+New requests can give different results on both sides:
+
+- Cards that Stripe declines, blocks or sends to 3D Secure used to pay. They no
+  longer do, and a payment method that doesn't exist is refused. If your seed
+  relied on one, use `pm_card_visa`.
+- `capture_method=manual` used to charge at once. It now holds the money until
+  you capture it.
+- Webhooks carry a real `api_version` instead of `doppel-fake`, and payment
+  intents and charges have a few more fields. Approvals saved for `--expect`
+  that contain them no longer match. Review the new report and save it again.
+
 **`check` now also tests requests that land in the same second**, unless
 `doppel.json` sets `clock_step`. It runs each scenario a second time on both
 sides [with the clock standing still](config.md#requests-in-the-same-second), so:

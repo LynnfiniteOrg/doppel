@@ -16,6 +16,7 @@ func EmailV2(body map[string]any) map[string]any {
 		if e == nil {
 			return nil
 		}
+		mailmsg.Envelope(e, destinations(dest))
 	} else {
 		e = map[string]any{}
 		if from, ok := body["FromEmailAddress"].(string); ok {
@@ -157,6 +158,7 @@ func EmailV1(form map[string]any) map[string]any {
 		if e == nil {
 			return nil
 		}
+		mailmsg.Envelope(e, bare(members(form, "Destinations")))
 	} else if action == "SendEmail" || action == "SendTemplatedEmail" {
 		e = map[string]any{"subject": nil}
 		if s := str("Source"); s != "" {

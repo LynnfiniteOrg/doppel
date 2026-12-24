@@ -8,6 +8,7 @@ import (
 	"io"
 	"net/http"
 	"net/url"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -155,6 +156,7 @@ type SentEmail struct {
 	From      any    `json:"from"`
 	To        any    `json:"to"`
 	Cc        any    `json:"cc,omitempty"`
+	NotSentTo any    `json:"not_sent_to,omitempty"`
 	ReplyTo   any    `json:"reply_to,omitempty"`
 	Subject   any    `json:"subject"`
 	Headers   any    `json:"headers,omitempty"`
@@ -177,15 +179,7 @@ func WriteSent(w http.ResponseWriter, r *http.Request, emails []SentEmail) {
 }
 
 func sentTo(e SentEmail, to string) bool {
-	for _, field := range []any{e.To, e.Cc} {
-		list, _ := field.([]any)
-		for _, v := range list {
-			if s, ok := v.(string); ok && Bare(s) == to {
-				return true
-			}
-		}
-	}
-	return false
+	return slices.Contains(Recipients(map[string]any{"to": e.To, "cc": e.Cc, "not_sent_to": e.NotSentTo}), to)
 }
 
 func CheckPath(fake, path string) error {
