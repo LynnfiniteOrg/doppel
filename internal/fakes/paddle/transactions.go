@@ -85,7 +85,7 @@ func (f *Fake) items(raw []any, currencyCode string, field string) ([]any, strin
 		bounds := obj(price["quantity"])
 		lo, _ := intOf(bounds["minimum"])
 		hi, _ := intOf(bounds["maximum"])
-		if qty < lo || qty > hi {
+		if kept := item[hidden+"kept"] == true; !kept && (qty < lo || qty > hi) {
 			return nil, "", invalidField(at+".quantity", fmt.Sprintf("must be between %d and %d for price %s", lo, hi, price["id"]))
 		}
 		cur := str(obj(price["unit_price"]), "currency_code")

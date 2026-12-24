@@ -324,29 +324,12 @@ func MIMEEmails(form map[string]any) []map[string]any {
 	if h, ok := msg["headers"].(map[string]any); ok {
 		email["headers"] = copyMap(h)
 	}
-	if _, malformed := email["malformed"]; !malformed {
-		named := map[string]bool{}
-		for _, field := range []string{"to", "cc"} {
-			if list, ok := email[field].([]any); ok {
-				for _, v := range list {
-					if s, ok := v.(string); ok {
-						named[mailmsg.Bare(s)] = true
-					}
-				}
-			}
-		}
-		var bcc []any
-		for _, r := range mailmsg.Addresses(values(form, "to")...) {
-			if !named[mailmsg.Bare(r.(string))] {
-				bcc = append(bcc, r)
-			}
-		}
-		if len(bcc) > 0 {
-			email["bcc"] = bcc
-		} else {
-			delete(email, "bcc")
-		}
+	var rcpts []string
+	for _, r := range mailmsg.Addresses(values(form, "to")...) {
+		rcpts = append(rcpts, r.(string))
 	}
+	email["bcc"] = mailmsg.NotIn(rcpts, email["bcc"])
+	mailmsg.Envelope(email, rcpts)
 	if _, ok := email["subject"]; !ok {
 		email["subject"] = nil
 	}

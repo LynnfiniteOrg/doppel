@@ -66,7 +66,7 @@ func DumpCloned(ctx context.Context, s State, dir string, log io.Writer) ([]Tabl
 	}
 	defer os.RemoveAll(tmp)
 	work := filepath.Join(tmp, "state")
-	if _, err := clone.Dir(dir, work); err != nil {
+	if _, err := clone.DirWithOptions(dir, work, clone.Options{AllowOutsideLinks: true}); err != nil {
 		return nil, err
 	}
 	running, err := s.Start(ctx, work, log)

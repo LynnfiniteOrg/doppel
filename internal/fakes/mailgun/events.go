@@ -21,18 +21,6 @@ func (f *Fake) addEvents(domain, id string, email map[string]any, testMode bool)
 			scheduled = true
 		}
 	}
-	var recipients []string
-	for _, field := range []string{"to", "cc", "bcc"} {
-		if list, ok := email[field].([]any); ok {
-			for _, v := range list {
-				if s, ok := v.(string); ok {
-					if b := mailmsg.Bare(s); b != "" {
-						recipients = append(recipients, b)
-					}
-				}
-			}
-		}
-	}
 	str := func(k string) string { s, _ := email[k].(string); return s }
 	join := func(k string) string {
 		var parts []string
@@ -62,7 +50,7 @@ func (f *Fake) addEvents(domain, id string, email map[string]any, testMode bool)
 	}
 	ts := float64(f.clock().UnixNano()) / 1e9
 	sender := mailmsg.Bare(str("from"))
-	for _, rcpt := range recipients {
+	for _, rcpt := range mailmsg.Recipients(email) {
 		_, rdomain, _ := strings.Cut(rcpt, "@")
 		suppressed := f.suppressedBy(domain, rcpt, tags)
 		for _, kind := range []string{"accepted", "delivered"} {
