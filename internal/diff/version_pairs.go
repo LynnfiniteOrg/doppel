@@ -194,8 +194,8 @@ func comparableCalls(a, b, control *Side) (ac, bc, cc []record.Call) {
 	if control != nil {
 		cc = control.Calls
 	}
-	keyed := comparableKeys(a.Calls, b.Calls, cc)
-	ac, bc, cc = keyed[0], keyed[1], keyed[2]
+	sides := comparableKeys(a.Calls, b.Calls, cc)
+	ac, bc, cc = sides[0], sides[1], sides[2]
 	mixed := mixedVersions(a, b, control)
 	if len(mixed) == 0 {
 		return ac, bc, cc

@@ -18,7 +18,6 @@ func TestNoteIdempotencyKey(t *testing.T) {
 		{"stripe", Request, "POST", "/v2/core/accounts", secret, KeySent},
 		{"stripe", Request, "DELETE", "/v2/core/event_destinations/ed_1", secret, KeySent},
 		{"stripe", Request, "DELETE", "/v2/core/event_destinations/ed_1", "", KeyNotSent},
-		// It has no effect on these, so losing it changes nothing.
 		{"stripe", Request, "DELETE", "/v1/subscriptions/sub_1", secret, ""},
 		{"stripe", Request, "GET", "/v1/customers", secret, ""},
 		{"stripe", Request, "GET", "/v2/core/events", secret, ""},
@@ -64,7 +63,6 @@ func TestHideIdempotencyKey(t *testing.T) {
 	if want := strings.Replace(reused, "a'\n$1 b", "[key]", 1); got != want {
 		t.Fatalf("%q", got)
 	}
-	// A key can hold the same words.
 	odd := strings.Replace(reused, "a'\n$1 b", "secret Try using a key other than 'x", 1)
 	if got := mustLine(t, HideIdempotencyKey(answer("idempotency_error", odd))); strings.Contains(got, "secret") {
 		t.Fatal(got)

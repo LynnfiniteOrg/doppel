@@ -319,8 +319,6 @@ func TestStripeBillingWebhookEndpoint(t *testing.T) {
 	}
 }
 
-// The official SDK gives each POST an Idempotency-Key. A version whose own HTTP client drops it sends the same calls
-// otherwise, and could charge twice after a retry.
 func TestStripeLostIdempotencyKey(t *testing.T) {
 	t.Parallel()
 	e := &env{t: t, b: backend{"sqlite", "doppel.billing.json"}, app: fixtureApp(t, "billing", "", "", ""), store: filepath.Join(t.TempDir(), "store")}
@@ -354,14 +352,13 @@ func TestStripeLostIdempotencyKey(t *testing.T) {
 		t.Fatalf("the report doesn't name it:\n%s", report)
 	}
 
-	// A recording from before keys were recorded says nothing about them, so it differs from neither.
 	path := filepath.Join(a.Dir, "calls.jsonl")
 	b, err := os.ReadFile(path)
 	if err != nil {
 		t.Fatal(err)
 	}
 	old := strings.NewReplacer(`,"idempotency_key":"sent"`, "", `,"idempotency_key":"not sent"`, "").Replace(string(b))
-	if old == string(b) || strings.Contains(old, "idempotency_key\"") {
+	if old == string(b) || strings.Contains(old, `"idempotency_key":"`) {
 		t.Fatalf("couldn't make an old recording from:\n%s", b)
 	}
 	if err := os.WriteFile(path, []byte(old), 0o600); err != nil {

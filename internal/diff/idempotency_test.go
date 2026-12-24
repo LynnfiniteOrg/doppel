@@ -13,8 +13,7 @@ func paid(seq int, path, key string) record.Call {
 		Request: map[string]any{"amount": "1200"}, Response: map[string]any{"object": "x"}, IdempotencyKey: key}
 }
 
-// keyed makes a side that pays once for each of these, as "sent", "not sent" or "" for a recording from before.
-func keyed(name string, keys ...string) *Side {
+func paidWithKeys(name string, keys ...string) *Side {
 	s := &Side{Name: name}
 	for i, k := range keys {
 		s.Calls = append(s.Calls, paid(i+1, "/v1/payment_intents", k))
@@ -29,17 +28,17 @@ func TestLostIdempotencyKeyIsADifference(t *testing.T) {
 		a, b *Side
 		same bool
 	}{
-		{"lost", keyed("a", yes), keyed("b", no), false},
-		{"added", keyed("a", no), keyed("b", yes), false},
-		{"one of two lost", keyed("a", yes, yes), keyed("b", yes, no), false},
-		{"always sent", keyed("a", yes, yes), keyed("b", yes, yes), true},
-		{"never sent", keyed("a", no, no), keyed("b", no, no), true},
-		{"sent sometimes", keyed("a", yes, no), keyed("b", yes, no), true},
-		{"a retry with the same key", keyed("a", yes, yes, yes), keyed("b", yes, yes, yes), true},
-		{"old recording, sent since", keyed("a", ""), keyed("b", yes), true},
-		{"old recording, not sent since", keyed("a", "", ""), keyed("b", no, yes), true},
-		{"against an old recording", keyed("a", no), keyed("b", ""), true},
-		{"two old recordings", keyed("a", ""), keyed("b", ""), true},
+		{"lost", paidWithKeys("a", yes), paidWithKeys("b", no), false},
+		{"added", paidWithKeys("a", no), paidWithKeys("b", yes), false},
+		{"one of two lost", paidWithKeys("a", yes, yes), paidWithKeys("b", yes, no), false},
+		{"always sent", paidWithKeys("a", yes, yes), paidWithKeys("b", yes, yes), true},
+		{"never sent", paidWithKeys("a", no, no), paidWithKeys("b", no, no), true},
+		{"sent sometimes", paidWithKeys("a", yes, no), paidWithKeys("b", yes, no), true},
+		{"a retry with the same key", paidWithKeys("a", yes, yes, yes), paidWithKeys("b", yes, yes, yes), true},
+		{"old recording, sent since", paidWithKeys("a", ""), paidWithKeys("b", yes), true},
+		{"old recording, not sent since", paidWithKeys("a", "", ""), paidWithKeys("b", no, yes), true},
+		{"against an old recording", paidWithKeys("a", no), paidWithKeys("b", ""), true},
+		{"two old recordings", paidWithKeys("a", ""), paidWithKeys("b", ""), true},
 	} {
 		for _, control := range []*Side{nil, {Name: "c", Calls: c.a.Calls}} {
 			r := Compare(c.a, c.b, control)
@@ -65,13 +64,11 @@ func TestIdempotencyKeyIsComparedPerResource(t *testing.T) {
 	if r.Equal || len(r.Calls) != 1 {
 		t.Fatalf("%+v", r.Calls)
 	}
-	// Ids in the path can be anything, so calls to one resource count together.
-	a, b = keyed("a", record.KeySent), keyed("b", record.KeyNotSent)
+	a, b = paidWithKeys("a", record.KeySent), paidWithKeys("b", record.KeyNotSent)
 	a.Calls[0].Path, b.Calls[0].Path = "/v1/products/plus", "/v1/products/pro"
 	if r := Compare(a, b, nil); r.Calls[0].A.(map[string]any)["idempotency_key"] != record.KeySent {
 		t.Fatalf("%+v", r.Calls)
 	}
-	// One old call to another resource doesn't hide it.
 	a, b = side("a", "", record.KeySent), side("b", record.KeySent, record.KeyNotSent)
 	if r := Compare(a, b, nil); r.Equal || len(r.Calls) != 1 {
 		t.Fatalf("%+v", r.Calls)
@@ -80,7 +77,7 @@ func TestIdempotencyKeyIsComparedPerResource(t *testing.T) {
 
 func TestReportsLeaveOutIdempotencyKeysThatSayNothing(t *testing.T) {
 	for _, k := range []string{record.KeySent, record.KeyNotSent, ""} {
-		a, b := keyed("a", k, k), keyed("b", k, k)
+		a, b := paidWithKeys("a", k, k), paidWithKeys("b", k, k)
 		b.Calls[1].Request = map[string]any{"amount": "1300"}
 		r := Compare(a, b, nil)
 		out, err := json.Marshal(r)
@@ -91,7 +88,7 @@ func TestReportsLeaveOutIdempotencyKeysThatSayNothing(t *testing.T) {
 }
 
 func TestComparingLeavesTheRecordingAlone(t *testing.T) {
-	a, b := keyed("a", ""), keyed("b", record.KeySent)
+	a, b := paidWithKeys("a", ""), paidWithKeys("b", record.KeySent)
 	Compare(a, b, nil)
 	if b.Calls[0].IdempotencyKey != record.KeySent {
 		t.Fatal("changed the calls it was given")
@@ -100,7 +97,7 @@ func TestComparingLeavesTheRecordingAlone(t *testing.T) {
 
 func TestLostIdempotencyKeyAcrossVersions(t *testing.T) {
 	side := func(name, version, key string) *Side {
-		s := keyed(name, key)
+		s := paidWithKeys(name, key)
 		s.Calls[0].APIVersion = version
 		if version == "1.0" {
 			s.Calls[0].Response, s.Calls[0].Newest = map[string]any{"old": "x"}, map[string]any{"object": "x"}
@@ -118,13 +115,12 @@ func TestLostIdempotencyKeyAcrossVersions(t *testing.T) {
 
 func TestReusedIdempotencyKeyIsNotShown(t *testing.T) {
 	side := func(name, shown string) *Side {
-		s := keyed(name, record.KeySent)
+		s := paidWithKeys(name, record.KeySent)
 		s.Calls[0].Status = 400
 		s.Calls[0].Response = map[string]any{"error": map[string]any{"type": "idempotency_error",
 			"message": "Keys for idempotent requests can only be used with the same parameters they were first used with. Try using a key other than '" + shown + "' if you meant to execute a different request."}}
 		return s
 	}
-	// The first is as recordings had it before.
 	if r := Compare(side("a", "order-1"), side("b", "[key]"), nil); !r.Equal {
 		t.Fatalf("%+v", r.Calls)
 	}
@@ -132,7 +128,7 @@ func TestReusedIdempotencyKeyIsNotShown(t *testing.T) {
 
 func TestSavedReportsStillMatchAroundIdempotencyKeys(t *testing.T) {
 	compare := func(key string) *Report {
-		a, b := keyed("a", key, key), keyed("b", key, key)
+		a, b := paidWithKeys("a", key, key), paidWithKeys("b", key, key)
 		b.Calls[1].Request = map[string]any{"amount": "1300"}
 		return Compare(a, b, nil)
 	}

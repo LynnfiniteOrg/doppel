@@ -16,7 +16,6 @@ func TestIdempotencyKeyIsRecordedWithoutItsValue(t *testing.T) {
 	h.callKeyed(key, "POST", "/v1/payment_intents", pay...)
 	h.callKeyed(key, "POST", "/v1/payment_intents", pay...)
 	h.callKeyed("", "POST", "/v1/payment_intents", pay...)
-	// Refused, with an answer that quotes the key to the app.
 	if _, _, e := h.callKeyed(key, "POST", "/v1/payment_intents", "amount", "200", "currency", "usd"); !strings.Contains(e["error"].(map[string]any)["message"].(string), key) {
 		t.Fatalf("the app should get Stripe's own message: %v", e)
 	}
