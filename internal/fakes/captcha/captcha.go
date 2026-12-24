@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"io"
 	"mime"
+	"mime/multipart"
 	"net/http"
 	"net/url"
 	"slices"
@@ -47,10 +48,11 @@ func New(cfg *Config, clock func() time.Time, rec *record.Recorder, act *record.
 }
 
 type provider struct {
-	name   string
-	params []string
-	json   bool
-	query  bool
+	name      string
+	params    []string
+	json      bool
+	multipart bool
+	query     bool
 }
 
 var realHosts = map[string]string{
@@ -60,7 +62,7 @@ var realHosts = map[string]string{
 }
 
 var providers = map[string]provider{
-	"/turnstile/v0/siteverify":  {name: "turnstile", params: []string{"secret", "response", "remoteip", "idempotency_key"}, json: true},
+	"/turnstile/v0/siteverify":  {name: "turnstile", params: []string{"secret", "response", "remoteip", "idempotency_key"}, json: true, multipart: true},
 	"/recaptcha/api/siteverify": {name: "recaptcha", params: []string{"secret", "response", "remoteip"}, query: true},
 	"/siteverify":               {name: "hcaptcha", params: []string{"secret", "response", "remoteip", "sitekey"}},
 }
@@ -76,12 +78,7 @@ func (f *Fake) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 	params, bad := f.params(p, r, raw)
 
-	if req, ok := record.Body(r.Header.Get("Content-Type"), raw).(map[string]any); ok {
-		delete(req, "secret")
-		call.Request = req
-	} else if len(raw) > 0 {
-		call.Request = record.Body(r.Header.Get("Content-Type"), raw)
-	}
+	call.Request = recorded(r.Header.Get("Content-Type"), raw)
 	if r.URL.RawQuery != "" {
 		q := r.URL.Query()
 		q.Del("secret")
@@ -118,6 +115,47 @@ func (f *Fake) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 
 type object = map[string]any
 
+func recorded(contentType string, raw []byte) any {
+	body := record.Body(contentType, raw)
+	if media, params, _ := mime.ParseMediaType(contentType); media == "multipart/form-data" && len(raw) > 0 {
+		form, bad := formData(raw, params["boundary"])
+		if bad != "" {
+			return "multipart/form-data: " + bad
+		}
+		body = record.Form(form)
+	}
+	if m, ok := body.(map[string]any); ok {
+		delete(m, "secret")
+	}
+	return body
+}
+
+func formData(raw []byte, boundary string) (url.Values, string) {
+	const unreadable = "the body is not multipart form data"
+	if boundary == "" {
+		return nil, unreadable
+	}
+	values := url.Values{}
+	for parts := multipart.NewReader(bytes.NewReader(raw), boundary); ; {
+		part, err := parts.NextPart()
+		if err == io.EOF {
+			return values, ""
+		}
+		if err != nil {
+			return nil, unreadable
+		}
+		value, err := io.ReadAll(part)
+		name := part.FormName()
+		switch {
+		case err != nil || name == "":
+			return nil, unreadable
+		case part.FileName() != "":
+			return nil, name + " is a file, not a string"
+		}
+		values.Add(name, string(value))
+	}
+}
+
 func (f *Fake) params(p provider, r *http.Request, raw []byte) (url.Values, string) {
 	values := url.Values{}
 	if p.query {
@@ -125,7 +163,7 @@ func (f *Fake) params(p provider, r *http.Request, raw []byte) (url.Values, stri
 			values[k] = v
 		}
 	}
-	media, _, _ := mime.ParseMediaType(r.Header.Get("Content-Type"))
+	media, mediaParams, _ := mime.ParseMediaType(r.Header.Get("Content-Type"))
 	switch {
 	case len(bytes.TrimSpace(raw)) == 0:
 	case media == "application/json" && p.json:
@@ -140,6 +178,12 @@ func (f *Fake) params(p provider, r *http.Request, raw []byte) (url.Values, stri
 			}
 			values.Set(k, s)
 		}
+	case media == "multipart/form-data" && p.multipart:
+		form, bad := formData(raw, mediaParams["boundary"])
+		if bad != "" {
+			return values, bad
+		}
+		values = form
 	case media == "application/x-www-form-urlencoded" || media == "":
 		form, err := url.ParseQuery(string(raw))
 		if err != nil {

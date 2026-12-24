@@ -32,7 +32,7 @@ func Parse(raw []byte, rcpts []string) (email map[string]any, sent map[string]st
 	email, sent = map[string]any{}, map[string]string{}
 	msg, err := netmail.ReadMessage(bytes.NewReader(raw))
 	if err != nil {
-		email["bcc"] = Strs(rcpts)
+		Envelope(email, rcpts)
 		email["subject"] = nil
 		email["malformed"] = err.Error()
 		email["size"] = len(raw)
@@ -43,7 +43,6 @@ func Parse(raw []byte, rcpts []string) (email map[string]any, sent map[string]st
 	if v := h.Get("From"); v != "" {
 		email["from"] = strings.Join(FormatAddresses(v), ", ")
 	}
-	named := map[string]bool{}
 	for _, field := range []string{"To", "Cc", "Reply-To", "Bcc"} {
 		values := h[field]
 		if len(values) == 0 {
@@ -54,25 +53,8 @@ func Parse(raw []byte, rcpts []string) (email map[string]any, sent map[string]st
 			list = append(list, FormatAddresses(v)...)
 		}
 		email[strings.ToLower(strings.ReplaceAll(field, "-", "_"))] = Strs(list)
-		if field == "To" || field == "Cc" {
-			for _, v := range values {
-				for _, a := range addressesOf(v) {
-					named[strings.ToLower(a)] = true
-				}
-			}
-		}
 	}
-	var bcc []string
-	for _, r := range rcpts {
-		if !named[strings.ToLower(r)] {
-			bcc = append(bcc, r)
-		}
-	}
-	if len(bcc) > 0 {
-		if _, ok := email["bcc"]; !ok {
-			email["bcc"] = Strs(bcc)
-		}
-	}
+	Envelope(email, rcpts)
 	if subject, ok := h["Subject"]; ok {
 		email["subject"] = decodeHeader(subject[0])
 	} else {

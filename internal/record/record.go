@@ -22,6 +22,8 @@ import (
 	"sync"
 	"time"
 	"unicode/utf8"
+
+	"github.com/LynnfiniteOrg/doppel/internal/ownfile"
 )
 
 const (
@@ -107,7 +109,7 @@ func CreateRun(path string) (*Recorder, error) {
 }
 
 func Create(path string) (*Recorder, error) {
-	f, err := os.Create(path)
+	f, err := ownfile.Create(path)
 	if err != nil {
 		return nil, err
 	}
@@ -122,7 +124,7 @@ func (r *Recorder) AddStray(c Call) {
 	c = r.normalize(c)
 	r.strays++
 	if r.stray == nil {
-		f, err := os.Create(r.strayPath)
+		f, err := ownfile.Create(r.strayPath)
 		if err != nil {
 			return
 		}
