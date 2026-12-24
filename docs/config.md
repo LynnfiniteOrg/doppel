@@ -200,7 +200,7 @@ Filter results with query parameters (unknown parameters return `400 {"error": "
 |---|---|
 | `kind` | One of `email`, `sms`, `webhook` or `slack`. |
 | `service` | Exact fake service name (`mail`, `mailgun`, `sendgrid`, `postmark`, `ses`, `sms`, `webhooks`, `slack`). |
-| `to` | Recipient address for `email` (`to`, `cc` or `bcc`, bare address, case-insensitive) or `To` for `sms`. |
+| `to` | Recipient address for `email` (`to`, `cc` or `bcc`, bare address, case-insensitive; people in `not_sent_to` don't match) or `To` for `sms`. |
 | `channel` | Slack channel (leading `#` optional) or Twilio Verify channel. |
 | `subject` | Case-insensitive substring of an email's `subject`. |
 | `event` | Exact webhook `event`. |

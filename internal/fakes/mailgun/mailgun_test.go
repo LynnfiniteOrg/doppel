@@ -469,3 +469,46 @@ func TestRejectsInvalidVariableObjectsAndOptions(t *testing.T) {
 		t.Fatalf("invalid sends became emails: %v", got)
 	}
 }
+
+func TestMIMEEnvelope(t *testing.T) {
+	g := newRig(t, "")
+	raw := "From: shop@mg.example.com\r\nTo: ann@example.com, Bob <bob@example.com>\r\nBcc: eve@example.com\r\nSubject: Hi\r\n\r\nx"
+	for _, to := range []url.Values{
+		{"to": {"ann@example.com, bob@example.com", "Eve <eve@example.com>"}},
+		{"to": {"ann@example.com", "Audit <audit@example.com>"}},
+	} {
+		to.Set("message", raw)
+		if code, out := g.form("/v3/mg.example.com/messages.mime", to); code != 200 {
+			t.Fatalf("%d %v", code, out)
+		}
+	}
+	_, body := g.do("GET", "/v3/mg.example.com/events?event=delivered&ascending=yes", "", nil, true)
+	var events struct{ Items []struct{ Recipient string } }
+	json.Unmarshal([]byte(body), &events)
+	var delivered []string
+	for _, e := range events.Items {
+		delivered = append(delivered, e.Recipient)
+	}
+	if want := []string{"ann@example.com", "bob@example.com", "eve@example.com", "ann@example.com", "audit@example.com"}; !reflect.DeepEqual(delivered, want) {
+		t.Fatalf("delivered to %v, want %v", delivered, want)
+	}
+	var found struct{ Emails []map[string]any }
+	_, body = g.do("GET", "/_doppel/sent?to=bob@example.com", "", nil, false)
+	json.Unmarshal([]byte(body), &found)
+	if len(found.Emails) != 1 || found.Emails[0]["not_sent_to"] != nil {
+		t.Fatalf("sent to bob: %s", body)
+	}
+	to := []string{"ann@example.com", "Bob <bob@example.com>"}
+	same(t, emails(t, g.finish()), []map[string]any{
+		{"from": "shop@mg.example.com", "to": to, "bcc": []string{"Eve <eve@example.com>"}, "subject": "Hi", "text": "x"},
+		{"from": "shop@mg.example.com", "to": to, "bcc": []string{"eve@example.com", "Audit <audit@example.com>"}, "not_sent_to": []string{"bob@example.com", "eve@example.com"}, "subject": "Hi", "text": "x"},
+	})
+}
+
+func TestMIMEEnvelopeOfOldRecording(t *testing.T) {
+	_, items, _ := Kind.Entries(record.Call{Service: "mailgun", Kind: record.Request, Method: "POST", Path: "/v3/mg.example.com/messages.mime", Status: 200, Request: map[string]any{
+		"to":      []any{"ann@example.com", "Audit <Audit@Example.com>"},
+		"message": map[string]any{"to": []any{"ann@example.com", "bob@example.com"}, "bcc": []any{"audit@example.com"}, "subject": "Hi"},
+	}})
+	same(t, items, []map[string]any{{"to": []string{"ann@example.com", "bob@example.com"}, "bcc": []string{"Audit <Audit@Example.com>"}, "not_sent_to": []string{"bob@example.com"}, "subject": "Hi"}})
+}

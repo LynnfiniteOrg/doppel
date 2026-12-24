@@ -564,12 +564,12 @@
           const changes = arrays(report[key]); if (!changes.length) continue;
           const group = el('section', null, 'change-group'); group.append(el('h3', name + ' · ' + changes.length));
           for (const change of changes) {
-            const item = change.a || change.b || change, card = el('article', null, 'change-card');
+            const item = change.a || change.b || change, card = el('article', null, 'change-card'), missed = arrays((change.b || item).not_sent_to);
             const label = change.change === 'only_in_a' ? 'Only in ' + entry.a : change.change === 'only_in_b' ? 'Only in ' + entry.b : 'Different values';
             card.append(el('span', label, 'change-direction'));
             card.append(el('strong', [item.service, item.method, item.path || item.url || item.subject || item.table || change.path || change.table || item.name || name].filter(Boolean).join(' ')));
             if (item.status) card.append(el('p', 'HTTP ' + item.status, 'subtle'));
-            if (item.to) card.append(el('p', 'To: ' + arrays(item.to).join(', '), 'subtle'));
+            if (item.to) card.append(el('p', 'To: ' + arrays(item.to).join(', ') + (missed.length ? ' (not sent to ' + missed.join(', ') + ')' : ''), 'subtle'));
             // A file's text, and each field's, is a unified diff: shown as lines, in place of reading the values.
             if (typeof change.text === 'string' && change.text) card.append(diffSection('Line diff', change.text));
             for (const f of arrays(change.fields)) if (f && typeof f.text === 'string' && f.text) card.append(diffSection('Line diff of ' + f.path, f.text));

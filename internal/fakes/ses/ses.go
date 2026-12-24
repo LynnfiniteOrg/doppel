@@ -340,11 +340,7 @@ func (f *Fake) validateV2(body map[string]any) *apiError {
 		if data == "" || !ok {
 			return badRequest("Content.Raw.Data must be a base64-encoded MIME message.")
 		}
-		var rcpts []string
-		for _, k := range []string{"ToAddresses", "CcAddresses", "BccAddresses"} {
-			rcpts = append(rcpts, bare(strList(dest[k]))...)
-		}
-		msg, sent := mailmsg.Parse(b, rcpts)
+		msg, sent := mailmsg.Parse(b, nil)
 		if e := checkRaw(msg, n); e != nil {
 			return e
 		}
@@ -437,6 +433,14 @@ func checkParts(c map[string]any) *apiError {
 		}
 	}
 	return nil
+}
+
+func destinations(dest map[string]any) []string {
+	var out []string
+	for _, k := range []string{"ToAddresses", "CcAddresses", "BccAddresses"} {
+		out = append(out, bare(strList(dest[k]))...)
+	}
+	return out
 }
 
 func bare(list []string) []string {
@@ -612,7 +616,7 @@ func validateV1(action string, form map[string]any) *apiError {
 		if !ok {
 			return invalidParam("RawMessage.Data must be base64-encoded.")
 		}
-		msg, sent := mailmsg.Parse(b, bare(members(form, "Destinations")))
+		msg, sent := mailmsg.Parse(b, nil)
 		if e := checkRaw(msg, n); e != nil {
 			return e
 		}
