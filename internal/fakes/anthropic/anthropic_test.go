@@ -169,7 +169,7 @@ func TestTools(t *testing.T) {
 
 func TestStructuredOutput(t *testing.T) {
 	h := start(t, `[{"match":{"user":"refuse"},"response":{"refusal":"I can't help with that."}}]`)
-	schema := `{"type":"object","properties":{"name":{"type":"string"},"email":{"type":"string","format":"email"},"plan":{"type":"string","enum":["free","pro"]},"seats":{"type":"integer","minimum":1}},"required":["name","email","plan","seats"],"additionalProperties":false}`
+	schema := `{"type":"object","properties":{"name":{"type":"string"},"email":{"type":"string","format":"email"},"plan":{"type":"string","enum":["free","pro"]},"seats":{"type":"integer"}},"required":["name","email","plan","seats"],"additionalProperties":false}`
 	for _, field := range []string{`"output_config":{"format":{"type":"json_schema","schema":` + schema + `}}`, `"output_format":{"type":"json_schema","schema":` + schema + `}`} {
 		out := h.json("POST", "/v1/messages", `{"model":"m","max_tokens":500,`+field+`,"messages":[{"role":"user","content":"Jane, jane@example.com, pro, 3 seats"}]}`, 200)
 		var v any

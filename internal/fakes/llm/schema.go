@@ -3,6 +3,7 @@ package llm
 import (
 	"encoding/json"
 	"fmt"
+	"maps"
 	"math"
 	"net/mail"
 	"net/netip"
@@ -13,18 +14,22 @@ import (
 	"sort"
 	"strconv"
 	"strings"
-	"sync"
 	"time"
 	"unicode/utf8"
 )
 
 func Synthesize(schema any, clock time.Time) (any, error) {
-	s := &synth{root: schema, clock: clock.UTC()}
-	v, err := s.value(schema, "", 0, 0)
+	return synthesize(schema, clock, new(budget))
+}
+
+func synthesize(schema any, clock time.Time, b *budget) (v any, err error) {
+	defer guard(&err)
+	s := &synth{budget: b, root: schema, clock: clock.UTC(), nodes: map[uintptr]*node{}, place: place{above: map[uintptr]int{}}}
+	v, err = s.value(schema, "", 0, 0)
 	if err != nil {
 		return nil, err
 	}
-	if err := Validate(schema, v); err != nil {
+	if err := s.validate(schema, schema, v, "$", 0); err != nil {
 		return nil, fmt.Errorf("the value doppel made is not valid (%v)", err)
 	}
 	return v, nil
@@ -34,6 +39,7 @@ var annotations = []string{
 	"$schema", "$id", "$anchor", "$comment", "$defs", "definitions", "title", "description", "default",
 	"examples", "deprecated", "readOnly", "writeOnly", "contentEncoding", "contentMediaType", "strict",
 	"nullable", "discriminator", "$dynamicAnchor", "x-stainless-any",
+	"example", "ge", "gt", "le", "lt", "multiple_of", "max_digits", "decimal_places",
 }
 
 var supported = []string{
@@ -45,8 +51,11 @@ var supported = []string{
 }
 
 type synth struct {
+	*budget
+	place
 	root  any
 	clock time.Time
+	nodes map[uintptr]*node
 }
 
 const maxDepth = 32
@@ -60,44 +69,54 @@ func (s *synth) value(schema any, name string, variant, depth int) (any, error) 
 		if !sc {
 			return nil, fmt.Errorf("the schema false accepts no value")
 		}
+		s.make(len("null"))
 		return nil, nil
 	case nil:
+		s.make(len("null"))
 		return nil, nil
 	case map[string]any:
-		return s.object(sc, name, variant, depth)
+		id, mark := identity(sc), len(s.here)
+		if slices.Contains(s.here, id) {
+			return nil, fmt.Errorf("a $ref leads only back to itself")
+		}
+		s.here = append(s.here, id)
+		v, err := s.object(sc, name, variant, depth)
+		s.here = s.here[:mark]
+		return v, err
 	}
 	return nil, fmt.Errorf("a schema must be an object or a boolean, not %T", schema)
 }
 
 func (s *synth) object(sc map[string]any, name string, variant, depth int) (any, error) {
-	if err := checkKeywords(sc); err != nil {
+	s.work(1 + len(sc) + len(s.here))
+	if err := s.checkKeywords(sc); err != nil {
 		return nil, err
 	}
 	if ref, ok := sc["$ref"].(string); ok {
-		target, err := resolve(s.root, ref)
+		target, err := s.resolve(s.root, ref)
 		if err != nil {
 			return nil, err
 		}
 		if len(sc) == 1 || onlyAnnotations(sc, "$ref") {
 			return s.value(target, name, variant, depth+1)
 		}
-		merged := map[string]any{"allOf": []any{target, without(sc, "$ref")}}
+		merged := map[string]any{"allOf": []any{target, s.without(sc, "$ref")}}
 		return s.value(merged, name, variant, depth+1)
 	}
 	if c, ok := sc["const"]; ok {
-		return c, nil
+		return s.given(c), nil
 	}
 	if e, ok := sc["enum"].([]any); ok && len(e) > 0 {
 		for i := range e {
 			v := e[(i+variant)%len(e)]
-			if validAgainst(s.root, sc, v) {
-				return v, nil
+			if s.validAgainst(s.root, sc, v) {
+				return s.given(v), nil
 			}
 		}
-		return e[variant%len(e)], nil
+		return s.given(e[variant%len(e)]), nil
 	}
 	if all, ok := sc["allOf"].([]any); ok {
-		merged, err := s.merge(append([]any{without(sc, "allOf")}, all...), depth)
+		merged, err := s.merge(append([]any{s.without(sc, "allOf")}, all...), depth)
 		if err != nil {
 			return nil, err
 		}
@@ -108,15 +127,16 @@ func (s *synth) object(sc map[string]any, name string, variant, depth int) (any,
 		if !ok {
 			continue
 		}
-		rest := without(sc, key)
+		rest := s.without(sc, key)
 		var lastErr error
-		for _, alt := range alts {
+		for _, i := range s.order(single(alts)) {
+			alt := alts[i]
 			candidate := alt
 			if len(rest) > 0 {
 				candidate = map[string]any{"allOf": []any{rest, alt}}
 			}
 			v, err := s.value(candidate, name, variant, depth+1)
-			if err == nil && validAgainst(s.root, sc, v) {
+			if err == nil && s.validAgainst(s.root, sc, v) {
 				return v, nil
 			}
 			lastErr = err
@@ -129,17 +149,29 @@ func (s *synth) object(sc map[string]any, name string, variant, depth int) (any,
 
 	types := typesOf(sc)
 	var lastErr error
-	for _, t := range types {
+	options := make([][]any, len(types))
+	if len(types) > 1 {
+		options = s.typeOptions(sc, types)
+	}
+	for _, i := range s.order(options) {
+		t := types[i]
 		v, err := s.typed(sc, t, name, variant, depth)
-		if err == nil && validAgainst(s.root, sc, v) {
+		if err == nil && s.validAgainst(s.root, sc, v) {
 			return v, nil
 		}
 		if err == nil {
-			err = fmt.Errorf("no %s satisfies %s", t, describe(sc))
+			err = fmt.Errorf("no %s satisfies %s", t, s.describe(sc))
 		}
 		lastErr = err
 	}
 	return nil, lastErr
+}
+
+func (s *synth) given(v any) any {
+	b, _ := json.Marshal(v)
+	s.work(len(b) / 16)
+	s.make(len(b))
+	return v
 }
 
 func typesOf(sc map[string]any) []string {
@@ -185,8 +217,10 @@ func typesOf(sc map[string]any) []string {
 func (s *synth) typed(sc map[string]any, t, name string, variant, depth int) (any, error) {
 	switch t {
 	case "null":
+		s.make(len("null"))
 		return nil, nil
 	case "boolean":
+		s.make(len("false"))
 		return variant%2 == 1, nil
 	case "integer", "number":
 		return s.number(sc, t == "integer", variant)
@@ -200,59 +234,75 @@ func (s *synth) typed(sc map[string]any, t, name string, variant, depth int) (an
 	return nil, fmt.Errorf("type %q is not a JSON Schema type", t)
 }
 
-func (s *synth) obj(sc map[string]any, depth int) (any, error) {
-	props, _ := sc["properties"].(map[string]any)
-	required := map[string]bool{}
+func (s *synth) keys(sc map[string]any) (required, optional []string) {
+	need := map[string]bool{}
 	for _, r := range asList(sc["required"]) {
 		if k, ok := r.(string); ok {
-			required[k] = true
+			need[k] = true
 		}
 	}
 	if deps, ok := sc["dependentRequired"].(map[string]any); ok {
 		for changed := true; changed; {
 			changed = false
-			for k, need := range deps {
-				if !required[k] {
+			s.work(len(deps))
+			for k, list := range deps {
+				if !need[k] {
 					continue
 				}
-				for _, n := range asList(need) {
-					if ns, ok := n.(string); ok && !required[ns] {
-						required[ns], changed = true, true
+				for _, n := range asList(list) {
+					s.work(1)
+					if ns, ok := n.(string); ok && !need[ns] {
+						need[ns], changed = true, true
 					}
 				}
 			}
 		}
 	}
-	keys := make([]string, 0, len(required))
-	for k := range required {
-		keys = append(keys, k)
-	}
-	sort.Strings(keys)
-	if minP, ok := asInt(sc["minProperties"]); ok && len(keys) < minP {
-		optional := make([]string, 0, len(props))
-		for k := range props {
-			if !required[k] {
-				optional = append(optional, k)
-			}
+	props, _ := sc["properties"].(map[string]any)
+	s.work(len(need) + len(props))
+	for k := range props {
+		if !need[k] {
+			optional = append(optional, k)
 		}
-		sort.Strings(optional)
-		for _, k := range optional {
+	}
+	required = slices.Sorted(maps.Keys(need))
+	sort.Strings(optional)
+	return required, optional
+}
+
+func (s *synth) obj(sc map[string]any, depth int) (any, error) {
+	keys, optional := s.keys(sc)
+	if minP, ok := asInt(sc["minProperties"]); ok && len(keys) < minP {
+		options := make([][]any, len(optional))
+		for i, k := range optional {
+			options[i], _ = s.propertyParts(sc, k)
+		}
+		for _, i := range s.order(options) {
 			if len(keys) >= minP {
 				break
 			}
-			keys = append(keys, k)
+			keys = append(keys, optional[i])
+		}
+		if missing := minP - len(keys); missing > maxMade {
+			s.make(missing)
 		}
 		for i := 0; len(keys) < minP; i++ {
 			keys = append(keys, "property_"+strconv.Itoa(i+1))
 		}
 	}
+	s.make(len("{}"))
 	out := map[string]any{}
 	for _, k := range keys {
-		ps, err := propertySchema(sc, k)
+		s.given(k)
+		parts, err := s.propertyParts(sc, k)
 		if err != nil {
 			return nil, err
 		}
-		v, err := s.value(ps, k, 0, depth+1)
+		ps := parts[0]
+		if len(parts) > 1 {
+			ps = map[string]any{"allOf": parts}
+		}
+		v, err := s.inside(ps, k, 0, depth+1)
 		if err != nil {
 			return nil, fmt.Errorf("property %s: %w", k, err)
 		}
@@ -261,7 +311,7 @@ func (s *synth) obj(sc map[string]any, depth int) (any, error) {
 	return out, nil
 }
 
-func propertySchema(sc map[string]any, k string) (any, error) {
+func (s *synth) propertyParts(sc map[string]any, k string) ([]any, error) {
 	var parts []any
 	if props, ok := sc["properties"].(map[string]any); ok {
 		if p, ok := props[k]; ok {
@@ -269,35 +319,36 @@ func propertySchema(sc map[string]any, k string) (any, error) {
 		}
 	}
 	if pp, ok := sc["patternProperties"].(map[string]any); ok {
-		for pat, p := range pp {
-			re, err := compilePattern(pat)
+		for _, pat := range slices.Sorted(maps.Keys(pp)) {
+			matched, err := s.match(pat, k)
 			if err != nil {
 				return nil, err
 			}
-			if re.MatchString(k) {
-				parts = append(parts, p)
+			if matched {
+				parts = append(parts, pp[pat])
 			}
 		}
 	}
 	if len(parts) == 0 {
 		if ap, ok := sc["additionalProperties"]; ok {
-			return ap, nil
+			return []any{ap}, nil
 		}
-		return true, nil
+		return []any{true}, nil
 	}
-	if len(parts) == 1 {
-		return parts[0], nil
+	return parts, nil
+}
+
+func tuple(sc map[string]any) (prefix []any, items any) {
+	if list, ok := sc["items"].([]any); ok {
+		return list, sc["additionalItems"]
 	}
-	return map[string]any{"allOf": parts}, nil
+	return asList(sc["prefixItems"]), sc["items"]
 }
 
 func (s *synth) array(sc map[string]any, name string, depth int) (any, error) {
 	n, _ := asInt(sc["minItems"])
-	prefix := asList(sc["prefixItems"])
-	items := sc["items"]
-	if list, ok := items.([]any); ok {
-		prefix, items = list, sc["additionalItems"]
-	}
+	prefix, items := tuple(sc)
+	s.make(len("[]"))
 	out := []any{}
 	if c, ok := sc["contains"]; ok {
 		minC := 1
@@ -305,7 +356,7 @@ func (s *synth) array(sc map[string]any, name string, depth int) (any, error) {
 			minC = m
 		}
 		for i := 0; i < minC; i++ {
-			v, err := s.value(c, name, i, depth+1)
+			v, err := s.inside(c, name, i, depth+1)
 			if err != nil {
 				return nil, fmt.Errorf("contains: %w", err)
 			}
@@ -320,7 +371,7 @@ func (s *synth) array(sc map[string]any, name string, depth int) (any, error) {
 		if is == nil {
 			is = true
 		}
-		v, err := s.value(is, name, i, depth+1)
+		v, err := s.inside(is, name, i, depth+1)
 		if err != nil {
 			return nil, fmt.Errorf("item %d: %w", i, err)
 		}
@@ -386,13 +437,16 @@ func (s *synth) number(sc map[string]any, integer bool, variant int) (any, error
 		x = 0
 	}
 	x += float64(variant) * step
+	if math.IsNaN(x) || math.IsInf(x, 0) {
+		return nil, fmt.Errorf("no number satisfies %s", s.describe(sc))
+	}
 	if integer {
 		if x != math.Trunc(x) {
-			return nil, fmt.Errorf("no integer satisfies %s", describe(sc))
+			return nil, fmt.Errorf("no integer satisfies %s", s.describe(sc))
 		}
-		return json.Number(strconv.FormatInt(int64(x), 10)), nil
+		return s.given(json.Number(strconv.FormatInt(int64(x), 10))), nil
 	}
-	return json.Number(strconv.FormatFloat(x, 'g', -1, 64)), nil
+	return s.given(json.Number(strconv.FormatFloat(x, 'g', -1, 64))), nil
 }
 
 func (s *synth) format(f string, variant int) (string, bool) {
@@ -433,6 +487,11 @@ func suffix(variant int) string {
 
 func (s *synth) str(sc map[string]any, name string, variant int) (any, error) {
 	var candidates []string
+	minLen, _ := asInt(sc["minLength"])
+	maxLen, hasMax := asInt(sc["maxLength"])
+	if minLen > maxMade {
+		s.make(minLen)
+	}
 	format, _ := sc["format"].(string)
 	if format != "" {
 		ex, ok := s.format(format, variant)
@@ -442,8 +501,7 @@ func (s *synth) str(sc map[string]any, name string, variant int) (any, error) {
 		candidates = append(candidates, ex)
 	}
 	if pat, ok := sc["pattern"].(string); ok {
-		minLen, _ := asInt(sc["minLength"])
-		ex, err := fromPattern(pat, minLen, variant)
+		ex, err := s.fromPattern(pat, minLen, variant)
 		if err != nil {
 			return nil, err
 		}
@@ -455,34 +513,36 @@ func (s *synth) str(sc map[string]any, name string, variant int) (any, error) {
 	}
 	base += suffix(variant)
 	candidates = append(candidates, base)
-	minLen, _ := asInt(sc["minLength"])
-	maxLen, hasMax := asInt(sc["maxLength"])
 	for _, c := range slices.Clone(candidates) {
 		n := utf8.RuneCountInString(c)
 		if n < minLen {
 			candidates = append(candidates, c+strings.Repeat("x", minLen-n))
 		}
 		if hasMax && n > maxLen {
-			candidates = append(candidates, string([]rune(c)[:maxLen]))
+			candidates = append(candidates, string([]rune(c)[:max(maxLen, 0)]))
 		}
 	}
 	for _, c := range candidates {
-		if validAgainst(nil, sc, c) {
-			return c, nil
+		if s.validAgainst(nil, sc, c) {
+			return s.given(c), nil
 		}
 	}
-	return nil, fmt.Errorf("no string satisfies %s", describe(sc))
+	return nil, fmt.Errorf("no string satisfies %s", s.describe(sc))
 }
 
-func fromPattern(pat string, minLen, variant int) (string, error) {
-	re, err := syntax.Parse(pat, syntax.Perl)
+func (s *synth) fromPattern(pat string, minLen, variant int) (string, error) {
+	re, err := s.parse(pat)
 	if err != nil {
-		return "", fmt.Errorf("pattern %q is not supported (%v)", pat, err)
+		return "", err
 	}
 	var b strings.Builder
 	grow := minLen
 	var gen func(r *syntax.Regexp) error
 	gen = func(r *syntax.Regexp) error {
+		s.work(1 + len(r.Rune)/16)
+		if b.Len() > maxMade {
+			s.make(b.Len())
+		}
 		switch r.Op {
 		case syntax.OpLiteral:
 			b.WriteString(string(r.Rune))
@@ -556,6 +616,7 @@ func (s *synth) merge(parts []any, depth int) (map[string]any, error) {
 	var anyOfs []any
 	for _, p := range parts {
 		m, ok := p.(map[string]any)
+		s.work(1 + len(m))
 		if b, isBool := p.(bool); isBool {
 			if !b {
 				return nil, fmt.Errorf("allOf includes false")
@@ -566,11 +627,14 @@ func (s *synth) merge(parts []any, depth int) (map[string]any, error) {
 			return nil, fmt.Errorf("a schema must be an object or a boolean")
 		}
 		if ref, ok := m["$ref"].(string); ok {
-			target, err := resolve(s.root, ref)
+			if depth > endless {
+				return nil, fmt.Errorf("$ref nests too deep (does it lead only back to itself?)")
+			}
+			target, err := s.resolve(s.root, ref)
 			if err != nil {
 				return nil, err
 			}
-			nested, err := s.merge([]any{target, without(m, "$ref")}, depth+1)
+			nested, err := s.merge([]any{target, s.without(m, "$ref")}, depth+1)
 			if err != nil {
 				return nil, err
 			}
@@ -580,7 +644,7 @@ func (s *synth) merge(parts []any, depth int) (map[string]any, error) {
 			if depth > maxDepth {
 				return nil, fmt.Errorf("allOf nests too deep")
 			}
-			nested, err := s.merge(append([]any{without(m, "allOf")}, all...), depth+1)
+			nested, err := s.merge(append([]any{s.without(m, "allOf")}, all...), depth+1)
 			if err != nil {
 				return nil, err
 			}
@@ -589,7 +653,9 @@ func (s *synth) merge(parts []any, depth int) (map[string]any, error) {
 		for k, v := range m {
 			switch k {
 			case "properties":
-				for pk, pv := range v.(map[string]any) {
+				vm, _ := v.(map[string]any)
+				s.work(len(vm))
+				for pk, pv := range vm {
 					if prev, ok := props[pk]; ok {
 						props[pk] = map[string]any{"allOf": []any{prev, pv}}
 					} else {
@@ -597,6 +663,7 @@ func (s *synth) merge(parts []any, depth int) (map[string]any, error) {
 					}
 				}
 			case "required":
+				s.work(len(asList(v)))
 				required = append(required, asList(v)...)
 			case "anyOf", "oneOf":
 				anyOfs = append(anyOfs, map[string]any{k: v})
@@ -623,16 +690,20 @@ func (s *synth) merge(parts []any, depth int) (map[string]any, error) {
 	return out, nil
 }
 
-func Validate(schema, v any) error { return validate(schema, schema, v, "$", 0) }
+func Validate(schema, v any) (err error) {
+	defer guard(&err)
+	return new(budget).validate(schema, schema, v, "$", 0)
+}
 
-func validAgainst(root, schema, v any) bool {
+func (b *budget) validAgainst(root, schema, v any) bool {
 	if root == nil {
 		root = schema
 	}
-	return validate(root, schema, v, "$", 0) == nil
+	return b.validate(root, schema, v, "$", 0) == nil
 }
 
-func validate(root, schema, v any, at string, depth int) error {
+func (b *budget) validate(root, schema, v any, at string, depth int) error {
+	b.work(1 + len(at)/16)
 	if depth > 4*maxDepth {
 		return fmt.Errorf("%s: the schema nests too deep", at)
 	}
@@ -645,21 +716,21 @@ func validate(root, schema, v any, at string, depth int) error {
 	case nil:
 		return nil
 	case map[string]any:
-		return validateObject(root, sc, v, at, depth)
+		return b.validateObject(root, sc, v, at, depth)
 	}
 	return fmt.Errorf("%s: a schema must be an object or a boolean", at)
 }
 
-func validateObject(root any, sc map[string]any, v any, at string, depth int) error {
-	if err := checkKeywords(sc); err != nil {
+func (b *budget) validateObject(root any, sc map[string]any, v any, at string, depth int) error {
+	if err := b.checkKeywords(sc); err != nil {
 		return fmt.Errorf("%s: %w", at, err)
 	}
 	if ref, ok := sc["$ref"].(string); ok {
-		target, err := resolve(root, ref)
+		target, err := b.resolve(root, ref)
 		if err != nil {
 			return err
 		}
-		if err := validate(root, target, v, at, depth+1); err != nil {
+		if err := b.validate(root, target, v, at, depth+1); err != nil {
 			return err
 		}
 	}
@@ -669,43 +740,44 @@ func validateObject(root any, sc map[string]any, v any, at string, depth int) er
 			ok = ok || hasType(v, t)
 		}
 		if !ok {
-			return fmt.Errorf("%s: %s is not of type %s", at, show(v), strings.Join(types, " or "))
+			return fmt.Errorf("%s: %s is not of type %s", at, b.show(v), strings.Join(types, " or "))
 		}
 	}
-	if c, ok := sc["const"]; ok && !equalJSON(c, v) {
-		return fmt.Errorf("%s: %s is not %s", at, show(v), show(c))
+	if c, ok := sc["const"]; ok && !b.equalJSON(c, v) {
+		return fmt.Errorf("%s: %s is not %s", at, b.show(v), b.show(c))
 	}
-	if e, ok := sc["enum"].([]any); ok && !slices.ContainsFunc(e, func(x any) bool { return equalJSON(x, v) }) {
-		return fmt.Errorf("%s: %s is not one of the enum", at, show(v))
+	if e, ok := sc["enum"].([]any); ok && !slices.ContainsFunc(e, func(x any) bool { return b.equalJSON(x, v) }) {
+		return fmt.Errorf("%s: %s is not one of the enum", at, b.show(v))
 	}
 	for _, sub := range asList(sc["allOf"]) {
-		if err := validate(root, sub, v, at, depth+1); err != nil {
+		if err := b.validate(root, sub, v, at, depth+1); err != nil {
 			return err
 		}
 	}
-	if alts, ok := sc["anyOf"].([]any); ok && !slices.ContainsFunc(alts, func(a any) bool { return validate(root, a, v, at, depth+1) == nil }) {
-		return fmt.Errorf("%s: %s matches no alternative of anyOf", at, show(v))
+	if alts, ok := sc["anyOf"].([]any); ok && !slices.ContainsFunc(alts, func(a any) bool { return b.validate(root, a, v, at, depth+1) == nil }) {
+		return fmt.Errorf("%s: %s matches no alternative of anyOf", at, b.show(v))
 	}
 	if alts, ok := sc["oneOf"].([]any); ok {
 		n := 0
 		for _, a := range alts {
-			if validate(root, a, v, at, depth+1) == nil {
+			if b.validate(root, a, v, at, depth+1) == nil {
 				n++
 			}
 		}
 		if n != 1 {
-			return fmt.Errorf("%s: %s matches %d alternatives of oneOf, not one", at, show(v), n)
+			return fmt.Errorf("%s: %s matches %d alternatives of oneOf, not one", at, b.show(v), n)
 		}
 	}
-	if not, ok := sc["not"]; ok && validate(root, not, v, at, depth+1) == nil {
-		return fmt.Errorf("%s: %s matches not", at, show(v))
+	if not, ok := sc["not"]; ok && b.validate(root, not, v, at, depth+1) == nil {
+		return fmt.Errorf("%s: %s matches not", at, b.show(v))
 	}
 	switch x := v.(type) {
 	case map[string]any:
-		return validateMap(root, sc, x, at, depth)
+		return b.validateMap(root, sc, x, at, depth)
 	case []any:
-		return validateList(root, sc, x, at, depth)
+		return b.validateList(root, sc, x, at, depth)
 	case string:
+		b.work(len(x) / 16)
 		n := utf8.RuneCountInString(x)
 		if m, ok := asInt(sc["minLength"]); ok && n < m {
 			return fmt.Errorf("%s: %q is shorter than %d", at, x, m)
@@ -714,11 +786,11 @@ func validateObject(root any, sc map[string]any, v any, at string, depth int) er
 			return fmt.Errorf("%s: %q is longer than %d", at, x, m)
 		}
 		if p, ok := sc["pattern"].(string); ok {
-			re, err := compilePattern(p)
+			matched, err := b.match(p, x)
 			if err != nil {
 				return err
 			}
-			if !re.MatchString(x) {
+			if !matched {
 				return fmt.Errorf("%s: %q does not match %s", at, x, p)
 			}
 		}
@@ -757,7 +829,8 @@ func validateObject(root any, sc map[string]any, v any, at string, depth int) er
 	return nil
 }
 
-func validateMap(root any, sc map[string]any, x map[string]any, at string, depth int) error {
+func (b *budget) validateMap(root any, sc map[string]any, x map[string]any, at string, depth int) error {
+	b.work(len(asList(sc["required"])))
 	for _, r := range asList(sc["required"]) {
 		if k, ok := r.(string); ok {
 			if _, ok := x[k]; !ok {
@@ -772,7 +845,9 @@ func validateMap(root any, sc map[string]any, x map[string]any, at string, depth
 		return fmt.Errorf("%s: more than %d properties", at, m)
 	}
 	if deps, ok := sc["dependentRequired"].(map[string]any); ok {
-		for k, need := range deps {
+		b.work(len(deps))
+		for _, k := range slices.Sorted(maps.Keys(deps)) {
+			need := deps[k]
 			if _, ok := x[k]; !ok {
 				continue
 			}
@@ -787,38 +862,34 @@ func validateMap(root any, sc map[string]any, x map[string]any, at string, depth
 	}
 	props, _ := sc["properties"].(map[string]any)
 	pp, _ := sc["patternProperties"].(map[string]any)
-	keys := make([]string, 0, len(x))
-	for k := range x {
-		keys = append(keys, k)
-	}
-	sort.Strings(keys)
-	for _, k := range keys {
+	pats := slices.Sorted(maps.Keys(pp))
+	for _, k := range slices.Sorted(maps.Keys(x)) {
 		if pn, ok := sc["propertyNames"]; ok {
-			if err := validate(root, pn, k, at+"."+k+"(name)", depth+1); err != nil {
+			if err := b.validate(root, pn, k, at+"."+k+"(name)", depth+1); err != nil {
 				return err
 			}
 		}
 		matched := false
 		if p, ok := props[k]; ok {
 			matched = true
-			if err := validate(root, p, x[k], at+"."+k, depth+1); err != nil {
+			if err := b.validate(root, p, x[k], at+"."+k, depth+1); err != nil {
 				return err
 			}
 		}
-		for pat, p := range pp {
-			re, err := compilePattern(pat)
+		for _, pat := range pats {
+			hit, err := b.match(pat, k)
 			if err != nil {
 				return err
 			}
-			if re.MatchString(k) {
+			if hit {
 				matched = true
-				if err := validate(root, p, x[k], at+"."+k, depth+1); err != nil {
+				if err := b.validate(root, pp[pat], x[k], at+"."+k, depth+1); err != nil {
 					return err
 				}
 			}
 		}
 		if ap, ok := sc["additionalProperties"]; ok && !matched {
-			if err := validate(root, ap, x[k], at+"."+k, depth+1); err != nil {
+			if err := b.validate(root, ap, x[k], at+"."+k, depth+1); err != nil {
 				return fmt.Errorf("%s: property %s is not allowed (%v)", at, k, err)
 			}
 		}
@@ -826,7 +897,7 @@ func validateMap(root any, sc map[string]any, x map[string]any, at string, depth
 	return nil
 }
 
-func validateList(root any, sc map[string]any, x []any, at string, depth int) error {
+func (b *budget) validateList(root any, sc map[string]any, x []any, at string, depth int) error {
 	if m, ok := asInt(sc["minItems"]); ok && len(x) < m {
 		return fmt.Errorf("%s: fewer than %d items", at, m)
 	}
@@ -842,28 +913,29 @@ func validateList(root any, sc map[string]any, x []any, at string, depth int) er
 	for i, item := range x {
 		p := fmt.Sprintf("%s[%d]", at, i)
 		if i < len(prefix) {
-			if err := validate(root, prefix[i], item, p, depth+1); err != nil {
+			if err := b.validate(root, prefix[i], item, p, depth+1); err != nil {
 				return err
 			}
 		} else if hasItems {
-			if err := validate(root, items, item, p, depth+1); err != nil {
+			if err := b.validate(root, items, item, p, depth+1); err != nil {
 				return err
 			}
 		}
 	}
-	if b, _ := sc["uniqueItems"].(bool); b {
-		for i := range x {
-			for j := i + 1; j < len(x); j++ {
-				if equalJSON(x[i], x[j]) {
-					return fmt.Errorf("%s: items %d and %d are equal", at, i, j)
-				}
+	if unique, _ := sc["uniqueItems"].(bool); unique {
+		first := map[string]int{}
+		for j, item := range x {
+			key := b.canonical(item)
+			if i, ok := first[key]; ok {
+				return fmt.Errorf("%s: items %d and %d are equal", at, i, j)
 			}
+			first[key] = j
 		}
 	}
 	if c, ok := sc["contains"]; ok {
 		n := 0
 		for _, item := range x {
-			if validate(root, c, item, at, depth+1) == nil {
+			if b.validate(root, c, item, at, depth+1) == nil {
 				n++
 			}
 		}
@@ -881,11 +953,16 @@ func validateList(root any, sc map[string]any, x []any, at string, depth int) er
 	return nil
 }
 
-func checkKeywords(sc map[string]any) error {
+func (b *budget) checkKeywords(sc map[string]any) error {
+	b.work(len(sc))
+	unknown := ""
 	for k := range sc {
-		if !slices.Contains(supported, k) && !slices.Contains(annotations, k) && k != "additionalItems" && !strings.HasPrefix(k, "x-") {
-			return fmt.Errorf("JSON Schema keyword %q is not supported", k)
+		if !slices.Contains(supported, k) && !slices.Contains(annotations, k) && k != "additionalItems" && !strings.HasPrefix(k, "x-") && (unknown == "" || k < unknown) {
+			unknown = k
 		}
+	}
+	if unknown != "" {
+		return fmt.Errorf("JSON Schema keyword %q is not supported", unknown)
 	}
 	return nil
 }
@@ -899,7 +976,8 @@ func onlyAnnotations(sc map[string]any, except string) bool {
 	return true
 }
 
-func without(sc map[string]any, key string) map[string]any {
+func (b *budget) without(sc map[string]any, key string) map[string]any {
+	b.work(len(sc))
 	out := make(map[string]any, len(sc))
 	for k, v := range sc {
 		if k != key && k != "$defs" && k != "definitions" {
@@ -909,7 +987,7 @@ func without(sc map[string]any, key string) map[string]any {
 	return out
 }
 
-func resolve(root any, ref string) (any, error) {
+func (b *budget) resolve(root any, ref string) (any, error) {
 	if !strings.HasPrefix(ref, "#") {
 		return nil, fmt.Errorf("$ref %q is not supported (only local references, #/...)", ref)
 	}
@@ -919,6 +997,7 @@ func resolve(root any, ref string) (any, error) {
 		return root, nil
 	}
 	for _, part := range strings.Split(strings.TrimPrefix(ptr, "/"), "/") {
+		b.work(1)
 		part, _ = url.PathUnescape(part)
 		part = strings.ReplaceAll(strings.ReplaceAll(part, "~1", "/"), "~0", "~")
 		switch c := cur.(type) {
@@ -941,27 +1020,7 @@ func resolve(root any, ref string) (any, error) {
 	return cur, nil
 }
 
-var (
-	patternsMu sync.Mutex
-	patterns   = map[string]*regexp.Regexp{}
-	uuidRE     = regexp.MustCompile(`^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$`)
-)
-
-func compilePattern(p string) (*regexp.Regexp, error) {
-	patternsMu.Lock()
-	defer patternsMu.Unlock()
-	if re, ok := patterns[p]; ok {
-		return re, nil
-	}
-	re, err := regexp.Compile(p)
-	if err != nil {
-		return nil, fmt.Errorf("pattern %q is not supported (%v)", p, err)
-	}
-	if len(patterns) < 1024 {
-		patterns[p] = re
-	}
-	return re, nil
-}
+var uuidRE = regexp.MustCompile(`^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$`)
 
 func validFormat(f, s string) bool {
 	switch f {
@@ -1054,13 +1113,17 @@ func asFloat(v any) (float64, bool) {
 
 func asInt(v any) (int, bool) {
 	f, ok := asFloat(v)
-	return int(f), ok
+	return int(min(max(f, math.MinInt32), math.MaxInt32)), ok
 }
 
-func equalJSON(a, b any) bool {
-	x, _ := json.Marshal(normalizeNumbers(a))
-	y, _ := json.Marshal(normalizeNumbers(b))
-	return string(x) == string(y)
+func (b *budget) equalJSON(x, y any) bool {
+	return b.canonical(x) == b.canonical(y)
+}
+
+func (b *budget) canonical(v any) string {
+	text, _ := json.Marshal(normalizeNumbers(v))
+	b.work(1 + len(text)/16)
+	return string(text)
 }
 
 func normalizeNumbers(v any) any {
@@ -1084,12 +1147,18 @@ func normalizeNumbers(v any) any {
 	return v
 }
 
-func show(v any) string {
-	b, _ := json.Marshal(v)
-	return Clip(string(b), 40)
+func (b *budget) show(v any) string {
+	text, _ := json.Marshal(v)
+	b.work(len(text) / 16)
+	return clipBytes(text, 40)
 }
 
-func describe(sc map[string]any) string {
-	b, _ := json.Marshal(without(sc, "description"))
-	return Clip(string(b), 120)
+func (b *budget) describe(sc map[string]any) string {
+	text, _ := json.Marshal(b.without(sc, "description"))
+	b.work(len(text) / 16)
+	return clipBytes(text, 120)
+}
+
+func clipBytes(text []byte, n int) string {
+	return Clip(strings.ToValidUTF8(string(text[:min(len(text), 64*n)]), ""), n)
 }

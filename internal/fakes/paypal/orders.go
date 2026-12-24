@@ -144,7 +144,7 @@ func checkUnit(unit object, at string) *apiError {
 	if amt == nil {
 		return missingField(at + "/amount")
 	}
-	cur, total, err := amount(amt, at+"/amount")
+	cur, total, err := requestedAmount(amt, at+"/amount", false)
 	if err != nil {
 		return err
 	}
@@ -158,7 +158,7 @@ func checkUnit(unit object, at string) *apiError {
 		if b == nil || b[name] == nil {
 			return 0, false, nil
 		}
-		c, n, err := amount(b[name], at+"/amount/breakdown/"+name)
+		c, n, err := requestedAmount(b[name], at+"/amount/breakdown/"+name, true)
 		if err != nil {
 			return 0, false, err
 		}
@@ -214,7 +214,7 @@ func checkUnit(unit object, at string) *apiError {
 		if item["unit_amount"] == nil {
 			return missingField(iat + "/unit_amount")
 		}
-		c, n, err := amount(item["unit_amount"], iat+"/unit_amount")
+		c, n, err := requestedAmount(item["unit_amount"], iat+"/unit_amount", true)
 		if err != nil {
 			return err
 		}
@@ -223,7 +223,7 @@ func checkUnit(unit object, at string) *apiError {
 		}
 		sum += n * qty
 		if item["tax"] != nil {
-			c, n, err := amount(item["tax"], iat+"/tax")
+			c, n, err := requestedAmount(item["tax"], iat+"/tax", true)
 			if err != nil {
 				return err
 			}

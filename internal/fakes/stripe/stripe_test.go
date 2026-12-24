@@ -3,11 +3,14 @@ package stripe
 import (
 	"bytes"
 	"encoding/json"
+	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
 	"path/filepath"
+	"regexp"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -20,20 +23,28 @@ import (
 var clock = time.Date(2026, 1, 5, 9, 0, 0, 0, time.UTC)
 
 type harness struct {
-	t      *testing.T
-	dir    string
-	f      *Fake
-	srv    *httptest.Server
-	act    *record.Activity
-	hooks  *webhook.Queue
-	mu     sync.Mutex
-	events []map[string]any
-	app    *httptest.Server
+	t       *testing.T
+	dir     string
+	f       *Fake
+	srv     *httptest.Server
+	act     *record.Activity
+	hooks   *webhook.Queue
+	mu      sync.Mutex
+	events  []map[string]any
+	app     *httptest.Server
+	sent    map[string]bool
+	version string
+}
+
+func ghostHarness(t *testing.T, dir string) *harness {
+	h := newHarness(t, dir)
+	h.version = "2020-08-27"
+	return h
 }
 
 func newHarness(t *testing.T, dir string) *harness {
 	t.Helper()
-	h := &harness{t: t, dir: dir, act: record.NewActivity()}
+	h := &harness{t: t, dir: dir, act: record.NewActivity(), sent: map[string]bool{}}
 	h.app = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		b, _ := io.ReadAll(r.Body)
 		if want := Sign(b, WebhookSecret, clock); r.Header.Get("Stripe-Signature") != want {
@@ -52,7 +63,24 @@ func newHarness(t *testing.T, dir string) *harness {
 	if err != nil {
 		t.Fatal(err)
 	}
-	t.Cleanup(func() { rec.Close() })
+	t.Cleanup(func() {
+		calls, err := rec.Load()
+		if err != nil {
+			t.Error(err)
+		}
+		for _, c := range calls {
+			if b, _ := json.Marshal([]any{c.Response, c.Newest}); strings.Contains(string(b), `"`+hidden) {
+				t.Errorf("%s %s shows the fake's own fields: %s", c.Method, c.Path, b)
+			}
+			if c.Kind == record.Request && !h.sent[strings.Join([]string{c.Method, c.Path, asForm(c.Query), asForm(c.Request)}, " ")] {
+				t.Errorf("%s %s was recorded with a request the app didn't send: %v %v", c.Method, c.Path, c.Query, c.Request)
+			}
+			if b, _ := json.Marshal(c.Request); c.Kind == record.Webhook && strings.Contains(string(b), `"`+hidden) {
+				t.Errorf("a webhook shows the fake's own fields: %s", b)
+			}
+		}
+		rec.Close()
+	})
 	h.hooks = webhook.New(h.act, record.NewGate())
 	t.Cleanup(h.hooks.Close)
 	h.f, err = New(filepath.Join(dir, "stripe.json"), func() time.Time { return clock }, rec, h.act, h.hooks)
@@ -60,10 +88,60 @@ func newHarness(t *testing.T, dir string) *harness {
 		t.Fatal(err)
 	}
 	h.f.SetWebhookURL(h.app.URL+"/webhooks/stripe", nil)
-	h.srv = httptest.NewServer(h.f)
+	h.srv = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		b, _ := io.ReadAll(r.Body)
+		r.Body = io.NopCloser(bytes.NewReader(b))
+		h.mu.Lock()
+		h.sent[strings.Join([]string{r.Method, r.URL.Path, sentForm(r.URL.RawQuery), sentForm(string(b))}, " ")] = true
+		h.mu.Unlock()
+		h.f.ServeHTTP(w, r)
+	}))
 	t.Cleanup(h.srv.Close)
 	h.f.SetBaseURL(h.srv.URL)
 	return h
+}
+
+var listIndex = regexp.MustCompile(`(\[\d*\])+`)
+
+func sentForm(raw string) string {
+	var out []string
+	for _, pair := range strings.Split(raw, "&") {
+		if pair == "" {
+			continue
+		}
+		k, v, _ := strings.Cut(pair, "=")
+		k, _ = url.QueryUnescape(k)
+		v, _ = url.QueryUnescape(v)
+		out = append(out, listIndex.ReplaceAllString(k, "[]")+"="+v)
+	}
+	slices.Sort(out)
+	return strings.Join(out, "&")
+}
+
+func asForm(recorded any) string {
+	var out []string
+	var walk func(name string, v any)
+	walk = func(name string, v any) {
+		switch v := v.(type) {
+		case nil:
+		case map[string]any:
+			for k, x := range v {
+				if name != "" {
+					k = name + "[" + k + "]"
+				}
+				walk(k, x)
+			}
+		case []any:
+			for _, x := range v {
+				walk(name+"[]", x)
+			}
+		default:
+			out = append(out, fmt.Sprintf("%s=%v", listIndex.ReplaceAllString(name, "[]"), v))
+		}
+	}
+	walk("", recorded)
+	slices.Sort(out)
+	return strings.Join(out, "&")
 }
 
 func (h *harness) close() {
@@ -91,6 +169,9 @@ func (h *harness) call(method, path string, params ...string) (int, map[string]a
 	}
 	req, _ := http.NewRequest(method, target, body)
 	req.Header.Set("Authorization", "Bearer sk_test_doppel")
+	if h.version != "" {
+		req.Header.Set("Stripe-Version", h.version)
+	}
 	if body != nil {
 		req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
 	}
@@ -276,7 +357,7 @@ func TestListPagination(t *testing.T) {
 	h.fails(400, "parameter_invalid_integer", "GET", "/v1/customers", "limit", "101")
 	h.fails(400, "resource_missing", "GET", "/v1/customers", "starting_after", "cus_nope")
 	h.fails(400, "", "GET", "/v1/customers", "starting_after", id("1"), "ending_before", id("2"))
-	h.ok("POST", "/v1/payment_intents", "amount", "500", "currency", "usd", "confirm", "true", "payment_method", "pm_card_visa", "customer", id("1"))
+	h.ok("POST", "/v1/payment_intents", "amount", "500", "currency", "usd", "confirm", "true", "allowed_payment_method_types[0]", "card", "payment_method", "pm_card_visa", "customer", id("1"))
 	if got := ids(h.ok("GET", "/v1/payment_intents", "customer", id("1"))); got != "pi_doppel00000000000001" {
 		t.Fatalf("payment intents: %s", got)
 	}
@@ -322,6 +403,7 @@ func TestUnsupportedFailsLoudly(t *testing.T) {
 
 func TestCheckoutSubscription(t *testing.T) {
 	h := newHarness(t, t.TempDir())
+	h.version = "2024-06-20"
 	base, plus := h.seedPlans()
 	s := h.ok("POST", "/v1/checkout/sessions", "mode", "subscription", "payment_method_types[0]", "card",
 		"line_items[0][price]", plus["id"].(string), "line_items[0][quantity]", "1",
@@ -415,6 +497,7 @@ func TestCheckoutSubscription(t *testing.T) {
 
 func TestCheckoutPaymentCancelAndExpire(t *testing.T) {
 	h := newHarness(t, t.TempDir())
+	h.version = "2024-06-20"
 	s := h.ok("POST", "/v1/checkout/sessions", "mode", "payment",
 		"line_items[0][price_data][currency]", "usd", "line_items[0][price_data][unit_amount]", "2500",
 		"line_items[0][price_data][product_data][name]", "Room", "line_items[0][quantity]", "2",
@@ -475,6 +558,7 @@ func TestCheckoutPaymentCancelAndExpire(t *testing.T) {
 
 func TestSubscriptionLifecycle(t *testing.T) {
 	h := newHarness(t, t.TempDir())
+	h.version = "2024-06-20"
 	base, plus := h.seedPlans()
 	cus := h.ok("POST", "/v1/customers", "email", "ada@example.com")
 	cusID := cus["id"].(string)

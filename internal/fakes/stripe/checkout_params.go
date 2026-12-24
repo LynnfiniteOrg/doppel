@@ -8,8 +8,10 @@ import (
 	"strings"
 )
 
+var billingModeSpec = spec{"type": nil, "flexible": spec{"proration_discounts": nil}}
+
 var subscriptionDataSpec = spec{"trial_period_days": nil, "metadata": free, "description": nil,
-	"trial_from_plan": nil, "items": []spec{{"plan": nil, "quantity": nil}}}
+	"trial_from_plan": nil, "billing_mode": billingModeSpec, "items": []spec{{"plan": nil, "quantity": nil}}}
 
 var imageSpec = spec{"type": nil, "file": nil, "url": nil}
 
@@ -19,15 +21,16 @@ var brandingSpec = spec{"background_color": nil, "border_style": nil, "button_co
 var customFieldTextSpec = spec{"minimum_length": nil, "maximum_length": nil, "default_value": nil}
 
 var checkoutExtraSpec = spec{
-	"managed_payments":            spec{"enabled": nil},
-	"automatic_tax":               spec{"enabled": nil},
-	"discounts":                   []spec{{"coupon": nil, "promotion_code": nil}},
-	"branding_settings":           brandingSpec,
-	"shipping_address_collection": spec{"allowed_countries": free},
-	"phone_number_collection":     spec{"enabled": nil},
-	"tax_id_collection":           spec{"enabled": nil, "required": nil},
-	"customer_update":             spec{"address": nil, "name": nil, "shipping": nil},
-	"invoice_creation":            spec{"enabled": nil, "invoice_data": spec{"metadata": free, "description": nil, "footer": nil}},
+	"managed_payments":             spec{"enabled": nil},
+	"automatic_tax":                spec{"enabled": nil},
+	"allowed_payment_method_types": free,
+	"discounts":                    []spec{{"coupon": nil, "promotion_code": nil}},
+	"branding_settings":            brandingSpec,
+	"shipping_address_collection":  spec{"allowed_countries": free},
+	"phone_number_collection":      spec{"enabled": nil},
+	"tax_id_collection":            spec{"enabled": nil, "required": nil},
+	"customer_update":              spec{"address": nil, "name": nil, "shipping": nil},
+	"invoice_creation":             spec{"enabled": nil, "invoice_data": spec{"metadata": free, "description": nil, "footer": nil}},
 	"custom_fields": []spec{{"key": nil, "label": spec{"type": nil, "custom": nil}, "type": nil, "optional": nil,
 		"text": customFieldTextSpec, "numeric": customFieldTextSpec}},
 	"setup_intent_data": spec{"metadata": free, "description": nil},

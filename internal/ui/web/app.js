@@ -1765,7 +1765,7 @@
     if (sec === "calls" || sec === "responses") {
       return `<pre class="pre-plain">${esc(side.method || "")} ${esc(side.path || "")} (${esc(side.status || "—")})</pre>`;
     }
-    if (sec === "emails") return `<pre class="pre-plain">To ${esc((side.to || []).join(", "))}\nSubject: ${esc(side.subject || "")}</pre>`;
+    if (sec === "emails") return `<pre class="pre-plain">To ${esc((side.to || []).join(", ") + notSentNote(side))}\nSubject: ${esc(side.subject || "")}</pre>`;
     if (sec === "sms") return `<pre class="pre-plain">To ${esc(side.To || "")}\n${esc(side.Body || "")}</pre>`;
     if (sec === "blocked") return `<pre class="pre-plain">${esc(side.method || "")} ${esc(side.host || "")}</pre>`;
     return `<pre class="pre-plain">${esc(JSON.stringify(side, null, 2))}</pre>`;
@@ -1987,6 +1987,11 @@
 
   const STILL_CLOCK_NOTE = " (only when requests share the same second)";
 
+  function notSentNote(email) {
+    const missed = email.not_sent_to || [];
+    return missed.length ? ` (not sent to ${missed.join(", ")})` : "";
+  }
+
   function describeFinding(sec, item) {
     if (sec === "database") {
       const key = item.key ? Object.entries(item.key).map(([k, v]) => `${k} ${shortValue(v)}`).join(", ") : "";
@@ -2000,7 +2005,7 @@
     }
     if (sec === "emails") {
       const s = item.b || item.a || {};
-      return `"${s.subject || ""}" to ${(s.to || []).join(", ")}`;
+      return `"${s.subject || ""}" to ${(s.to || []).join(", ")}${notSentNote(s)}`;
     }
     if (sec === "sms") {
       const s = item.b || item.a || {};

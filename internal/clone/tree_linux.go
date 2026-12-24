@@ -136,7 +136,7 @@ func (t *treeCopy) directory(rel string) {
 			}
 			t.dirs.Add(1)
 			go t.directory(child)
-		case d.Type()&fs.ModeSymlink != 0:
+		case IsLink(d.Type()):
 			links = append(links, child)
 		case d.Type().IsRegular():
 			info, err := d.Info()
@@ -163,11 +163,7 @@ func (t *treeCopy) directory(rel string) {
 		}
 	}
 	for _, child := range links {
-		link, err := os.Readlink(filepath.Join(t.src, child))
-		if err == nil {
-			err = os.Symlink(link, filepath.Join(t.dst, child))
-		}
-		if err != nil {
+		if err := t.opts.copyLink(child, filepath.Join(t.dst, child)); err != nil {
 			t.fileErr.CompareAndSwap(nil, &err)
 			return
 		}

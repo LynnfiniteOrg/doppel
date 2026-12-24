@@ -308,7 +308,7 @@ func (f *Fake) sent() []mailmsg.SentEmail {
 			messageID = v
 		}
 		for _, e := range m.Emails {
-			out = append(out, mailmsg.SentEmail{ID: id, MessageID: messageID, From: e["from"], To: e["to"], Cc: e["cc"], ReplyTo: e["reply_to"], Subject: e["subject"], Headers: e["headers"]})
+			out = append(out, mailmsg.SentEmail{ID: id, MessageID: messageID, From: e["from"], To: e["to"], Cc: e["cc"], NotSentTo: e["not_sent_to"], ReplyTo: e["reply_to"], Subject: e["subject"], Headers: e["headers"]})
 		}
 	}
 	return out

@@ -55,7 +55,10 @@ func checkToolBlocks(msgs []any) *apiError {
 		msg, _ := raw.(map[string]any)
 		blocks, _ := msg["content"].([]any)
 		var calls []string
-		answered := map[string]bool{}
+		answered, asked := map[string]bool{}, map[string]bool{}
+		for _, id := range pending {
+			asked[id] = true
+		}
 		seenOther := false
 		for j, raw := range blocks {
 			b, _ := raw.(map[string]any)
@@ -73,7 +76,7 @@ func checkToolBlocks(msgs []any) *apiError {
 					return invalid("%s: tool_result blocks can only be in user messages", at)
 				}
 				id, _ := b["tool_use_id"].(string)
-				if !slices.Contains(pending, id) {
+				if !asked[id] {
 					return invalid("%s: unexpected tool_use_id %q; each tool_result must answer a tool_use in the previous message", at, id)
 				}
 				if seenOther {

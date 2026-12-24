@@ -148,15 +148,12 @@ func (f *Fake) refund(id string, body any, full bool) (object, *apiError) {
 	refunded := intOf(c[hidden+"refunded"])
 	n := total - refunded
 	if req["amount"] != nil {
-		rc, rn, err := amount(req["amount"], "/amount")
+		rc, rn, err := paymentAmount(req["amount"])
 		if err != nil {
 			return nil, err
 		}
 		if rc != cur {
 			return nil, unprocessable("REFUND_CAPTURE_CURRENCY_MISMATCH", "Refund must be in the same currency as the capture.")
-		}
-		if rn <= 0 {
-			return nil, failure(422, "UNPROCESSABLE_ENTITY", detail("/amount/value", "body", "INVALID_PARAMETER_VALUE", "The value of a field is invalid."))
 		}
 		if rn > n {
 			return nil, unprocessable("REFUND_AMOUNT_EXCEEDED", "The refund amount must be less than or equal to the capture amount that has not yet been refunded.")
@@ -212,7 +209,7 @@ func (f *Fake) captureAuthorization(id string, body any, full bool) (object, *ap
 	captured := intOf(a[hidden+"captured"])
 	n := total - captured
 	if req["amount"] != nil {
-		rc, rn, err := amount(req["amount"], "/amount")
+		rc, rn, err := paymentAmount(req["amount"])
 		if err != nil {
 			return nil, err
 		}

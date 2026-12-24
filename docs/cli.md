@@ -26,6 +26,7 @@ With `--json`, errors emit `{"error":{"code":"...","message":"..."}}` on stdout;
 | `state_mismatch` | `--code` uses a different `state.type` than the fork. |
 | `scenario_required`, `scenario_not_found`, `scenario_invalid`, `scenario_export_failed` | Multiple scenarios exist with none named, named scenario missing, replay file invalid, or capture lacked exportable app traffic. |
 | `setup_failed`, `seed_failed`, `run_setup_failed` | A `snapshot.setup`, `snapshot.seed`, or `run.setup` command exited non-zero. |
+| `outside_link` | A link in the snapshot's or fork's data leads out of it, so forks would share what it leads to. [Copy the data in the setup](config.md#copy-data-in-the-setup-dont-link-to-it) instead. |
 | `app_exited`, `app_not_ready`, `app_port_taken` | App exited early, missed readiness signal, or failed port bind. |
 | `app_requires_isolation` | Host app bound exposed TCP instead of `DOPPEL_APP_SOCKET`; set `runtime.image`. |
 | `runtime_unavailable` | Docker daemon, `runtime.image`, or bind mounts unavailable. |
@@ -171,7 +172,7 @@ or `for=sql&query=...` with optional `db` naming a SQLite file/stem or the Postg
 
 ## diff
 
-`doppel diff <a> <b> [--control c] [--expect file.json] [--format text|markdown] [--json]`. Compares what `a` and `b` changed relative to their snapshot baselines across `setup`, `database`, `files`, `calls`, `emails`, `sms`, fake-declared sections, `responses`, and `blocked`, emitting a deterministic ranked `summary` (`total`, `counts`, top 10 items in `top`, `omitted`) and optional operational `cost` telemetry (`clone_method`, `pooled`, disk bytes, `peak_disk_bytes`, excluded from `equal`). When `control` is given (a second run on `a`'s code), fields differing between `a` and `control` are learned as `noise` (`<noise>`) and ignored in comparison.
+`doppel diff <a> <b> [--control c] [--expect file.json] [--format text|markdown] [--json]`. Compares what `a` and `b` changed relative to their snapshot baselines across `setup`, `database`, `files`, `calls`, `emails`, `sms`, fake-declared sections, `responses`, and `blocked`, emitting a deterministic ranked `summary` (`total`, `counts`, top 10 items in `top`, `omitted`) and optional operational `cost` telemetry (`clone_method`, `pooled`, disk bytes, `peak_disk_bytes`, excluded from `equal`). When `control` is given (a second run on `a`'s code), fields differing between `a` and `control` are learned as `noise` (`<noise>`) and ignored in comparison. `notes` lists facts that aren't differences, such as [two Stripe API versions](fakes/stripe.md#api-versions).
 
 ### Reading saved state
 
@@ -224,7 +225,7 @@ Built-in fakes may declare dedicated diff sections spliced between `sms` and `re
 ```
 
 - **Exact sections** (`database`, `setup`, `files`, `scenario`): `match` must state exact values (`row`/`columns` or `{table, key, column, a, b}` for keyed updates). `files` includes S3 object paths `s3://bucket/key`, unfinished multipart paths `s3-upload://bucket/key/<uploadId>` and `/part/<N>`, plus optional `etag`/`checksum`/`metadata`.
-- **Subset sections** (`calls`, `responses`, `blocked`, `emails`, `sms`, or fake-declared sections): sides require identity keys and treat nested objects as subsets while requiring scalars/arrays and changed `fields` to match exactly. Required keys: `calls` (`service`, `kind`, `method`, `path`, plus `request.<event_field>` for webhooks: `type` Stripe, `event_type` Paddle/PayPal, `MessageStatus` SMS, `recipient` Mailgun, `to` SendGrid, `OriginalRecipient` Postmark); `responses` (`method`, `path`); `blocked` (`method`, `host`); `emails` (`to` list, `subject`); `sms` (`To`); declared sections (per fake page).
+- **Subset sections** (`calls`, `responses`, `blocked`, `emails`, `sms`, or fake-declared sections): sides require identity keys and treat nested objects as subsets while requiring scalars/arrays and changed `fields` to match exactly. Required keys: `calls` (`service`, `kind`, `method`, `path`, plus `request.<event_field>` for webhooks: `type` Stripe, `event_type` Paddle/PayPal, `MessageStatus` SMS, `recipient` Mailgun, `to` SendGrid, `OriginalRecipient` Postmark); `responses` (`method`, `path`); `blocked` (`method`, `host`); `emails` (`to` list, `subject`; optional `not_sent_to` list and other email fields); `sms` (`To`); declared sections (per fake page).
 - **Ambiguity & scoping:** A hand-written rule matching more distinct findings than `count` (default `1`) fails as ambiguous. `scenario` scopes a rule in multi-scenario `check`; a saved multi-scenario `check` approves each scenario independently. Scenario exit-code changes (`{a:{ok,exit_code},b:{ok,exit_code}}`) require explicit approval.
 - **Same-second differences:** A difference that `check` found only [with the clock standing still](config.md#requests-in-the-same-second) needs `"clock": "still"` in its `match`. A rule without `clock` covers only the usual runs, and saved reports keep the two apart by themselves.
 - Give `--expect` once; with `runtime.image`, the validated file mounts read-only.

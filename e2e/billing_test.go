@@ -36,8 +36,8 @@ func TestStripeBilling(t *testing.T) {
 		want := strings.Join([]string{
 			"POST /v1/checkout/sessions 200",
 			"GET /checkout/cs_doppel00000000000001 303",
-			"webhook customer.subscription.created 200",
 			"webhook payment_intent.succeeded 200",
+			"webhook customer.subscription.created 200",
 			"webhook invoice.paid 200",
 			"webhook invoice.payment_succeeded 200",
 			"webhook checkout.session.completed 200",
@@ -95,6 +95,85 @@ func TestStripeBilling(t *testing.T) {
 		if !strings.Contains(string(report), w) {
 			t.Fatalf("the diff lacks %q:\n%s", w, report)
 		}
+	}
+}
+
+func TestStripeVersionUpgrade(t *testing.T) {
+	t.Parallel()
+	e := &env{t: t, b: backend{"sqlite", "doppel.billing.json"}, app: fixtureApp(t, "billing", "", "", ""), store: filepath.Join(t.TempDir(), "store")}
+	e.snapshot("base")
+	upgraded := func(options string) string {
+		return fixtureApp(t, "billing", "billing/server.mjs", "const stripe = stripeClient();", "const stripe = stripeClient("+options+");")
+	}
+	const note = "Stripe API version: "
+	for _, format := range []string{"--json", "--format=markdown", "--format=text"} {
+		text, code := e.checkText("--code", upgraded(`{ apiVersion: "2025-09-30.clover" }`), format)
+		if code != 0 || !strings.Contains(text, note) || !strings.Contains(text, "before, 2025-09-30.clover after") {
+			t.Fatalf("%s: exit %d\n%s", format, code, text)
+		}
+	}
+	if out, code := e.checkText("--code", upgraded(""), "--format=text"); code != 0 || strings.Contains(out, note) {
+		t.Fatalf("the same version: exit %d\n%s", code, out)
+	}
+	edited := func(edits ...string) string {
+		app := upgraded("")
+		server := filepath.Join(app, "billing", "server.mjs")
+		b, err := os.ReadFile(server)
+		if err != nil {
+			t.Fatal(err)
+		}
+		text := string(b)
+		for i := 0; i < len(edits); i += 2 {
+			if !strings.Contains(text, edits[i]) {
+				t.Fatalf("server.mjs no longer contains %q", edits[i])
+			}
+			text = strings.Replace(text, edits[i], edits[i+1], 1)
+		}
+		if err := os.WriteFile(server, []byte(text), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		return app
+	}
+	old := []string{"stripeClient();", `stripeClient({ apiVersion: "2025-09-30.clover" });`}
+	bug := edited(append(old, `plus: "plus_monthly"`, `plus: "base_monthly"`)...)
+	if out, code := e.checkText("--code", bug, "--format=text"); code != 1 || !strings.Contains(out, note) {
+		t.Fatalf("an upgrade with a bug: exit %d\n%s", code, out)
+	}
+	reads := []string{"return { plan: price.product.name,", "return { ends: subscription.current_period_end ?? null, plan: price.product.name,"}
+	older := []string{"stripeClient();", `stripeClient({ apiVersion: "2024-06-20" });`}
+	e.app = edited(append(older, reads...)...)
+	out, code := e.checkText("--code", edited(reads...), "--format=text", "--allow-stale")
+	if code != 1 || !strings.Contains(out, "ends") || !strings.Contains(out, "2024-06-20 before") {
+		t.Fatalf("an upgrade that loses the end of the period: exit %d\n%s", code, out)
+	}
+}
+
+func TestStripeRequestChangesAreReported(t *testing.T) {
+	t.Parallel()
+	app := func(sent string) string {
+		dir := fixtureApp(t, "billing", "billing/server.mjs", "const stripe = stripeClient();", `const stripe = stripeClient({ apiVersion: "2025-12-15.clover" });`)
+		server := filepath.Join(dir, "billing", "server.mjs")
+		b, err := os.ReadFile(server)
+		if err != nil {
+			t.Fatal(err)
+		}
+		const before = "allow_promotion_codes: true,"
+		if strings.Count(string(b), before) != 1 {
+			t.Fatalf("server.mjs has no single %q", before)
+		}
+		if err := os.WriteFile(server, []byte(strings.Replace(string(b), before, before+" "+sent, 1)), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		return dir
+	}
+	base := app(`ui_mode: "hosted",`)
+	e := &env{t: t, b: backend{"sqlite", "doppel.billing.json"}, app: base, store: filepath.Join(t.TempDir(), "store")}
+	e.snapshot("base")
+	if out, code := e.checkText("--code", base, "--format=text"); code != 0 {
+		t.Fatalf("the same request: exit %d\n%s", code, out)
+	}
+	if out, code := e.checkText("--code", app(`ui_mode: "hosted_page",`), "--format=text"); code != 1 || !strings.Contains(out, "ui_mode") || !strings.Contains(out, "hosted_page") {
+		t.Fatalf("hosted to hosted_page: exit %d\n%s", code, out)
 	}
 }
 

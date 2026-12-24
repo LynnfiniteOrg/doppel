@@ -112,11 +112,16 @@ type apiError struct {
 	code   string
 	detail string
 	errors []any
+	docs   string
 }
 
 func (e *apiError) body(requestID string) object {
+	docs := e.docs
+	if docs == "" {
+		docs = "https://developer.paddle.com/v1/errors/shared/" + e.code
+	}
 	inner := object{"type": e.typ, "code": e.code, "detail": e.detail,
-		"documentation_url": "https://developer.paddle.com/v1/errors/shared/" + e.code}
+		"documentation_url": docs}
 	if e.errors != nil {
 		inner["errors"] = e.errors
 	}

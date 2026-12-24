@@ -3,6 +3,7 @@ package paddle
 import (
 	"bytes"
 	"encoding/json"
+	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -489,4 +490,77 @@ func indexOf(list []string, s string) int {
 		}
 	}
 	return -1
+}
+
+func quantities(sub map[string]any) string {
+	var out []string
+	for _, it := range sub["items"].([]any) {
+		item := it.(map[string]any)
+		out = append(out, fmt.Sprintf("%s=%v", strings.TrimLeft(strings.TrimPrefix(item["price"].(map[string]any)["id"].(string), "pri_01doppel"), "0"), item["quantity"]))
+	}
+	return strings.Join(out, " ")
+}
+
+func TestSubscriptionUpdateWithoutQuantity(t *testing.T) {
+	const seat, addon = "pri_01doppel000000000000000001", "pri_01doppel000000000000000004"
+	const sub = "/subscriptions/sub_01doppel000000000000000001"
+	h := newHarness(t, t.TempDir(), nil)
+	h.subscribed()
+	h.expect(h.call("POST", "/prices", map[string]any{"product_id": "pro_01doppel000000000000000001", "description": "Add-on",
+		"unit_price": map[string]any{"amount": "300", "currency_code": "USD"}, "billing_cycle": map[string]any{"interval": "month", "frequency": 1}}), 201)
+	update := func(mode string, items ...any) response {
+		return h.call("PATCH", sub, map[string]any{"proration_billing_mode": mode, "items": items})
+	}
+	h.expect(update("do_not_bill", map[string]any{"price_id": seat, "quantity": 5}), 200)
+	h.deliveries()
+
+	for name, c := range map[string]struct {
+		code  string
+		items []any
+	}{
+		"new item without a quantity": {"subscription_quantity_missing_for_new_items", []any{map[string]any{"price_id": seat}, map[string]any{"price_id": addon}}},
+		"same price twice":            {"subscription_duplicate_price_ids", []any{map[string]any{"price_id": seat}, map[string]any{"price_id": seat, "quantity": 2}}},
+		"same new price twice":        {"subscription_duplicate_price_ids", []any{map[string]any{"price_id": addon, "quantity": 1}, map[string]any{"price_id": addon, "quantity": 1}}},
+	} {
+		r := h.expect(update("prorated_immediately", c.items...), 400)
+		e := r.body["error"].(map[string]any)
+		if r.code() != c.code || e["documentation_url"] != "https://developer.paddle.com/errors/subscriptions/"+c.code {
+			t.Errorf("%s: %s", name, r.raw)
+		}
+	}
+	if r := h.expect(h.call("PATCH", sub+"/preview", map[string]any{"proration_billing_mode": "do_not_bill", "items": []any{map[string]any{"price_id": seat}}}), 404); !strings.Contains(string(r.raw), "does not support") {
+		t.Errorf("preview of an update: %s", r.raw)
+	}
+	if got := types(h.deliveries()); got != "" {
+		t.Fatalf("refused updates sent %s", got)
+	}
+	if got := quantities(h.expect(h.call("GET", sub, nil), 200).data()); got != "1=5" {
+		t.Fatalf("after refused updates: %s", got)
+	}
+
+	if got := quantities(h.expect(update("full_immediately", map[string]any{"price_id": seat}, map[string]any{"price_id": addon, "quantity": 1}), 200).data()); got != "1=5 4=1" {
+		t.Fatalf("add-on: %s", got)
+	}
+	bill := h.expect(h.call("GET", "/transactions?origin=subscription_update", nil), 200).body["data"].([]any)[0].(map[string]any)
+	if total := bill["details"].(map[string]any)["totals"].(map[string]any)["total"]; total != "5300" {
+		t.Fatalf("billed %v, want 5 seats and the add-on", total)
+	}
+	h.expect(h.call("PATCH", "/prices/"+seat, map[string]any{"quantity": map[string]any{"minimum": 1, "maximum": 3}}), 200)
+	if got := quantities(h.expect(update("do_not_bill", map[string]any{"price_id": seat}, map[string]any{"price_id": addon, "quantity": 2}), 200).data()); got != "1=5 4=2" {
+		t.Fatalf("a kept quantity outside new limits: %s", got)
+	}
+	h.expect(update("do_not_bill", map[string]any{"price_id": seat, "quantity": 5}), 400)
+}
+
+func TestSubscriptionHoldingAPriceTwice(t *testing.T) {
+	const seat = "pri_01doppel000000000000000001"
+	h := newHarness(t, t.TempDir(), nil)
+	h.catalog()
+	h.expect(h.call("POST", "/transactions", map[string]any{"items": []any{map[string]any{"price_id": seat, "quantity": 2}, map[string]any{"price_id": seat, "quantity": 3}}}), 201)
+	h.send(must(http.NewRequest("POST", h.srv.URL+CheckoutPath+"txn_01doppel000000000000000001", nil)))
+	got := quantities(h.expect(h.call("PATCH", "/subscriptions/sub_01doppel000000000000000001", map[string]any{
+		"proration_billing_mode": "do_not_bill", "items": []any{map[string]any{"price_id": seat}}}), 200).data())
+	if got != "1=5" {
+		t.Fatalf("kept %s, want all 5", got)
+	}
 }
