@@ -6,6 +6,7 @@ import (
 	"io"
 	"math/rand"
 	"net/http"
+	"runtime/debug"
 	"strings"
 	"testing"
 	"time"
@@ -187,6 +188,29 @@ func TestRandomSchemas(t *testing.T) {
 		}
 		if got[0] != got[1] {
 			t.Fatalf("schema %d %s:\n%.300s\n%.300s", i, text, got[0], got[1])
+		}
+	}
+}
+
+func TestSameSchemaSameReplyWhileMemoryIsReused(t *testing.T) {
+	defer debug.SetGCPercent(debug.SetGCPercent(1))
+	var fields, names []string
+	for i := range 40 {
+		names = append(names, fmt.Sprintf(`"f%d"`, i))
+		fields = append(fields, names[i]+`:{"type":"string"}`)
+	}
+	part := `{"properties":{` + strings.Join(fields, ",") + `},"required":[` + strings.Join(names, ",") + `]}`
+	schema := `{"type":"array","minItems":30,"items":{"type":["object","null"],"allOf":[` + part + `,` + part + `]}}`
+	for range 5 {
+		schema = `{"title":"T","anyOf":[{"type":"object","properties":{"n":` + schema + `},"required":["n"]},{"type":"null"}]}`
+	}
+	first := made(t, schema)
+	if strings.Contains(first, "null") {
+		t.Fatalf("doppel took a schema for a recursion: %.300s", first)
+	}
+	for i := range 15 {
+		if again := made(t, schema); again != first {
+			t.Fatalf("reply %d to the same schema differs:\n%.300s\n%.300s", i+2, first, again)
 		}
 	}
 }
