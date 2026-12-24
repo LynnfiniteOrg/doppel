@@ -35,6 +35,7 @@ const (
 	ErrScenarioExportFailed   ErrorCode = "scenario_export_failed"
 	ErrSetupFailed            ErrorCode = "setup_failed"
 	ErrSeedFailed             ErrorCode = "seed_failed"
+	ErrOutsideLink            ErrorCode = "outside_link"
 	ErrRunSetupFailed         ErrorCode = "run_setup_failed"
 	ErrAppExited              ErrorCode = "app_exited"
 	ErrAppNotReady            ErrorCode = "app_not_ready"

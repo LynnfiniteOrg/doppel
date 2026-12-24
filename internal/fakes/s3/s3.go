@@ -30,6 +30,7 @@ import (
 	"github.com/LynnfiniteOrg/doppel/internal/fakes/awsauth"
 	"github.com/LynnfiniteOrg/doppel/internal/fakes/fake"
 	"github.com/LynnfiniteOrg/doppel/internal/files"
+	"github.com/LynnfiniteOrg/doppel/internal/ownfile"
 	"github.com/LynnfiniteOrg/doppel/internal/record"
 )
 
@@ -177,7 +178,7 @@ func (f *Fake) Close() error {
 	}
 	var errs []error
 	for _, e := range entries {
-		if !used[e.Name()] {
+		if !used[e.Name()] && fake.OwnBlob(e.Name()) {
 			errs = append(errs, os.Remove(filepath.Join(f.dir, blobsDir, e.Name())))
 		}
 	}
@@ -942,6 +943,9 @@ func verifyDigests(r *http.Request, body []byte, trailer map[string]string, md [
 
 func (f *Fake) writeBlob(sum string, body []byte) error {
 	path := filepath.Join(f.dir, blobsDir, sum)
+	if err := errors.Join(ownfile.Check(f.dir), ownfile.Check(path)); err != nil {
+		return err
+	}
 	if _, err := os.Stat(path); err == nil {
 		return nil
 	}

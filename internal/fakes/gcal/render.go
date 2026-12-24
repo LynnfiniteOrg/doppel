@@ -10,6 +10,7 @@ import (
 	"regexp"
 	"strings"
 
+	"github.com/LynnfiniteOrg/doppel/internal/fakes/fake"
 	"github.com/LynnfiniteOrg/doppel/internal/files"
 	"github.com/LynnfiniteOrg/doppel/internal/record"
 )
@@ -106,7 +107,7 @@ func writeBlobs(dir string, s *store) error {
 		return err
 	}
 	for _, e := range entries {
-		if !used[e.Name()] {
+		if !used[e.Name()] && fake.OwnBlob(e.Name()) {
 			errs = append(errs, os.Remove(filepath.Join(blobs, e.Name())))
 		}
 	}

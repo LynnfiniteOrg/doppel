@@ -23,6 +23,7 @@ import (
 	"github.com/LynnfiniteOrg/doppel/internal/config"
 	"github.com/LynnfiniteOrg/doppel/internal/inputs"
 	"github.com/LynnfiniteOrg/doppel/internal/lock"
+	"github.com/LynnfiniteOrg/doppel/internal/ownfile"
 	"github.com/LynnfiniteOrg/doppel/internal/proc"
 )
 
@@ -130,7 +131,7 @@ func writeJSON(path string, v any) error {
 	if err != nil {
 		return err
 	}
-	return os.WriteFile(path, append(b, '\n'), 0o644)
+	return ownfile.Write(path, append(b, '\n'), 0o644)
 }
 
 func writeJSONAtomic(path string, v any) error {
