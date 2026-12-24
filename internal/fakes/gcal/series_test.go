@@ -290,10 +290,18 @@ func TestFilesOfCancelledMeetings(t *testing.T) {
 		return func(g *rig) { g.patch(id, `{"status":"confirmed"}`) }
 	}
 	move := func(g *rig) { g.patch(moved, timed("2026-01-14T10:00:00Z", "2026-01-14T11:00:00Z")) }
-	report := func(t *testing.T, steps ...func(*rig)) (string, map[string]string) {
+	send := func(method, id, body string) func(*rig) {
+		return func(g *rig) {
+			if status, out := g.do(method, cal+"/events/"+id, body, nil); status != 200 {
+				g.t.Errorf("%s %s: %d %v", method, id, status, out)
+			}
+		}
+	}
+	change := func(body string) func(*rig) { return send("PATCH", "meet1", body) }
+	reportOf := func(t *testing.T, series string, steps ...func(*rig)) (string, map[string]string) {
 		dir := t.TempDir()
 		g := newRig(t, dir)
-		g.insert(weekly)
+		g.insert(series)
 		for _, step := range steps {
 			step(g)
 		}
@@ -317,6 +325,9 @@ func TestFilesOfCancelledMeetings(t *testing.T) {
 		slices.Sort(names)
 		return strings.Join(names, ", "), text
 	}
+	report := func(t *testing.T, steps ...func(*rig)) (string, map[string]string) {
+		return reportOf(t, weekly, steps...)
+	}
 	for _, tc := range []struct {
 		name  string
 		steps []func(*rig)
@@ -326,8 +337,15 @@ func TestFilesOfCancelledMeetings(t *testing.T) {
 		{"PATCH", []func(*rig){byStatus(second)}, "cancelled/" + second},
 		{"moved, then cancelled", []func(*rig){move, byDelete(moved)}, "cancelled/" + moved},
 		{"brought back", []func(*rig){byDelete(second), restore(second)}, second},
+		{"beside a moved one", []func(*rig){move, byDelete(second)}, "cancelled/" + second + ", " + moved},
 		{"with the series deleted", []func(*rig){byDelete(second), byDelete("meet1")}, ""},
 		{"with the series cancelled", []func(*rig){byStatus(second), byStatus("meet1")}, ""},
+		{"on a day the series no longer has", []func(*rig){byDelete(second), change(`{"recurrence":["RRULE:FREQ=WEEKLY;COUNT=1"]}`)}, ""},
+		{"at a time the series no longer has", []func(*rig){byDelete(second), change(timed("2026-01-12T11:00:00Z", "2026-01-12T12:00:00Z"))}, ""},
+		{"on a day the series leaves out", []func(*rig){byDelete(second), change(`{"recurrence":["RRULE:FREQ=WEEKLY;COUNT=4","EXDATE:20260119T100000Z"]}`)}, ""},
+		{"in a series that no longer repeats", []func(*rig){byDelete(second), change(`{"recurrence":[]}`)}, ""},
+		{"in a longer series", []func(*rig){byDelete(second), change(`{"recurrence":["RRULE:FREQ=WEEKLY;COUNT=9"]}`)}, "cancelled/" + second},
+		{"several", []func(*rig){byDelete(second), move, byDelete(moved)}, "cancelled/" + moved + ", cancelled/" + second},
 		{"an event of its own", []func(*rig){func(g *rig) {
 			g.cancel(g.insert(`{"summary":"x","start":{"date":"2026-01-20"},"end":{"date":"2026-01-21"}}`)["id"].(string))
 		}}, ""},
@@ -348,9 +366,38 @@ func TestFilesOfCancelledMeetings(t *testing.T) {
   "summary": "w"
 }
 `)
-	_, deleted := report(t, move, byDelete(moved))
-	_, patched := report(t, move, byStatus(moved))
-	same(t, "DELETE and PATCH of a moved meeting", show(patched), show(deleted))
+	_, text = report(t, move, byDelete(moved))
+	if got := text["cancelled/"+moved]; !strings.Contains(got, `"original_start":"2026-01-12T10:00:00Z"`) || strings.Contains(got, "2026-01-14") {
+		t.Errorf("a moved meeting is named by its original start: %s", got)
+	}
+	_, text = reportOf(t, `{"id":"allda1","summary":"d","start":{"date":"2026-01-12"},"end":{"date":"2026-01-13"},"recurrence":["RRULE:FREQ=DAILY;COUNT=3"]}`, byDelete("allda1_20260113"))
+	same(t, "an all-day meeting", strings.Join(strings.Fields(text["cancelled/allda1_20260113"]), ""),
+		`{"kind":"event","original_start":"2026-01-13","status":"cancelled","summary":"d"}{"id":"allda1_20260113","originalStartTime":{"date":"2026-01-13"},"recurringEventId":"allda1","status":"cancelled","summary":"d"}`)
+
+	byPut := send("PUT", second, strings.Replace(timed("2026-01-19T10:00:00Z", "2026-01-19T11:00:00Z"), "{", `{"status":"cancelled",`, 1))
+	for name, others := range map[string][]func(*rig){
+		"the series' title":       {change(`{"summary":"z"}`)},
+		"the series' lost title":  {change(`{"summary":null}`)},
+		"the series' zone":        {change(`{"start":{"dateTime":"2026-01-12T11:00:00","timeZone":"Europe/Paris"},"end":{"dateTime":"2026-01-12T12:00:00","timeZone":"Europe/Paris"}}`)},
+		"the series' length":      {change(timed("2026-01-12T10:00:00Z", "2026-01-12T12:00:00Z"))},
+		"the series' other text":  {change(`{"description":"d","location":"l"}`)},
+		"the meeting's title":     {send("PATCH", second, `{"summary":"z"}`)},
+		"the meeting's new start": {send("PATCH", second, timed("2026-01-21T10:00:00Z", "2026-01-21T11:00:00Z"))},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			_, want := report(t, append(slices.Clone(others), byDelete(second))...)
+			if want["cancelled/"+second] == "" {
+				t.Fatal("no entry")
+			}
+			for how, stop := range map[string]func(*rig){"DELETE": byDelete(second), "PATCH": byStatus(second), "PUT": byPut} {
+				_, first := report(t, append([]func(*rig){stop}, others...)...)
+				same(t, how+" first", show(first), show(want))
+				_, last := report(t, append(slices.Clone(others), stop)...)
+				same(t, how+" last", show(last), show(want))
+			}
+		})
+	}
 }
 
 func TestInstanceOfADeletedSeriesCannotBeWritten(t *testing.T) {

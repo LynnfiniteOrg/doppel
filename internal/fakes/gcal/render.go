@@ -35,9 +35,6 @@ func renderAll(s *store) map[string]rendered {
 		out["gcal://"+id] = rendered{indent(r), map[string]string{"kind": "calendar"}}
 		for eid, e := range c.Events {
 			if c.cancelled(e) {
-				if c.cancelledMeeting(e) {
-					out["gcal://"+id+"/cancelled/"+eid] = renderCancelled(eid, e)
-				}
 				continue
 			}
 			meta := map[string]string{"kind": "event"}
@@ -46,13 +43,16 @@ func renderAll(s *store) map[string]rendered {
 			}
 			out["gcal://"+id+"/"+eid] = rendered{indent(e.R), meta}
 		}
+		for _, e := range c.cancelledMeetings() {
+			out["gcal://"+id+"/cancelled/"+str(e.R, "id")] = renderCancelled(e)
+		}
 	}
 	return out
 }
 
-func renderCancelled(id string, e *event) rendered {
+func renderCancelled(e *event) rendered {
 	original, _ := e.R["originalStartTime"].(map[string]any)
-	r := map[string]any{"id": id, "status": "cancelled", "recurringEventId": e.R["recurringEventId"], "originalStartTime": original}
+	r := map[string]any{"id": e.R["id"], "status": "cancelled", "recurringEventId": e.R["recurringEventId"], "originalStartTime": original}
 	meta := map[string]string{"kind": "event", "status": "cancelled", "original_start": cmp.Or(str(original, "dateTime"), str(original, "date"))}
 	if s := str(e.R, "summary"); s != "" {
 		r["summary"], meta["summary"] = s, s

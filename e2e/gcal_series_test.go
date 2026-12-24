@@ -18,6 +18,7 @@ func TestGcalCancelledMeetings(t *testing.T) {
 		nothing       = "// nothing"
 		deleteTuesday = `await api("DELETE", meeting(series, "06"));`
 		cancelTuesday = `await api("PATCH", meeting(series, "06"), { status: "cancelled" });`
+		rename        = `await api("PATCH", "/" + series, { summary: "Office hours" + " (new)" });`
 		tuesday       = calendar + "cancelled/" + series + "_20260106T100000Z"
 		wednesday     = calendar + "cancelled/" + series + "_20260107T100000Z"
 		friday        = calendar + "cancelled/" + series + "_20260109T100000Z"
@@ -36,6 +37,8 @@ func TestGcalCancelledMeetings(t *testing.T) {
 		{"PATCH", nothing, cancelTuesday, []string{"added " + tuesday}},
 		{"no longer cancelled", deleteTuesday, nothing, []string{"added " + tuesday}},
 		{"DELETE or PATCH", deleteTuesday, cancelTuesday, nil},
+		{"renaming the series before or after", rename + deleteTuesday, deleteTuesday + rename, nil},
+		{"PUT without a title", deleteTuesday, `await api("PUT", meeting(series, "06"), { status: "cancelled", start: at("2026-01-06T10:00:00"), end: at("2026-01-06T11:00:00") });`, nil},
 		{"another day", deleteTuesday, `await api("DELETE", meeting(series, "07"));`, []string{"added " + tuesday, "added " + wednesday}},
 		{"brought back", nothing, `await api("PATCH", meeting(series, "09"), { status: "confirmed" });`, []string{"removed " + friday, "added " + liveFriday}},
 		{"made and deleted", nothing, `const { id } = await api("POST", "", { summary: "x", start: at("2026-01-06T15:00:00"), end: at("2026-01-06T16:00:00") }); await api("DELETE", "/" + id);`, nil},
