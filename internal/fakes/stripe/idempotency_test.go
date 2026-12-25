@@ -3,6 +3,8 @@ package stripe
 import (
 	"encoding/json"
 	"net/http"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 
@@ -114,5 +116,39 @@ func TestReusedIdempotencyKeyIsNotRecordedOnAnyPath(t *testing.T) {
 	}
 	if b, _ := json.Marshal(calls); strings.Contains(string(b), key) || !strings.Contains(string(b), "'[key]'") {
 		t.Fatalf("%s", b)
+	}
+}
+
+func TestIdempotencyKeyIsRecordedWithoutAnAPIKey(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "calls.jsonl")
+	rec, err := record.Create(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { rec.Close() })
+	h := newHarness(t, t.TempDir())
+	h.f.rec = rec
+	const key = "order-1-secret-key"
+	for _, sent := range []string{key, ""} {
+		req, err := http.NewRequest("POST", h.srv.URL+"/v1/payment_intents", nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		req.Header.Set("Idempotency-Key", sent)
+		resp, err := http.DefaultClient.Do(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		resp.Body.Close()
+		if resp.StatusCode != 401 {
+			t.Fatalf("status %d", resp.StatusCode)
+		}
+	}
+	b, err := os.ReadFile(filepath.Join(filepath.Dir(path), "stray.jsonl"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if out := string(b); strings.Contains(out, key) || strings.Count(out, `"idempotency_key":"sent"`) != 1 || strings.Count(out, `"idempotency_key":"not sent"`) != 1 {
+		t.Fatalf("%s", out)
 	}
 }

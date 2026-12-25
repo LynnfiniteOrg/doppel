@@ -435,6 +435,38 @@ func TestNewCallStatesItsKeyAgainstAnOldRecording(t *testing.T) {
 	}
 }
 
+func TestSavedKeyStillMatchesWhereTheRecordingIsOld(t *testing.T) {
+	const yes, no = record.KeySent, record.KeyNotSent
+	gone, added := paidWithKeys("a", yes), paidWithKeys("b", yes)
+	none := paidWithKeys("none")
+	for _, c := range []struct {
+		name                       string
+		savedA, savedB, nowA, nowB *Side
+		stated                     any
+		same                       bool
+	}{
+		{"a gone call, its recording is old", gone, none, fromBeforeKeys(gone), none, nil, true},
+		{"a new call, its recording is old", none, added, none, fromBeforeKeys(added), nil, true},
+		{"a new call that keeps its key, the base is old", paidWithKeys("a", yes), paidWithKeys("b", yes, yes), fromBeforeKeys(gone), paidWithKeys("b", yes, yes), yes, true},
+		{"a new call that lost its key, the base is old", paidWithKeys("a", yes), paidWithKeys("b", yes, yes), fromBeforeKeys(gone), paidWithKeys("b", no, no), no, false},
+	} {
+		now := Compare(c.nowA, c.nowB, nil)
+		if len(now.Calls) != 1 {
+			t.Fatalf("%s: %+v", c.name, now.Calls)
+		}
+		item := object(now.Calls[0].A)
+		if item == nil {
+			item = object(now.Calls[0].B)
+		}
+		if item[keyField] != c.stated {
+			t.Errorf("%s: states %v, want %v", c.name, item[keyField], c.stated)
+		}
+		if res := savedReport(t, c.savedA, c.savedB).Match(now, nil); res.AsExpected != c.same {
+			t.Errorf("%s: unexpected %v, unmet %v", c.name, res.Unexpected, res.Unmet)
+		}
+	}
+}
+
 func TestReusedIdempotencyKeyIsNotShownOnAnyPath(t *testing.T) {
 	side := func(name, quoted string) *Side {
 		s := paidWithKeys(name, "")

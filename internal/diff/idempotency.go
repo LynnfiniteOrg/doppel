@@ -36,10 +36,9 @@ func isStripe(c record.Call) bool { return c.Service == "stripe" }
 
 func comparableKeys(a, b, control []record.Call) (sides [3][]record.Call, known knownKeys) {
 	sides = [3][]record.Call{a, b, control}
-	compared, controls := statedKeys{}, statedKeys{}
+	compared := statedKeys{}
 	compared.add(a)
 	compared.add(b)
-	controls.add(control)
 	if !slices.ContainsFunc(sides[:], func(calls []record.Call) bool { return slices.ContainsFunc(calls, isStripe) }) {
 		return sides, known
 	}
@@ -49,15 +48,11 @@ func comparableKeys(a, b, control []record.Call) (sides [3][]record.Call, known 
 		if compared.unknown(resource) {
 			continue
 		}
-		all := maps.Clone(stated)
-		if !controls.unknown(resource) {
-			maps.Copy(all, controls[resource])
-		}
-		if len(all) > 1 {
+		if len(stated) > 1 {
 			differing[resource] = true
 			continue
 		}
-		for key := range all {
+		for key := range stated {
 			known.shared[resource] = key
 		}
 	}
