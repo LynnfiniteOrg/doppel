@@ -53,6 +53,7 @@ idempotency_key: sent → not sent
 - **Reports show it only where it can matter:** when some of the compared calls to a resource, such as `payment_intents`, had a key and others didn't.
 - **Older recordings don't say.** If one of the compared runs has such calls to a resource, keys on that resource aren't compared.
 - **Official SDKs can send a key by themselves.** Those for Python, Go and Java and current ones for Node send one on every `POST`. PHP, Ruby and older Node versions do so only when retries are on. Upgrading the SDK or changing its retries can therefore turn keys on or off. That is a real difference in what your app sends, so doppel reports it.
+- **Unchanged code can show a difference if it sends two otherwise identical requests at once, one with a key and one without.** If they arrive in the other order, one call shows `sent → not sent` and another `not sent → sent`. Outbound calls are compared in recorded order, so different requests sent at once can show up as changed in the same way. Doppel doesn't ignore this swap, because it could also be a key that moved to the wrong payment.
 - **Doppel doesn't check which key was sent.** If your app stops passing its own key and the SDK sends a random one instead, that counts as `sent`, although your app's own retry would then charge again. The same goes for two charges that share a key by mistake.
 
 ## API versions
