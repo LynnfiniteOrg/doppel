@@ -11,6 +11,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -78,7 +79,7 @@ if (file = ENV.delete("DOTENV"))
   case ENV["LOAD"]
   when "store" then vars.each { |k, v| ENV.store(k, v) }
   when "update" then ENV.update(vars)
-  when "merge!" then ENV.merge!(vars)
+  when "merge!" then ENV.respond_to?(:merge!) ? ENV.merge!(vars) : ENV.update(vars)
   when "replace" then ENV.replace(ENV.to_h.merge(vars))
   else vars.each { |k, v| ENV[k] = v }
   end
@@ -133,6 +134,15 @@ func counter(t *testing.T, name, addr string) (port string, hits *atomic.Int32) 
 			return "", nil
 		}
 		t.Fatal(err)
+	}
+	if strings.HasPrefix(addr, "[::1]") {
+		_, port, _ = net.SplitHostPort(l.Addr().String())
+		reserved, err := net.Listen("tcp", "127.0.0.1:"+port)
+		if err != nil {
+			l.Close()
+			return counter(t, name, addr)
+		}
+		t.Cleanup(func() { reserved.Close() })
 	}
 	hits = new(atomic.Int32)
 	srv := &httptest.Server{Listener: l, Config: &http.Server{Handler: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -258,28 +268,218 @@ func checkNoProxyIgnored(t *testing.T, rt noProxyRuntime, vars []string, load st
 	}
 }
 
-func TestRubyKeepsOtherVariables(t *testing.T) {
+const rubyNoProxyEnv = `
+require "json"
+out, pins = [], []
+try = lambda do |name, &call|
+  result = begin
+    r = call.call
+    r.equal?(ENV) ? "ENV" : r
+  rescue StandardError => e
+    [e.class, e.message]
+  end
+  out << [name, result]
+  pins << [name, ENV["NO_PROXY"], ENV["no_proxy"]]
+end
+seen = []
+note = lambda { |*args| seen << args }
+ENV["B"] = "1"
+try.("[]=") { ENV.send(:[]=, "NO_PROXY", "x.test") }
+try.("store") { ENV.store("no_proxy", "x.test") }
+try.("delete by nil") { ENV.store("B", nil) }
+try.("bad key") { ENV["A\0"] = "x" }
+try.("bad value") { ENV["NO_PROXY"] = "x\0" }
+try.("wide value") { ENV["NO_PROXY"] = "x".encode("UTF-16LE") }
+try.("not a string") { ENV["NO_PROXY"] = 5 }
+like = Object.new
+def like.to_str
+  "x.test"
+end
+try.("like a string") { ENV["NO_PROXY"] = like; 1 }
+methods = [:update]
+methods << :merge! if ENV.respond_to?(:merge!)
+methods.each do |m|
+  ENV["B"] = "1"
+  ENV["NO_PROXY"] = ENV["no_proxy"] = "localhost,127.0.0.1"
+  vars = { "NO_PROXY" => "x.test", "no_proxy" => "y.test", "B" => "2" }
+  try.("#{m} block") { ENV.send(m, vars) { |key, old, new| note.(m, key, old, new); old + new } }
+  ENV["NO_PROXY"] = ENV["no_proxy"] = "localhost,127.0.0.1"
+  try.("#{m} raise") { ENV.send(m, vars) { |key, *| raise "stop at #{key}" if key == "B"; "*" } }
+  try.("#{m} break") { ENV.send(m, vars) { |key, *| break 7 if key == "B"; "*" } }
+  try.("#{m} next") { ENV.send(m, vars) { |*| next "n.test" } }
+  try.("#{m} bad key") { ENV.send(m, vars.merge("A\0" => "x")) }
+  try.("#{m} like a string, then a bad key") { ENV.send(m, "NO_PROXY" => like, "A\0" => "x") }
+  try.("#{m} not a hash") { ENV.send(m, 5) }
+  try.("#{m} plain") { ENV.send(m, vars) }
+  out << [ENV["B"], vars]
+end
+vars = ENV.to_h.merge("NO_PROXY" => "x.test")
+try.("replace bad") { ENV.replace(vars.merge("A" => 5)) }
+try.("replace") { ENV.replace(vars) }
+try.("replace not a hash") { ENV.replace(nil) }
+out << vars["NO_PROXY"] << seen
+puts JSON.generate("Results" => out, "Pins" => pins)
+`
+
+func TestRubyEnvKeepsDoppelsNoProxy(t *testing.T) {
 	if runtime.GOOS == "windows" {
 		t.Skip("Windows has one variable for both spellings")
 	}
-	ruby := findRuby(t)
-	got := runRuby(t, ruby, "", `
-ENV["A"] = "1"
-ENV.update("B" => "2") { |*| raise }
-ENV.update("B" => "3") { |_, old, new| old + new }
-print [ENV["A"], ENV["B"], ENV["NO_PROXY"], ENV.key?("no_proxy")].inspect
-ENV["NO_PROXY"] = "x.test"
-ENV["no_proxy"] = nil
-print [ENV["NO_PROXY"], ENV.replace("NO_PROXY" => "*").equal?(ENV), ENV.to_h].inspect
-`, "DOPPEL_SEED=s", "DOPPEL_OUTBOUND_PROXY=http://127.0.0.1:9", "NO_PROXY=")
-	list := `"` + outbound.NoProxy + `"`
-	want := `["1", "23", ` + list + `, false][` + list + `, true, {"NO_PROXY"=>` + list + `}]`
-	if strings.ReplaceAll(got, " => ", "=>") != want {
-		t.Errorf("got %s, want %s", got, want)
+	for _, k := range []string{"NO_PROXY", "no_proxy"} {
+		t.Setenv(k, "")
+		os.Unsetenv(k)
 	}
+	ruby := findRuby(t)
+	type output struct {
+		Results []json.RawMessage
+		Pins    [][]string
+	}
+	run := func(env ...string) (o output) {
+		t.Helper()
+		out := runRuby(t, ruby, "", rubyNoProxyEnv, append(env, "DOPPEL_SEED=s")...)
+		if err := json.Unmarshal([]byte(out), &o); err != nil {
+			t.Fatalf("bad output: %s", out)
+		}
+		return o
+	}
+	plain, got := run(), run("DOPPEL_OUTBOUND_PROXY=http://127.0.0.1:9")
+	for _, p := range got.Pins {
+		if p[1] != "localhost,127.0.0.1" || p[2] != p[1] {
+			t.Errorf("after %s the app has %q", p[0], p[1:])
+		}
+	}
+	for i, want := range plain.Results {
+		if string(got.Results[i]) != string(want) {
+			t.Errorf("result, block arguments or error:\n got %s\nwant %s", got.Results[i], want)
+		}
+	}
+}
 
-	got = runRuby(t, ruby, "", `ENV["NO_PROXY"] = "x.test"; print ENV["NO_PROXY"]`, "DOPPEL_SEED=s")
-	if got != "x.test" {
-		t.Errorf("without an outbound proxy NO_PROXY = %q", got)
+func TestRubyBlocksACallDuringAnUpdate(t *testing.T) {
+	ruby := findRuby(t)
+	p, _ := startProxy(t)
+	env := []string{"DOPPEL_SEED=s"}
+	for k, v := range p.Env() {
+		env = append(env, k+"="+v)
+	}
+	got := runRuby(t, ruby, "", `
+require "net/http"
+ENV["B"] = "1"
+vars = { "NO_PROXY" => ".vendor.test", "no_proxy" => ".vendor.test", "B" => "2" }
+methods = [:update]
+methods << :merge! if ENV.respond_to?(:merge!)
+methods.each do |m|
+  ENV.send(m, vars) do |key, _, new|
+    print Net::HTTP.get_response(URI("http://#{m.to_s.tr("!", "")}.vendor.test/")).code, " " if key == "B"
+    new
+  end
+end
+`, env...)
+	want := map[string]int{"update.vendor.test:80": 1}
+	if strings.Count(got, "403") == 2 {
+		want["merge.vendor.test:80"] = 1
+	}
+	if !strings.HasPrefix(got, "403") || !maps.Equal(p.Calls(), want) {
+		t.Errorf("got %s, blocked %v", got, p.Calls())
+	}
+}
+
+func TestRubyCallsAddressesEndingInOne(t *testing.T) {
+	ruby := findRuby(t)
+	for _, vars := range []map[string]string{nil, {"NO_PROXY": outbound.NoProxy, "no_proxy": outbound.NoProxy}} {
+		p, _ := startProxy(t)
+		four, _ := counter(t, "four", "127.0.0.1:0")
+		local := []string{"http://127.0.0.1:" + four, "http://localhost:" + four}
+		if six, _ := counter(t, "six", "[::1]:0"); six != "" {
+			local = append(local, "http://[::1]:"+six)
+		}
+		var children [][]string
+		for _, u := range local {
+			children = append(children, []string{findPython(t), "-c", "import sys, urllib.request as r; print(r.urlopen(sys.argv[1], timeout=10).read().decode(), end='')", u})
+			if curl, err := exec.LookPath("curl"); err == nil {
+				children = append(children, []string{curl, "-gsS", "-m", "10", u})
+			}
+		}
+		input, _ := json.Marshal(map[string]any{"vars": vars, "local": local, "children": children})
+		env := []string{"DOPPEL_SEED=s", "INPUT=" + string(input)}
+		for k, v := range p.Env() {
+			env = append(env, k+"="+v)
+		}
+		out := runRuby(t, ruby, "", `
+require "json"
+require "net/http"
+input = JSON.parse(ENV["INPUT"])
+(input["vars"] || {}).each { |k, v| ENV[k] = v }
+puts JSON.generate(
+  "outside" => %w[10.0.0.1 203.0.113.1].map { |h| Net::HTTP.get_response(URI("http://#{h}/")).code },
+  "local" => input["local"].map { |u| [URI(u).find_proxy.nil?, Net::HTTP.get(URI(u))] },
+  "children" => input["children"].map { |c| IO.popen(c, &:read) }
+)
+`, env...)
+		var got struct {
+			Outside  []string
+			Local    [][]any
+			Children []string
+		}
+		if err := json.Unmarshal([]byte(out), &got); err != nil {
+			t.Fatalf("bad output: %s", out)
+		}
+		if !slices.Equal(got.Outside, []string{"403", "403"}) {
+			t.Errorf("other machines answered %v", got.Outside)
+		}
+		if calls := p.Calls(); !maps.Equal(calls, map[string]int{"10.0.0.1:80": 1, "203.0.113.1:80": 1}) {
+			t.Errorf("blocked calls %v", calls)
+		}
+		name := func(u string) string {
+			if strings.Contains(u, "[::1]") {
+				return "six"
+			}
+			return "four"
+		}
+		for i, u := range local {
+			if got.Local[i][0] != true || got.Local[i][1] != name(u) {
+				t.Errorf("%s: directly and its answer: %v", u, got.Local[i])
+			}
+		}
+		for i, c := range children {
+			if u := c[len(c)-1]; got.Children[i] != name(u) {
+				t.Errorf("%s to %s got %q", c[0], u, got.Children[i])
+			}
+		}
+	}
+}
+
+func TestPythonRefusesListedAddresses(t *testing.T) {
+	p, _ := startProxy(t)
+	env := pythonEnv(t)
+	for k, v := range p.Env() {
+		env = append(env, k+"="+v)
+	}
+	list := "10.1.2.3,[2001:db8::1],2001:db8::1"
+	got := runPythonJSON(t, findPython(t), append(env, "NO_PROXY="+list, "no_proxy="+list), t.TempDir(), `
+import http.client, json, socket
+out = {}
+def attempt(name, call):
+    try:
+        call()
+        out[name] = "passed"
+    except socket.gaierror:
+        out[name] = "no address"
+    except OSError as e:
+        out[name] = "refused by doppel" if "doppel" in str(e) else str(e)
+def connect():
+    with socket.socket() as s:
+        s.settimeout(5)
+        s.connect(("10.1.2.3", 81))
+attempt("client", lambda: http.client.HTTPConnection("10.1.2.3", 80, timeout=5).request("GET", "/"))
+attempt("socket", connect)
+attempt("lookup", lambda: socket.getaddrinfo("2001:db8::1", 82, socket.AF_INET6, socket.SOCK_STREAM))
+print(json.dumps(out))
+`)
+	if got["client"] != "refused by doppel" || got["socket"] != "refused by doppel" || got["lookup"] != "no address" {
+		t.Errorf("got %v", got)
+	}
+	if calls := p.Calls(); !maps.Equal(calls, map[string]int{"10.1.2.3:80": 1, "10.1.2.3:81": 1}) {
+		t.Errorf("blocked calls %v", calls)
 	}
 }

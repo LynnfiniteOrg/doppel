@@ -29,16 +29,20 @@ func TestConfigCannotSetNoProxy(t *testing.T) {
 		"mixed case": {"No_Proxy": "*"},
 		"extended":   {"NO_PROXY": "${NO_PROXY},.vendor.test"},
 	} {
-		for _, layer := range []string{"env", "app.env"} {
+		for _, layer := range []string{"env", "app.env", "scenario env"} {
 			t.Run(layer+"/"+name, func(t *testing.T) {
 				p := testProject(t)
-				var appEnv map[string]string
-				if layer == "env" {
+				var own map[string]string
+				role := "run/1/app"
+				switch layer {
+				case "env":
 					p.Config.Env = vars
-				} else {
-					appEnv = vars
+				case "app.env":
+					own = vars
+				case "scenario env":
+					p.Config.Env, own, role = map[string]string{"NO_PROXY": "other.vendor.test"}, vars, "run/1/scenario"
 				}
-				argv, env, err := p.command(p.Config, []string{"${NO_PROXY}"}, "run/1/app", out.Env(), appEnv)
+				argv, env, err := p.command(p.Config, []string{"${NO_PROXY}"}, role, out.Env(), own)
 				if err != nil {
 					t.Fatal(err)
 				}

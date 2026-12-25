@@ -1048,36 +1048,81 @@ module DoppelShim
     # app (its start command, or a .env file it loads) is replaced by doppel's,
     # which child processes then inherit too.
     if !ENV["DOPPEL_OUTBOUND_PROXY"].to_s.empty?
-      NO_PROXY = "localhost,127.0.0.1,::1"
+      # Without ::1, which URI::Generic.use_proxy? reads as "1", so that every
+      # host ending in .1 would pass the proxy by. Ruby goes directly to names
+      # and addresses of this computer anyway, and doppel's proxy lets others
+      # reach them.
+      NO_PROXY = "localhost,127.0.0.1"
 
       def self.pin_no_proxy
         %w[NO_PROXY no_proxy].each do |key|
-          ENV[key] = NO_PROXY if ENV.key?(key) && ENV[key] != NO_PROXY
+          ENV[key] = NO_PROXY if ENV[key] != NO_PROXY
         end
       end
 
+      # The value to store for key: doppel's in place of one of the app's. One
+      # that ENV refuses is left alone, so that the app gets Ruby's own error.
+      def self.own_no_proxy(key, value)
+        return value unless key.is_a?(String) && key.casecmp("no_proxy") == 0 && value.is_a?(String)
+        return value if !value.encoding.ascii_compatible? || value.include?("\0")
+
+        NO_PROXY
+      end
+
+      def self.own_no_proxy_in(vars)
+        hash = Hash.try_convert(vars)
+        return vars if hash.nil? || hash.all? { |key, value| own_no_proxy(key, value).equal?(value) }
+
+        hash = hash.dup
+        hash.each { |key, value| hash[key] = own_no_proxy(key, value) }
+      end
+
       module EnvPatch
-        def []=(*)
-          super.tap { DoppelShim.pin_no_proxy }
+        def []=(key, value)
+          super(key, DoppelShim.own_no_proxy(key, value))
+          value
+        ensure
+          DoppelShim.pin_no_proxy
         end
 
-        def store(*)
-          super.tap { DoppelShim.pin_no_proxy }
+        def store(key, value)
+          super(key, DoppelShim.own_no_proxy(key, value))
+          value
+        ensure
+          DoppelShim.pin_no_proxy
         end
 
-        def update(*)
-          super.tap { DoppelShim.pin_no_proxy }
+        def update(*vars)
+          DoppelShim.pin_no_proxy
+          if block_given?
+            # Both names are set, so the block decides about them. It gets the
+            # app's values, and only its result is replaced.
+            super(*vars) { |key, old, new| DoppelShim.own_no_proxy(key, yield(key, old, new)) }
+          else
+            super(*vars.map { |v| DoppelShim.own_no_proxy_in(v) })
+          end
+        ensure
+          DoppelShim.pin_no_proxy
         end
 
         # Ruby 2.6 has no ENV.merge!.
         if ENV.respond_to?(:merge!)
-          def merge!(*)
-            super.tap { DoppelShim.pin_no_proxy }
+          def merge!(*vars)
+            DoppelShim.pin_no_proxy
+            if block_given?
+              super(*vars) { |key, old, new| DoppelShim.own_no_proxy(key, yield(key, old, new)) }
+            else
+              super(*vars.map { |v| DoppelShim.own_no_proxy_in(v) })
+            end
+          ensure
+            DoppelShim.pin_no_proxy
           end
         end
 
-        def replace(*)
-          super.tap { DoppelShim.pin_no_proxy }
+        def replace(vars)
+          super(DoppelShim.own_no_proxy_in(vars))
+        ensure
+          DoppelShim.pin_no_proxy
         end
       end
 
