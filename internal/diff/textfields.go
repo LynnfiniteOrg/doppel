@@ -10,6 +10,8 @@ import (
 	"maps"
 	"strings"
 	"unicode/utf8"
+
+	"github.com/LynnfiniteOrg/doppel/internal/credential"
 )
 
 const (
@@ -36,7 +38,7 @@ func omittedValue(s string) OmittedValue {
 }
 
 func (v OmittedValue) marker() string {
-	return fmt.Sprintf("<omitted: %d bytes, sha256 %s>", v.Bytes, v.SHA256)
+	return credential.LeftOut(v.Bytes, v.SHA256)
 }
 
 func isTextValue(s string) bool {
@@ -144,6 +146,13 @@ func omitRow(v *ChangeView, fields []Field, side string) *ChangeView {
 		}
 	}
 	return &out
+}
+
+func (f Field) WithMarkers() any {
+	if f.Omitted != nil {
+		f.A, f.B, f.Omitted = f.Omitted.A.marker(), f.Omitted.B.marker(), nil
+	}
+	return f
 }
 
 type fieldJSON struct {

@@ -1,0 +1,20 @@
+{
+  "name": "logins",
+  "state": { "type": "sqlite", "databases": ["logins.db"] },
+  "env": {
+    "DATABASE_PATH": "${DOPPEL_SQLITE_PATH}",
+    "MAIL_URL": "${DOPPEL_FAKE_MAIL_URL}"
+  },
+  "app": {
+    "command": ["node", "--experimental-sqlite", "--no-warnings", "logins/server.mjs"],
+    "env": { "PORT": "${DOPPEL_PORT}" },
+    "ready": { "path": "/health", "timeout": "30s" }
+  },
+  "scenarios": {
+    "default": {
+      "command": ["node", "--no-warnings", "logins/scenario.mjs"],
+      "env": { "APP_URL": "${DOPPEL_APP_URL}" }
+    }
+  },
+  "fakes": { "mail": { "provider": "resend" } }
+}

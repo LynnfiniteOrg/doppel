@@ -311,6 +311,10 @@ func TestConfigScenarioAndExpectAPI(t *testing.T) {
 		t.Fatalf("markdown export failed: %v", md.data)
 	}
 	h.expect(t, http.StatusBadRequest, http.MethodPost, "/api/markdown", map[string]any{"check": map[string]any{}})
+	named := h.expect(t, http.StatusOK, http.MethodPost, "/api/markdown", map[string]any{"report": &diff.Report{A: "token=madeUp7sQpX3bLm9", B: "branch"}})
+	if text := named.data["markdown"].(string); strings.Contains(text, "madeUp") || !strings.Contains(text, "[token 1]") {
+		t.Fatalf("the fallback report shows a login: %s", text)
+	}
 
 	bigReport := `{"a":"main","b":"branch","equal":false,"database":[{"table":"items","key":{"id":9007199254740993},"a":null,"b":{"kind":"insert","row":{"id":9007199254740993}}}]}`
 	mustWrite(t, filepath.Join(h.dir, ".doppel", "history", "comparisons", "bigint.json"), `{"report":`+bigReport+`}`)

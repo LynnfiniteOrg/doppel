@@ -8,6 +8,8 @@ import (
 	"slices"
 	"sort"
 	"strings"
+
+	"github.com/LynnfiniteOrg/doppel/internal/credential"
 )
 
 const SummaryMaxItems = 10
@@ -1002,13 +1004,5 @@ func fullSummaryValue(v any) string {
 }
 
 func compactSummaryValue(v any) string {
-	return truncateRunes(fullSummaryValue(v), 48)
-}
-
-func truncateRunes(s string, max int) string {
-	r := []rune(s)
-	if len(r) <= max {
-		return s
-	}
-	return string(r[:max-3]) + "..."
+	return credential.Cut(fullSummaryValue(v), 48, true)
 }

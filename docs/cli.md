@@ -230,6 +230,21 @@ Built-in fakes may declare dedicated diff sections spliced between `sms` and `re
 - **Same-second differences:** A difference that `check` found only [with the clock standing still](config.md#requests-in-the-same-second) needs `"clock": "still"` in its `match`. A rule without `clock` covers only the usual runs, and saved reports keep the two apart by themselves.
 - Give `--expect` once; with `runtime.image`, the validated file mounts read-only.
 
+### Logins and secrets in reports
+
+The text and Markdown reports of `run`, `diff` and `check`, and **Copy Markdown** in `doppel ui`, print a label such as `[token 1]`, `[session 1]`, `[password 1]` or `[secret 1]` in place of a login token, password, login cookie, API secret or private key. The same value has the same label everywhere in one report, and two values never share one, so you can still see that a token changed, appeared, vanished or went to the wrong person. `[token 1, spelling 2]` is the same token written another way, for example URL-encoded. If your app's own data contains `[token 1]`, that number isn't used.
+
+A value is hidden when:
+
+- **Its name says so.** The name ends in `token`, `password`, `passwd`, `pwd`, `passphrase`, `jwt`, `otp` or `authorization` (`accessToken`, `user[password]` and `csrf-token` count), in `secret`, `api_key`, `secret_key` or `private_key`, in `password` or `token` followed by `hash` or `digest`, or is a login session's: `session`, `sid`, `session_id`, `session_key`, or `id` in a `sessions` table. Names count in JSON, forms, links, columns, headers, HTML inputs and text such as `name=value`. Session values need 12 characters with a digit or mixed case.
+- **It is the text of a private key** between its `BEGIN` and `END` lines, also when escaped, cut short or spread over a line diff. A diff that shows only the middle of a key can't be told from one of a certificate, so two or more such lines in a row are hidden there too.
+- **Its form says so.** What follows `Bearer` or `Basic`, a JWT, the password in `https://user:password@host`, and cookies with a login's name or a long random value.
+- **It is one of those values again** elsewhere in the report, standing by itself. This needs 12 characters with a digit or mixed case.
+
+Everything else stays visible: names, cookie attributes, ids, order numbers, file hashes, empty and null values, `max_tokens`, `nextPageToken`, Stripe checkout ids, publishable keys (`pk_…`), public keys, certificates and key ids. **A report can still hold sensitive values**, such as a code in a sentence, a token or secret without a name, or a number used as a password. Read it before you share it. A message such as `password: required` can lose its last word.
+
+`--json`, stored results, the dashboard and error messages on stderr keep every value. Copy values for an `--expect` file from `--json`.
+
 ### Markdown reports
 
 `--format markdown` emits deterministic PR-ready Markdown (mutually exclusive with `--json`): `run --format markdown` renders the run verdict (or `**Run incomplete (`<code>`).**`), scenario exit code, recorded calls, warnings, and **Coverage**; `diff` and `check` start with **Same behavior.** / **Behavior changed.**, followed by ranked **Summary** (when changes exist without `--expect`), database/setup/files/calls/emails/sms/responses/blocked sections, and **Coverage** (when non-empty). `check` also names [blocked hosts](config.md#blocked-hosts).
