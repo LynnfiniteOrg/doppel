@@ -160,6 +160,7 @@ type reply struct {
 	contentType string
 	header      http.Header
 	path        string
+	query       any
 	request     any
 	response    any
 	headers     map[string]any
@@ -203,7 +204,7 @@ func (f *Fake) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	if r.Method != http.MethodHead {
 		w.Write(rep.body)
 	}
-	call := record.Call{Service: service, Kind: record.Request, Method: r.Method, Path: r.URL.Path, Status: rep.status,
+	call := record.Call{Service: service, Kind: record.Request, Method: r.Method, Path: r.URL.Path, Query: rep.query, Status: rep.status,
 		Request: rep.request, Response: rep.response, Headers: rep.headers}
 	if rep.path != "" {
 		call.Path = rep.path

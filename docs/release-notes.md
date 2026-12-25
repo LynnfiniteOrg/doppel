@@ -40,3 +40,9 @@ One request is accepted with a warning: confirming a payment intent without a `r
 **Webhooks keep their version.** Upgrading the SDK doesn't upgrade your webhook endpoint, on real Stripe or in doppel. To test upgrading both, set `api_version` in the branch's `doppel.json`. See [API versions](fakes/stripe.md#api-versions).
 
 **An SDK upgrade alone is usually not a difference.** `doppel check` compares Stripe's answers by what they say, not by how each version arranges them, and names both versions in the report. It still reports what works differently in the new version, such as a new default.
+
+### QStash addresses keep their escapes
+
+The fake QStash used to decode a destination, so it called your app at `/files/a/b` when your code had published to `/files/a%2Fb`, and `doppel check` couldn't tell the two apart. Destinations now stay as your app sent them, as with real QStash, and a schedule is recorded with its destination's query.
+
+**You may see new differences.** If a saved `--expect` file holds a QStash destination or callback with a `%` escape, or a schedule whose destination has a query, save it again. `doppel check` may also report changes to such addresses that it used to miss.

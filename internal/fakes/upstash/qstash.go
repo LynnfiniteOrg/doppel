@@ -141,7 +141,7 @@ func (f *Fake) qstash(r *http.Request, raw []byte, recorded chan struct{}) reply
 		rep.stray = true
 		return rep
 	}
-	path := r.URL.EscapedPath()
+	path := sentPath(r.URL)
 	parts := strings.Split(strings.TrimPrefix(path, "/v2/"), "/")
 	switch {
 	case r.Method == "POST" && parts[0] == "publish" && len(parts) > 1:
@@ -248,10 +248,20 @@ func isHTTPURL(s string) bool {
 	return err == nil && (u.Scheme == "http" || u.Scheme == "https") && u.Host != ""
 }
 
-func destination(escaped, rawQuery string) (string, string) {
-	dest, err := url.PathUnescape(escaped)
-	if err != nil {
-		return "", "invalid destination " + escaped
+func sentPath(u *url.URL) string {
+	if u.RawPath != "" {
+		return u.RawPath
+	}
+	return u.EscapedPath()
+}
+
+func destination(given, rawQuery string) (string, string) {
+	dest := given
+	if !isHTTPURL(given) {
+		var err error
+		if dest, err = url.PathUnescape(given); err != nil {
+			return "", "invalid destination " + given
+		}
 	}
 	if rawQuery != "" {
 		var keep []string
@@ -273,6 +283,23 @@ func destination(escaped, rawQuery string) (string, string) {
 	return dest, ""
 }
 
+func withoutQuery(dest string) string {
+	path, _, _ := strings.Cut(dest, "?")
+	return path
+}
+
+func recordedQuery(dest string) any {
+	u, err := url.Parse(dest)
+	if err != nil || u.RawQuery == "" {
+		return nil
+	}
+	values, err := url.ParseQuery(u.RawQuery)
+	if err != nil {
+		return u.RawQuery
+	}
+	return record.Form(values)
+}
+
 func (f *Fake) publishRequest(r *http.Request, raw []byte, escapedDest, queue string, recorded chan struct{}) reply {
 	dest, problem := destination(escapedDest, r.URL.RawQuery)
 	var out map[string]any
@@ -286,6 +313,12 @@ func (f *Fake) publishRequest(r *http.Request, raw []byte, escapedDest, queue st
 		status, out = f.publish(r.Header, dest, raw, queue, recorded)
 	}
 	rep := jsonReply(status, out)
+	if problem == "" {
+		rep.path = "/v2/publish/" + withoutQuery(dest)
+		if strings.HasPrefix(r.URL.Path, "/v2/enqueue/") {
+			rep.path = "/v2/enqueue/" + queue + "/" + withoutQuery(dest)
+		}
+	}
 	opts, _ := readOptions(r.Header)
 	if len(opts.recorded) > 0 {
 		rep.headers = opts.recorded
@@ -479,7 +512,7 @@ func (f *Fake) send(m *qmessage, retried int) attempt {
 	f.mu.Unlock()
 	u, _ := url.Parse(m.URL)
 	body := m.body()
-	call := record.Call{Service: service, Kind: record.Webhook, Method: m.Method, Path: u.Path,
+	call := record.Call{Service: service, Kind: record.Webhook, Method: m.Method, Path: u.EscapedPath(),
 		Headers: map[string]any{"Upstash-Message-Id": m.MessageID, "Upstash-Retried": strconv.Itoa(retried)}}
 	if u.RawQuery != "" {
 		call.Query = record.Form(u.Query())
@@ -590,16 +623,20 @@ func (f *Fake) schedules(r *http.Request, raw []byte, parts []string, path strin
 		if problem != "" {
 			return qerror(400, problem)
 		}
+		at := func(rep reply) reply {
+			rep.path, rep.query = "/v2/schedules/"+withoutQuery(dest), recordedQuery(dest)
+			return rep
+		}
 		cron := r.Header.Get("Upstash-Cron")
 		if cron == "" {
-			return qerror(400, "Upstash-Cron header is required")
+			return at(qerror(400, "Upstash-Cron header is required"))
 		}
 		if !validCron(cron) {
-			return qerror(400, "invalid cron expression: "+cron)
+			return at(qerror(400, "invalid cron expression: "+cron))
 		}
 		o, problem := readOptions(r.Header)
 		if problem != "" {
-			return qerror(400, problem)
+			return at(qerror(400, problem))
 		}
 		id := r.Header.Get("Upstash-Schedule-Id")
 		if id == "" {
@@ -626,7 +663,7 @@ func (f *Fake) schedules(r *http.Request, raw []byte, parts []string, path strin
 		if len(raw) > 0 {
 			rep.request = record.Body(r.Header.Get("Content-Type"), raw)
 		}
-		return rep
+		return at(rep)
 	case len(parts) >= 1 && parts[0] != "":
 		s := f.q.Schedules[parts[0]]
 		if s == nil {

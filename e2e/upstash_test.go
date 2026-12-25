@@ -132,6 +132,35 @@ func TestUpstashFake(t *testing.T) {
 	}
 }
 
+func TestUpstashAddresses(t *testing.T) {
+	t.Parallel()
+	e := &env{t: t, b: backend{"sqlite", "doppel.upstash-address.json"}, app: fixtureApp(t, "upstash", "", "", ""), store: filepath.Join(t.TempDir(), "store")}
+	e.snapshot("base")
+	const server = "shop/server.mjs"
+	for _, c := range []struct {
+		name, old, new string
+		calls          int
+	}{
+		{"same code", "", "", 0},
+		{"slash in the name", "${encodeURIComponent(name)}", "${name}", 2},
+		{"schedule's query", "report?page=1", "report?page=2", 1},
+	} {
+		file := server
+		if c.old == "" {
+			file = ""
+		}
+		want := min(c.calls, 1)
+		got := e.check(want, "--code", fixtureApp(t, "upstash", file, c.old, c.new), "--snapshot", "base")
+		if got.Changed != (want == 1) {
+			t.Fatalf("%s: %+v", c.name, got)
+		}
+		d := got.Diff
+		if len(d.Calls) < want || len(d.Calls) > 2*c.calls || len(d.Database)+len(d.Responses)+len(d.Files) != 0 {
+			t.Fatalf("%s: %+v", c.name, d)
+		}
+	}
+}
+
 func TestUpstashClockStep(t *testing.T) {
 	t.Parallel()
 	b := backend{"sqlite", "doppel.upstash-step.json"}
