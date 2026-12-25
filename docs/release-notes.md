@@ -8,7 +8,7 @@ If a version of your app stops sending an `Idempotency-Key` to Stripe, a retry c
 
 **You may see new differences** if your branch adds or loses keys, also through an SDK upgrade or its retry setting. If you meant it, accept it with `--expect`. Snapshots and recordings from before still work and don't differ because of this.
 
-This by itself doesn't break your `--expect` files. But one saved before this can't notice that a call it approved loses its key, so save it again to have that checked. Only a file that approved a change in Stripe's error about a reused key has to be saved again. See [Lost idempotency keys](fakes/stripe.md#lost-idempotency-keys).
+Your `--expect` files normally still match. But one saved before this can't notice that a call it approved loses its key, so save it again to have that checked. You have to save a file again if it approved a change in Stripe's error about a reused key. The same goes if it no longer matches because your branch adds or drops a call that equals another one in everything but the key. See [Lost idempotency keys](fakes/stripe.md#lost-idempotency-keys).
 
 ### The fake Stripe follows your API version
 
