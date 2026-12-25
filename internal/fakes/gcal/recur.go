@@ -54,7 +54,8 @@ func parseMoment(v any, field string, calZone *time.Location) (moment, error) {
 			}
 		}
 		if loc == nil {
-			loc = t.Location()
+			_, offset := t.Zone()
+			loc = time.FixedZone("", offset)
 		}
 		return moment{t: t.In(loc), loc: loc, zone: zone}, nil
 	}
