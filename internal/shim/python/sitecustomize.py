@@ -1248,23 +1248,6 @@ def _install():
                     return dst
         return None
 
-    _raw_no_proxy = os.environ["NO_PROXY"] if "NO_PROXY" in os.environ else os.environ.get("no_proxy", "")
-    _no_proxy_entries = []
-    for _h in _raw_no_proxy.split(","):
-        _h = _h.strip().lower()
-        if not _h:
-            continue
-        if _h.startswith("*."):
-            _h = _h[2:]
-        elif _h.startswith("."):
-            _h = _h[1:]
-        if _h.startswith("[") and "]" in _h:
-            _h = _h[1 : _h.find("]")]
-        elif ":" in _h and _h.rsplit(":", 1)[1].isdigit():
-            _h = _h.rsplit(":", 1)[0]
-        if _h:
-            _no_proxy_entries.append(_h)
-
     def _is_ip_literal(host):
         for fam in (_socket_mod.AF_INET, _socket_mod.AF_INET6):
             try:
@@ -1274,6 +1257,9 @@ def _install():
                 pass
         return False
 
+    # The only hosts that calls reach directly. NO_PROXY is not read: the app may
+    # have set it for the proxy it uses in production, and it must not lead
+    # around doppel's.
     def _is_loopback_host(host):
         b = _bare_host(host)
         if not b or b == "localhost" or b.endswith(".localhost") or b in ("::1", "::", "0.0.0.0"):
@@ -1285,12 +1271,6 @@ def _install():
             if tail.startswith("127.") or tail.startswith("7f"):
                 return True
         return False
-
-    def _is_local_or_noproxy(host):
-        b = _bare_host(host)
-        if _is_loopback_host(b):
-            return True
-        return any(np == "*" or b == np or b.endswith("." + np) for np in _no_proxy_entries)
 
     def _is_app_self_target(host, port):
         if not _app_socket or _in_container:
@@ -2208,7 +2188,7 @@ def _install():
         if _outbound_proxy:
             if _app_host and _bare_host(host) == _app_host:
                 return None, _report_blocked(host, port)
-            if not _is_local_or_noproxy(host):
+            if not _is_loopback_host(host):
                 return None, _report_blocked(host, port)
         return address, None
 
@@ -2870,7 +2850,7 @@ def _install():
                 sproto = proto or _socket_mod.IPPROTO_TCP
                 routed = _route_for(host, port_num)
                 b = _bare_host(host)
-                handled = routed is not None or (_app_host and b == _app_host) or (_outbound_proxy and not _is_local_or_noproxy(host))
+                handled = routed is not None or (_app_host and b == _app_host) or (_outbound_proxy and not _is_loopback_host(host))
                 if handled and family == _socket_mod.AF_INET6:
                     raise _socket_mod.gaierror(_socket_mod.EAI_NONAME, "Name or service not known")
                 if routed is not None:
@@ -2884,7 +2864,7 @@ def _install():
                     if _outbound_proxy:
                         ip = _alloc_synth_ip("block", host, port_num)
                         return [(_socket_mod.AF_INET, stype, sproto, "", (ip, port_num))]
-                elif _outbound_proxy and not _is_local_or_noproxy(host):
+                elif _outbound_proxy and not _is_loopback_host(host):
                     ip = _alloc_synth_ip("block", host, port_num)
                     return [(_socket_mod.AF_INET, stype, sproto, "", (ip, port_num))]
         return _real_getaddrinfo(host, port, family, type, proto, flags)

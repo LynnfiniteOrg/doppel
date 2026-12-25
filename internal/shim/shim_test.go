@@ -126,7 +126,7 @@ func TestNodeShimBlocksOtherHosts(t *testing.T) {
 		"fetch": "ECONNREFUSED", "afterFetch": "1",
 		"http": "ECONNREFUSED", "afterHttp": "2",
 		"net": "ECONNREFUSED", "afterNet": "3",
-		"mapped": "hi", "prefixed": "ECONNREFUSED", "local": "hi", "localhost": "hi", "noProxy": "connected",
+		"mapped": "hi", "prefixed": "ECONNREFUSED", "local": "hi", "localhost": "hi", "noProxy": "ECONNREFUSED",
 	}
 	if got["ipv6"] != "connected" && got["ipv6"] != "unavailable" {
 		t.Errorf("expanded IPv6 loopback = %q", got["ipv6"])
@@ -137,7 +137,8 @@ func TestNodeShimBlocksOtherHosts(t *testing.T) {
 		}
 	}
 	hosts := p.Hosts()
-	if len(hosts) != 4 || !strings.HasPrefix(hosts[0], "127.vendor.test:") || strings.Join(hosts[1:], " ") != "api.example.test:443 db.example.test:5432 plain.example.test:80" {
+	if len(hosts) != 5 || !strings.HasPrefix(hosts[0], "127.vendor.test:") || !strings.HasPrefix(hosts[1], "allowed.test:") ||
+		strings.Join(hosts[2:], " ") != "api.example.test:443 db.example.test:5432 plain.example.test:80" {
 		t.Errorf("blocked hosts %q", hosts)
 	}
 }

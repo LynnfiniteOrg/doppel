@@ -282,6 +282,12 @@ Some bugs show only when requests share a time: a list that lost its tie-break, 
 
 `HTTP_PROXY`, `HTTPS_PROXY`, `NO_PROXY`, `DOPPEL_OUTBOUND_PROXY`, and `DOPPEL_OUTBOUND_ROUTES` intercept outbound HTTP/HTTPS from cooperating runtimes, routing enabled fakes and `app.host` while blocking external internet calls (`calls.blocked` / `blocked_hosts`).
 
+**Doppel ignores the app's own `NO_PROXY`.** Its calls to other machines are blocked and named, or go to the fake, even if the app sets `NO_PROXY` or `no_proxy`. Only calls to this computer go out directly: `localhost`, `127.0.0.1` and `::1`, so a second local service keeps working.
+
+- In `env`, `app.env` and a scenario's `env`, doppel's value replaces yours for every program.
+- In a start command or a `.env` file that the app loads, Node, Python and Ruby programs ignore it. Other programs, such as Go ones and `curl`, still read it there, and **their calls to the hosts it lists reach the real host without a word in the report**. Take `NO_PROXY` out of that command or file, or use an [isolated runtime](runtime.md), which has no way out.
+- **If your app needs another machine,** such as a shared test server, its calls now fail, and `check` names the host under [blocked hosts](#blocked-hosts). No setting lets a host through. For an HTTP service, [record its answers](fakes/http.md) once with `fakes.http`, and runs replay them.
+
 **Synthetic DNS resolution in Node:** Calls to `dns.lookup` / `dns.promises.lookup` for configured routed hostnames (exact/wildcard `doppel-fake-*`, enabled real hosts, and `app.host`) receive deterministic offline synthetic IPs (IPv4 RFC 5737 `198.51.100.*` / `203.0.113.*` / `192.0.2.*`, IPv6 RFC 3849 `2001:db8:d099::/48`) that pass private/loopback/link-local/CGNAT SSRF guards and route back through the shim on connect. Limits: strict public-unicast checks rejecting documentation ranges (e.g. `ipaddr.js`), `dns.resolve*` / UDP DNS sockets, and non-Node binaries.
 
 ### Blocked hosts
@@ -329,6 +335,7 @@ Set `"real_hosts": false` inside any fake's config to disable transparent routin
 
 - Clients that pin public keys or certificates.
 - Clients ignoring proxy/trust env vars (Go on macOS/Windows, Java `cacerts`, .NET, Windows Schannel `curl.exe`, Secure Transport). Configure those clients with the fake's `DOPPEL_FAKE_*_URL` env var instead.
+- Programs other than Node, Python and Ruby whose start command or loaded `.env` file sets [`NO_PROXY`](#outbound-calls).
 - This is cooperation-based detection for local runs, not a security sandbox; use `runtime.image` for Linux network-namespace isolation.
 
 ## Inbound traffic and readiness

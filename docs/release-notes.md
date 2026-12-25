@@ -2,6 +2,12 @@
 
 ## Next beta
 
+### An app's own `NO_PROXY` no longer leads around doppel
+
+An app that set `NO_PROXY` could reach real hosts during a test, and the report didn't say so. Doppel now ignores that setting, except for `localhost`, `127.0.0.1` and `::1`. Calls to other machines are blocked and named, or go to the fake.
+
+**You may see new blocked hosts and failures** if your app relied on `NO_PROXY` to reach another machine, such as a shared test server. No setting lets a host through, but you can [record an HTTP service](fakes/http.md) and replay it. Go programs and `curl` can still get past if the start command or a loaded `.env` file sets `NO_PROXY`. See [Outbound calls](config.md#outbound-calls).
+
 ### A lost Stripe idempotency key is a difference
 
 If a version of your app stops sending an `Idempotency-Key` to Stripe, a retry can charge a customer twice. Doppel said "same" to that before. It now records with each Stripe call whether it had a key, but not the key, and reports the change.

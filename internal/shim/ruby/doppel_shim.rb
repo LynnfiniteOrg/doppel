@@ -1043,6 +1043,48 @@ module DoppelShim
       end
     end
 
+    # Net::HTTP and most HTTP gems find doppel's outbound proxy in the
+    # environment, and pass it by for the hosts in NO_PROXY. A value from the
+    # app (its start command, or a .env file it loads) is replaced by doppel's,
+    # which child processes then inherit too.
+    if !ENV["DOPPEL_OUTBOUND_PROXY"].to_s.empty?
+      NO_PROXY = "localhost,127.0.0.1,::1"
+
+      def self.pin_no_proxy
+        %w[NO_PROXY no_proxy].each do |key|
+          ENV[key] = NO_PROXY if ENV.key?(key) && ENV[key] != NO_PROXY
+        end
+      end
+
+      module EnvPatch
+        def []=(*)
+          super.tap { DoppelShim.pin_no_proxy }
+        end
+
+        def store(*)
+          super.tap { DoppelShim.pin_no_proxy }
+        end
+
+        def update(*)
+          super.tap { DoppelShim.pin_no_proxy }
+        end
+
+        # Ruby 2.6 has no ENV.merge!.
+        if ENV.respond_to?(:merge!)
+          def merge!(*)
+            super.tap { DoppelShim.pin_no_proxy }
+          end
+        end
+
+        def replace(*)
+          super.tap { DoppelShim.pin_no_proxy }
+        end
+      end
+
+      pin_no_proxy
+      ENV.singleton_class.prepend(EnvPatch)
+    end
+
     if APP_RUNTIME
       require "socket"
 

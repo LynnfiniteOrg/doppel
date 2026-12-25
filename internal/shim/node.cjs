@@ -733,14 +733,15 @@ let resolveSyntheticHost = (host) => host;
 
 if (outbound) {
   // Node's fetch and http modules ignore HTTP_PROXY, so connections are caught at the socket. One to
-  // a host other than this machine (or one listed in NO_PROXY) is reported to doppel's outbound
-  // proxy as a CONNECT, and fails like a refused connection once the proxy has recorded it. It never
-  // reaches the host, and the name is never looked up.
+  // a host other than this machine is reported to doppel's outbound proxy as a CONNECT, and fails
+  // like a refused connection once the proxy has recorded it. It never reaches the host, and the
+  // name is never looked up. NO_PROXY is not read: the app may have set it for the proxy it uses in
+  // production, and it must not lead around this one.
   //
   // A connection to a routed host:port (DOPPEL_OUTBOUND_ROUTES, a fake's stable address such as
-  // doppel-fake-webhooks:80) goes to the loopback address behind it in this run instead, whatever
-  // NO_PROXY says. Only the TCP destination changes: the client's bytes, its Host header included,
-  // arrive as it wrote them. That holds for TLS too (https, tls.connect, http2.connect, fetch): a
+  // doppel-fake-webhooks:80) goes to the loopback address behind it in this run instead. Only
+  // the TCP destination changes: the client's bytes, its Host header included, arrive as it wrote
+  // them. That holds for TLS too (https, tls.connect, http2.connect, fetch): a
   // provider's real host on port 443 (api.stripe.com:443) is routed to the run's TLS endpoint for
   // its fake, the client's handshake names the host it meant, and it verifies the certificate
   // against the root doppel tells it to trust (NODE_EXTRA_CA_CERTS). A route whose host has "*"
@@ -943,10 +944,6 @@ if (outbound) {
     wrapPromiseLookup(dnsPromises);
     if (dns.promises && dns.promises !== dnsPromises) wrapPromiseLookup(dns.promises);
   }
-  const noProxy = (process.env.NO_PROXY ?? process.env.no_proxy ?? "")
-    .split(",")
-    .map((h) => h.trim().toLowerCase().replace(/^\*?\./, "").replace(/^\[(.*)\](:\d+)?$/, "$1").replace(/^([^:]*):\d+$/, "$1"))
-    .filter(Boolean);
   const local = (host) => {
     host = host.toLowerCase().replace(/^\[(.*)\]$/, "$1").replace(/\.$/, "");
     if (host.includes(":") && net.isIPv6(host)) {
@@ -956,8 +953,7 @@ if (outbound) {
     }
     if (/^::ffff:7f[0-9a-f]{2}:/.test(host)) return true;
     if (host === "localhost" || host.endsWith(".localhost") || host === "::1" || host === "::" || host === "0.0.0.0") return true;
-    if (/^(::ffff:)?127\./.test(host) && net.isIP(host)) return true;
-    return noProxy.some((h) => h === "*" || host === h || host.endsWith("." + h));
+    return /^(::ffff:)?127\./.test(host) && net.isIP(host) !== 0;
   };
   // A name written with a trailing dot (api.stripe.com.) would be sent as an SNI that Go's TLS
   // server, and so a fake's endpoint, refuses: RFC 6066 forbids the dot, and real servers treat

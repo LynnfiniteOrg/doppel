@@ -87,6 +87,10 @@ func (p *Project) env(c *config.Config, role string, vars map[string]string, lay
 	for _, layer := range append([]map[string]string{c.Env}, layers...) {
 		out = expandEnvLayer(out, layer)
 	}
+	if v, ok := vars[envvars.NoProxy]; ok {
+		maps.DeleteFunc(out, func(k, _ string) bool { return strings.EqualFold(k, envvars.NoProxy) })
+		out[envvars.NoProxy], out[envvars.NoProxyLower] = v, v
+	}
 	if runtime.GOOS == "windows" && vars[envvars.AppSocket] != "" {
 		out["DOPPEL_INTERNAL_WIN32"] = shim.WindowsSettings(out[envvars.Clock], out[envvars.Seed], vars[envvars.ClockFile] != "")
 	}
