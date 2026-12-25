@@ -435,6 +435,29 @@ func TestNewCallStatesItsKeyAgainstAnOldRecording(t *testing.T) {
 	}
 }
 
+func TestControlKeysChangeNothingElse(t *testing.T) {
+	const yes, no = record.KeySent, record.KeyNotSent
+	side := func(name string, notes []string, keys ...string) *Side {
+		s := paidWithKeys(name, keys...)
+		for i := range s.Calls {
+			s.Calls[i].Request = map[string]any{"amount": fmt.Sprint(100 * i), "note": notes[i]}
+		}
+		return s
+	}
+	for _, key := range []string{yes, no} {
+		for _, notes := range [][]string{{"x", "y", "z"}, {"x", "y", "changed"}} {
+			for _, controlKeys := range [][]string{{yes, no, yes}, {no, yes, no}, {no, no, yes}} {
+				a, b := side("a", []string{"x", "y", "z"}, key, key, key), side("b", notes, key, key, key)
+				control := side("c", []string{"other", "y", "z"}, controlKeys...)
+				got := string(jsonBytes(t, Compare(a, b, control)))
+				if want := string(jsonBytes(t, Compare(fromBeforeKeys(a), fromBeforeKeys(b), fromBeforeKeys(control)))); got != want {
+					t.Fatalf("%s, control %v:\n%s\nwithout any keys:\n%s", key, controlKeys, got, want)
+				}
+			}
+		}
+	}
+}
+
 func TestSavedKeyStillMatchesWhereTheRecordingIsOld(t *testing.T) {
 	const yes, no = record.KeySent, record.KeyNotSent
 	gone, added := paidWithKeys("a", yes), paidWithKeys("b", yes)
