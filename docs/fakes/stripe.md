@@ -48,11 +48,12 @@ Without an `Idempotency-Key`, a request that is retried after a lost answer can 
 idempotency_key: sent → not sent
 ```
 
-- **The key itself is never recorded or shown.** Where Stripe's answer quotes a reused key, the recording has `[key]`. Your app still gets the original answer.
+- **The recorded Stripe call and its answer never hold the key.** Where Stripe's answer quotes a reused key, the recording has `[key]`. Your app still gets the original answer. If your app repeats that message in a response or a log of its own, doppel records it there, like everything else your app says.
 - **It's recorded where Stripe reads it:** on every `POST` ([API v1](https://docs.stripe.com/api/idempotent_requests)), and in [API v2](https://docs.stripe.com/api-v2-overview) on `DELETE` too, although the fake doesn't serve v2. Elsewhere a key has no effect. An empty key counts as `not sent`.
-- **Reports show it only where it can matter:** when some of the compared calls to a resource, such as `payment_intents`, had a key and others didn't.
-- **Older recordings don't say.** If one of the compared runs has such calls to a resource, keys on that resource aren't compared.
-- **Official SDKs can send a key by themselves.** Those for Python, Go and Java and current ones for Node send one on every `POST`. PHP, Ruby and older Node versions do so only when retries are on. Upgrading the SDK or changing its retries can therefore turn keys on or off. That is a real difference in what your app sends, so doppel reports it.
+- **Reports show it where it can matter:** on a call that only one version made, and when some of the compared calls to a resource, such as `payment_intents`, had a key and others didn't.
+- **Older recordings don't say.** If one of the two compared runs has such calls to a resource, keys on that resource aren't compared. An older `--control` doesn't stop the comparison.
+- **An `--expect` file from before still matches.** It doesn't say which calls had a key, so it can't notice that a call it approved loses one. Save it again to have that checked.
+- **Official SDKs can send a key by themselves.** Those for Python, Go and Java and current ones for Node send one on every `POST`. Ruby does too while retries are on, which is the default [since 13.0.0](https://github.com/stripe/stripe-ruby/blob/master/CHANGELOG.md#13-0-0). PHP and older Node versions do so only when you turn retries on. Upgrading the SDK or changing its retries can therefore turn keys on or off. That is a real difference in what your app sends, so doppel reports it.
 - **Unchanged code can show a difference if it sends two otherwise identical requests at once, one with a key and one without.** If they arrive in the other order, one call shows `sent → not sent` and another `not sent → sent`. Outbound calls are compared in recorded order, so different requests sent at once can show up as changed in the same way. Doppel doesn't ignore this swap, because it could also be a key that moved to the wrong payment.
 - **Doppel doesn't check which key was sent.** If your app stops passing its own key and the SDK sends a random one instead, that counts as `sent`, although your app's own retry would then charge again. The same goes for two charges that share a key by mistake.
 

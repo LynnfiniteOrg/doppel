@@ -2,6 +2,8 @@ package diff
 
 import (
 	"encoding/json"
+	"fmt"
+	"os"
 	"strings"
 	"testing"
 
@@ -79,10 +81,12 @@ func TestReportsLeaveOutIdempotencyKeysThatSayNothing(t *testing.T) {
 	for _, k := range []string{record.KeySent, record.KeyNotSent, ""} {
 		a, b := paidWithKeys("a", k, k), paidWithKeys("b", k, k)
 		b.Calls[1].Request = map[string]any{"amount": "1300"}
-		r := Compare(a, b, nil)
-		out, err := json.Marshal(r)
-		if err != nil || r.Equal || strings.Contains(string(out), "idempotency_key") {
-			t.Fatalf("%q: %v %s", k, err, out)
+		for _, control := range []*Side{nil, a, fromBeforeKeys(a)} {
+			r := Compare(a, b, control)
+			out, err := json.Marshal(r)
+			if err != nil || r.Equal || strings.Contains(string(out), "idempotency_key") {
+				t.Fatalf("%q: %v %s", k, err, out)
+			}
 		}
 	}
 }
@@ -143,6 +147,174 @@ func TestSavedReportsStillMatchAroundIdempotencyKeys(t *testing.T) {
 	for _, key := range []string{record.KeySent, record.KeyNotSent} {
 		if res := e.Match(compare(key), nil); !res.AsExpected {
 			t.Fatalf("%s: %+v", key, res)
+		}
+	}
+}
+
+func fromBeforeKeys(s *Side) *Side {
+	old := &Side{Name: s.Name}
+	for _, c := range s.Calls {
+		c.IdempotencyKey = ""
+		old.Calls = append(old.Calls, c)
+	}
+	return old
+}
+
+func savedReport(t *testing.T, a, b *Side) *Expectations {
+	t.Helper()
+	return expectations(t, string(jsonBytes(t, Compare(a, b, nil))))
+}
+
+func TestSavedNewResourceNoticesALostIdempotencyKey(t *testing.T) {
+	const yes, no = record.KeySent, record.KeyNotSent
+	none, sent, lost := paidWithKeys("a"), paidWithKeys("b", yes), paidWithKeys("b", no)
+	for _, c := range []struct {
+		name         string
+		a, saved, by *Side
+		same         bool
+	}{
+		{"only the new version calls it, and loses the key", none, sent, lost, false},
+		{"only the new version calls it, and gains a key", none, lost, sent, false},
+		{"only the new version calls it, as saved", none, sent, sent, true},
+		{"one more call, which loses the key", sent, paidWithKeys("b", yes, yes), paidWithKeys("b", yes, no), false},
+		{"one more call, as saved", sent, paidWithKeys("b", yes, yes), paidWithKeys("b", yes, yes), true},
+		{"saved before keys were recorded", none, fromBeforeKeys(sent), lost, true},
+		{"one more call, saved before keys were recorded", fromBeforeKeys(sent), fromBeforeKeys(paidWithKeys("b", yes, no)), paidWithKeys("b", yes, no), true},
+	} {
+		a := c.a
+		if c.name == "one more call, saved before keys were recorded" {
+			a = sent
+		}
+		res := savedReport(t, c.a, c.saved).Match(Compare(a, c.by, nil), nil)
+		if res.AsExpected != c.same {
+			t.Errorf("%s: as expected %v, unexpected %v, unmet %v", c.name, res.AsExpected, res.Unexpected, res.Unmet)
+		}
+	}
+}
+
+func TestMoveToAnotherResourceSaysWhichHadAnIdempotencyKey(t *testing.T) {
+	a := &Side{Name: "a", Calls: []record.Call{paid(1, "/v1/charges", record.KeySent)}}
+	r := Compare(a, paidWithKeys("b", record.KeyNotSent), nil)
+	got := map[string]any{}
+	for _, d := range r.Calls {
+		for _, item := range []map[string]any{object(d.A), object(d.B)} {
+			if item != nil {
+				got[item["path"].(string)] = item["idempotency_key"]
+			}
+		}
+	}
+	if len(got) != 2 || got["/v1/charges"] != record.KeySent || got["/v1/payment_intents"] != record.KeyNotSent {
+		t.Fatalf("%v", got)
+	}
+}
+
+func TestOldControlDoesNotHideALostIdempotencyKey(t *testing.T) {
+	const yes, no = record.KeySent, record.KeyNotSent
+	side := func(name, random string, keys ...string) *Side {
+		s := paidWithKeys(name, keys...)
+		for i := range s.Calls {
+			s.Calls[i].Request = map[string]any{"amount": fmt.Sprint(100 * (i + 1)), "note": random + fmt.Sprint(i)}
+		}
+		return s
+	}
+	for _, keys := range [][]string{{yes}, {yes, no}, {yes, yes, no}} {
+		a, control := side("a", "ab12", keys...), fromBeforeKeys(side("c", "ef56", keys...))
+		if r := Compare(a, side("b", "cd34", keys...), control); !r.Equal {
+			t.Fatalf("%v unchanged: %+v", keys, r.Calls)
+		}
+		lost := append([]string{no}, keys[1:]...)
+		r := Compare(a, side("b", "cd34", lost...), control)
+		if r.Equal || len(r.Calls) != 1 || len(r.Calls[0].Fields) != 1 || r.Calls[0].Fields[0].Path != "idempotency_key" {
+			t.Fatalf("%v lost one: equal %v, %+v, noise %v", keys, r.Equal, r.Calls, r.Noise)
+		}
+	}
+}
+
+func TestOldRecordingAcrossVersionsDoesNotDiffer(t *testing.T) {
+	side := func(name, version, key, quoted string) *Side {
+		s := paidWithKeys(name, key, key)
+		for i := range s.Calls {
+			s.Calls[i].APIVersion = version
+		}
+		s.Calls[1].Status = 400
+		s.Calls[1].Response = reusedKeyAnswer(quoted)
+		return s
+	}
+	r := Compare(side("a", "1.0", "", "order-1"), side("b", "2.0", record.KeySent, "[key]"), nil)
+	if out := string(jsonBytes(t, r)); !r.Equal || strings.Contains(out, "order-1") {
+		t.Fatalf("%s", out)
+	}
+	b := side("b", "2.0", record.KeySent, "[key]")
+	b.Calls[1].Request = map[string]any{"amount": "1300"}
+	r = Compare(side("a", "1.0", "", "order-1"), b, nil)
+	if out := string(jsonBytes(t, r)); r.Equal || strings.Contains(out, "order-1") {
+		t.Fatalf("%s", out)
+	}
+}
+
+func reusedKeyAnswer(quoted string) map[string]any {
+	return map[string]any{"error": map[string]any{"type": "idempotency_error",
+		"message": "Keys for idempotent requests can only be used with the same parameters they were first used with. Try using a key other than '" + quoted + "' if you meant to execute a different request."}}
+}
+
+func sidesSavedByTheReleaseBefore() (a, b *Side) {
+	refused := paid(5, "/v1/payment_intents", record.KeySent)
+	refused.Status, refused.Response = 400, reusedKeyAnswer("order-1")
+	changed := paid(1, "/v1/customers", record.KeySent)
+	changed.Request = map[string]any{"amount": "1300"}
+	a = &Side{Name: "a", Calls: []record.Call{paid(1, "/v1/customers", record.KeySent), paid(2, "/v1/charges", record.KeySent), paid(3, "/v1/products", record.KeySent)}}
+	b = &Side{Name: "b", Calls: []record.Call{changed, paid(2, "/v1/products", record.KeySent), paid(3, "/v1/products", record.KeyNotSent),
+		paid(4, "/v1/payment_intents", record.KeySent), refused}}
+	return a, b
+}
+
+func TestReportSavedByTheReleaseBeforeStillMatches(t *testing.T) {
+	saved, err := os.ReadFile("testdata/saved_before_idempotency_keys.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	a, b := sidesSavedByTheReleaseBefore()
+	r := Compare(a, b, nil)
+	if res := expectations(t, string(saved)).Match(r, nil); !res.AsExpected || len(res.Expected) != 5 {
+		t.Fatalf("%d expected, unexpected %v, unmet %v", len(res.Expected), res.Unexpected, res.Unmet)
+	}
+	b.Calls[0].IdempotencyKey = record.KeyNotSent
+	if res := expectations(t, string(saved)).Match(Compare(a, b, nil), nil); res.AsExpected {
+		t.Fatal("a call that was there before lost its key")
+	}
+	if out := string(jsonBytes(t, r)); strings.Contains(out, "order-1") {
+		t.Fatalf("%s", out)
+	}
+}
+
+func TestLostIdempotencyKeyBehindARandomID(t *testing.T) {
+	side := func(name, id, key string) *Side {
+		return &Side{Name: name, Calls: []record.Call{paid(1, "/v1/products/"+id, key)}}
+	}
+	a, c := side("a", "prod_Qa81xZ03kdLp77", record.KeySent), side("c", "prod_Mw29vT64hsRb15", record.KeySent)
+	if r := Compare(a, side("b", "prod_Yk50nC98gfWe42", record.KeySent), c); !r.Equal {
+		t.Fatalf("only the id changed: %+v", r.Calls)
+	}
+	if r := Compare(a, side("b", "prod_Yk50nC98gfWe42", record.KeyNotSent), c); r.Equal {
+		t.Fatal("the key was lost")
+	}
+}
+
+func TestKeyQuotedByAnOldControlHidesNothing(t *testing.T) {
+	refused := func(name string, notes, quoted [2]string) *Side {
+		s := paidWithKeys(name, record.KeySent, record.KeySent)
+		for i := range s.Calls {
+			s.Calls[i].Status = 400
+			s.Calls[i].Request = map[string]any{"amount": fmt.Sprint(i), "note": notes[i]}
+			s.Calls[i].Response = reusedKeyAnswer(quoted[i])
+		}
+		return s
+	}
+	hidden := [2]string{"[key]", "[key]"}
+	a, b := refused("a", [2]string{"2", "1"}, hidden), refused("b", [2]string{"0", "1"}, hidden)
+	for _, quoted := range [][2]string{hidden, {"[key]", "order-1"}} {
+		if r := Compare(a, b, refused("c", [2]string{"1", "2"}, quoted)); r.Equal {
+			t.Errorf("control quoting %v: a changed note went unnoticed, noise %v", quoted, r.Noise)
 		}
 	}
 }

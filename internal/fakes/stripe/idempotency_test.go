@@ -2,6 +2,7 @@ package stripe
 
 import (
 	"encoding/json"
+	"net/http"
 	"strings"
 	"testing"
 
@@ -27,6 +28,24 @@ func TestIdempotencyKeyIsRecordedWithoutItsValue(t *testing.T) {
 	h.callKeyed(key, "POST", "/v1/payment_intents", pay...)
 	h.callKeyed("", "POST", "/v1/payment_intents", pay...)
 
+	for _, sent := range []string{key, ""} {
+		req, err := http.NewRequest("POST", h.srv.URL+"/v1/payment_intents", nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		req.Host = "connect.stripe.com"
+		req.Header.Set("Authorization", "Bearer sk_test_doppel")
+		req.Header.Set("Idempotency-Key", sent)
+		resp, err := http.DefaultClient.Do(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		resp.Body.Close()
+		if resp.StatusCode != 404 {
+			t.Fatalf("the API isn't on connect.stripe.com: %d", resp.StatusCode)
+		}
+	}
+
 	calls, err := h.f.rec.Load()
 	if err != nil {
 		t.Fatal(err)
@@ -41,6 +60,7 @@ func TestIdempotencyKeyIsRecordedWithoutItsValue(t *testing.T) {
 		"POST /v1/payment_intents not sent", "POST /v1/payment_intents sent", "POST /v1/payment_intents sent", "POST /v1/payment_intents not sent",
 		"POST /v1/payment_intents sent", "POST /v1/products sent", "GET /v1/customers ", "DELETE /v1/coupons/none ",
 		"DELETE /v2/core/event_destinations/ed_1 sent", "POST /v1/payment_intents sent", "POST /v1/payment_intents not sent",
+		"POST /v1/payment_intents sent", "POST /v1/payment_intents not sent",
 	}
 	if strings.Join(got, "\n") != strings.Join(want, "\n") {
 		t.Fatalf("recorded:\n%s", strings.Join(got, "\n"))

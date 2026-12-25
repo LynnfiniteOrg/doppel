@@ -4,11 +4,11 @@
 
 ### A lost Stripe idempotency key is a difference
 
-If a version of your app stops sending an `Idempotency-Key` to Stripe, a retry can charge a customer twice. Doppel said "same" to that before. It now records whether each call had a key, never the key itself, and reports the change.
+If a version of your app stops sending an `Idempotency-Key` to Stripe, a retry can charge a customer twice. Doppel said "same" to that before. It now records with each Stripe call whether it had a key, but not the key, and reports the change.
 
 **You may see new differences** if your branch adds or loses keys, also through an SDK upgrade or its retry setting. If you meant it, accept it with `--expect`. Snapshots and recordings from before still work and don't differ because of this.
 
-Save an `--expect` file again if it holds calls to a Stripe resource that your app calls both with and without a key: the calls in it now say which. The same goes for one that quotes a reused key from Stripe's error. See [Lost idempotency keys](fakes/stripe.md#lost-idempotency-keys).
+This by itself doesn't break your `--expect` files. But one saved before this can't notice that a call it approved loses its key, so save it again to have that checked. Only a file that approved a change in Stripe's error about a reused key has to be saved again. See [Lost idempotency keys](fakes/stripe.md#lost-idempotency-keys).
 
 ### The fake Stripe follows your API version
 

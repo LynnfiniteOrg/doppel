@@ -144,13 +144,14 @@ func identicalCall(a, b record.Call) bool {
 }
 
 func (r *Report) compareCalls(a, b, control *Side) {
-	aCalls, bCalls, controlCalls := comparableCalls(a, b, control)
+	aCalls, bCalls, controlCalls, shared := comparableCalls(a, b, control)
 	aSec, bSec := split(aCalls), split(bCalls)
 	var cSec sections
 	if control != nil {
 		cSec = split(controlCalls)
 	}
 	r.Calls = r.compareItems("calls", aSec.calls, bSec.calls, cSec.calls, control != nil, callIdentity)
+	shared.stateOnUnpaired(r.Calls)
 	r.Emails = r.compareItems("emails", aSec.emails, bSec.emails, cSec.emails, control != nil, emailIdentity)
 	r.SMS = r.compareItems("sms", aSec.sms, bSec.sms, cSec.sms, control != nil, smsIdentity)
 	for _, sec := range fakes.Sections() {
@@ -585,7 +586,7 @@ func split(calls []record.Call) sections {
 		}
 		item["headers"] = c.Headers
 		if c.IdempotencyKey != "" {
-			item["idempotency_key"] = c.IdempotencyKey
+			item[keyField] = c.IdempotencyKey
 		}
 		switch {
 		case c.Service == "blocked":

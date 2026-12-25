@@ -1,0 +1,170 @@
+{
+  "stale": "unknown",
+  "a": "a",
+  "b": "b",
+  "equal": false,
+  "setup": [],
+  "database": [],
+  "files": [],
+  "calls": [
+    {
+      "change": "changed",
+      "a": {
+        "headers": null,
+        "kind": "request",
+        "method": "POST",
+        "path": "/v1/customers",
+        "request": {
+          "amount": "1200"
+        },
+        "response": {
+          "object": "x"
+        },
+        "service": "stripe",
+        "status": 200
+      },
+      "b": {
+        "headers": null,
+        "kind": "request",
+        "method": "POST",
+        "path": "/v1/customers",
+        "request": {
+          "amount": "1300"
+        },
+        "response": {
+          "object": "x"
+        },
+        "service": "stripe",
+        "status": 200
+      },
+      "fields": [
+        {
+          "path": "request.amount",
+          "a": "1200",
+          "b": "1300"
+        }
+      ]
+    },
+    {
+      "change": "only_in_a",
+      "a": {
+        "headers": null,
+        "kind": "request",
+        "method": "POST",
+        "path": "/v1/charges",
+        "request": {
+          "amount": "1200"
+        },
+        "response": {
+          "object": "x"
+        },
+        "service": "stripe",
+        "status": 200
+      }
+    },
+    {
+      "change": "only_in_b",
+      "b": {
+        "headers": null,
+        "kind": "request",
+        "method": "POST",
+        "path": "/v1/products",
+        "request": {
+          "amount": "1200"
+        },
+        "response": {
+          "object": "x"
+        },
+        "service": "stripe",
+        "status": 200
+      }
+    },
+    {
+      "change": "only_in_b",
+      "b": {
+        "headers": null,
+        "kind": "request",
+        "method": "POST",
+        "path": "/v1/payment_intents",
+        "request": {
+          "amount": "1200"
+        },
+        "response": {
+          "object": "x"
+        },
+        "service": "stripe",
+        "status": 200
+      }
+    },
+    {
+      "change": "only_in_b",
+      "b": {
+        "headers": null,
+        "kind": "request",
+        "method": "POST",
+        "path": "/v1/payment_intents",
+        "request": {
+          "amount": "1200"
+        },
+        "response": {
+          "error": {
+            "message": "Keys for idempotent requests can only be used with the same parameters they were first used with. Try using a key other than 'order-1' if you meant to execute a different request.",
+            "type": "idempotency_error"
+          }
+        },
+        "service": "stripe",
+        "status": 400
+      }
+    }
+  ],
+  "emails": [],
+  "sms": [],
+  "responses": [],
+  "blocked": [],
+  "noise": [],
+  "warnings": [],
+  "summary": {
+    "total": 5,
+    "counts": {
+      "calls": 5
+    },
+    "top": [
+      {
+        "rank": 1,
+        "priority": "high",
+        "section": "calls",
+        "kind": "added",
+        "target": "stripe request: POST /v1/payment_intents",
+        "count": 2,
+        "text": "2 added calls: stripe request: POST /v1/payment_intents"
+      },
+      {
+        "rank": 2,
+        "priority": "high",
+        "section": "calls",
+        "kind": "missing",
+        "target": "stripe request: POST /v1/charges",
+        "count": 1,
+        "text": "missing stripe request: POST /v1/charges"
+      },
+      {
+        "rank": 3,
+        "priority": "high",
+        "section": "calls",
+        "kind": "added",
+        "target": "stripe request: POST /v1/products",
+        "count": 1,
+        "text": "added stripe request: POST /v1/products"
+      },
+      {
+        "rank": 4,
+        "priority": "medium",
+        "section": "calls",
+        "kind": "changed",
+        "target": "stripe request: POST /v1/customers",
+        "count": 1,
+        "text": "changed stripe request: POST /v1/customers (request.amount)"
+      }
+    ]
+  }
+}
