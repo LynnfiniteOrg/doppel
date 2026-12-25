@@ -110,3 +110,36 @@ func TestGcalCancelledMeetings(t *testing.T) {
 		}
 	}
 }
+
+func TestGcalImportUpdatesTheSeries(t *testing.T) {
+	t.Parallel()
+	does := func(line string) string {
+		return fixtureApp(t, "gcalseries", "series/server.mjs", "// holiday\n", line+"\n")
+	}
+	const (
+		again   = `const { iCalUID } = await api("GET", "/" + series); await api("POST", "/import", { ...hours("Clinic"), iCalUID });`
+		nothing = "// nothing"
+	)
+	e := &env{t: t, b: backend{"sqlite", "doppel.gcalseries.json"}, app: fixtureApp(t, "gcalseries", "series/server.mjs", `await api("DELETE", meeting(id, "09"));`,
+		`for (let d = 10; d < 20; d++) await api("PATCH", meeting(id, d), { summary: "Day " + d });`), store: filepath.Join(t.TempDir(), "store")}
+	e.snapshot("base")
+	quiet, imports := does(nothing), does(again)
+	for range 2 {
+		e.check(0, "--base", imports, "--code", imports, "--control=off")
+		out := e.check(1, "--base", quiet, "--code", imports, "--control=off")
+		if len(out.Diff.Files) != 1 || !strings.HasSuffix(out.Diff.Files[0].Path, "/doppel0000000000000002") {
+			t.Errorf("an import changes the series and none of its meetings: %+v", out.Diff.Files)
+		}
+	}
+}
+
+func TestGcalOffsetIgnoresTheComputersTimeZone(t *testing.T) {
+	t.Parallel()
+	app := fixtureApp(t, "gcalseries", "series/server.mjs", "// holiday\n", `const { id } = await api("POST", "", { summary: "Clinic", start: { dateTime: "2026-03-22T10:00:00+01:00" }, end: { dateTime: "2026-03-22T11:00:00+01:00" }, recurrence: ["RRULE:FREQ=WEEKLY;COUNT=3"] });
+  await api("DELETE", "/" + id + "_20260405T090000Z");`+"\n")
+	for _, zone := range []string{"UTC", "Europe/Paris"} {
+		e := &env{t: t, b: backend{"sqlite", "doppel.gcalseries.json"}, app: app, store: filepath.Join(t.TempDir(), "store"), extras: []string{"TZ=" + zone}}
+		e.snapshot("base")
+		e.check(0, "--code", app, "--control=off")
+	}
+}

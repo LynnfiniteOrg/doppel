@@ -1,6 +1,7 @@
 package gcal
 
 import (
+	"cmp"
 	"encoding/base64"
 	"encoding/json"
 	"fmt"
@@ -383,10 +384,8 @@ func (f *Fake) insert(c *calendar, q url.Values, raw []byte, who caller, importe
 		if uid == "" {
 			return apiError(400, "required", "Missing iCalUID.")
 		}
-		for eid, e := range c.Events {
-			if str(e.R, "iCalUID") == uid && !c.cancelled(e) {
-				id = eid
-			}
+		if known := c.imported(uid); known != "" {
+			id = known
 		}
 	} else if e := c.Events[id]; e != nil {
 		return apiError(409, "duplicate", "The requested identifier already exists.")
@@ -418,6 +417,19 @@ func (f *Fake) insert(c *calendar, q url.Values, raw []byte, who caller, importe
 	c.Events[id] = e
 	f.notifyEvents(c.ID)
 	return jsonReply(200, e.view())
+}
+
+func (c *calendar) imported(uid string) string {
+	oldest := ""
+	for id, e := range c.Events {
+		if str(e.R, "iCalUID") != uid || str(e.R, "recurringEventId") != "" || c.cancelled(e) {
+			continue
+		}
+		if oldest == "" || cmp.Or(cmp.Compare(e.Created, c.Events[oldest].Created), cmp.Compare(id, oldest)) < 0 {
+			oldest = id
+		}
+	}
+	return oldest
 }
 
 func intOf(v any) int {
