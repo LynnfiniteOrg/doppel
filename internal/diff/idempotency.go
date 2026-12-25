@@ -1,6 +1,7 @@
 package diff
 
 import (
+	"fmt"
 	"maps"
 	"slices"
 
@@ -29,18 +30,20 @@ func (s statedKeys) add(calls []record.Call) {
 
 func (s statedKeys) unknown(resource string) bool { return s[resource][""] }
 
-type sharedKeys map[string]string
+type knownKeys struct{ shared, own map[string]string }
 
-func comparableKeys(a, b, control []record.Call) (sides [3][]record.Call, shared sharedKeys) {
+func isStripe(c record.Call) bool { return c.Service == "stripe" }
+
+func comparableKeys(a, b, control []record.Call) (sides [3][]record.Call, known knownKeys) {
 	sides = [3][]record.Call{a, b, control}
 	compared, controls := statedKeys{}, statedKeys{}
 	compared.add(a)
 	compared.add(b)
 	controls.add(control)
-	if len(compared) == 0 && len(controls) == 0 {
-		return sides, nil
+	if !slices.ContainsFunc(sides[:], func(calls []record.Call) bool { return slices.ContainsFunc(calls, isStripe) }) {
+		return sides, known
 	}
-	shared = sharedKeys{}
+	known = knownKeys{shared: map[string]string{}, own: map[string]string{}}
 	differing := map[string]bool{}
 	for resource, stated := range compared {
 		if compared.unknown(resource) {
@@ -55,23 +58,39 @@ func comparableKeys(a, b, control []record.Call) (sides [3][]record.Call, shared
 			continue
 		}
 		for key := range all {
-			shared[resource] = key
+			known.shared[resource] = key
+		}
+	}
+	for change, calls := range map[string][]record.Call{"only_in_a": a, "only_in_b": b} {
+		for _, c := range calls {
+			if !c.TakesIdempotencyKey() || !compared.unknown(resourceWithoutIDs(c)) {
+				continue
+			}
+			request := change + requestKey(c.Method, c.Path, c.Query, c.Request, c.Headers)
+			if key, seen := known.own[request]; seen && key != c.IdempotencyKey {
+				known.own[request] = ""
+			} else {
+				known.own[request] = c.IdempotencyKey
+			}
 		}
 	}
 	for i, calls := range sides {
 		sides[i] = slices.Clone(calls)
 		for j := range sides[i] {
 			c := &sides[i][j]
-			if !c.TakesIdempotencyKey() {
-				continue
-			}
-			if !differing[resourceWithoutIDs(*c)] {
+			if c.TakesIdempotencyKey() && !differing[resourceWithoutIDs(*c)] {
 				c.IdempotencyKey = ""
 			}
-			c.Response = record.HideIdempotencyKey(c.Response)
+			if isStripe(*c) {
+				c.Response = record.HideIdempotencyKey(c.Response)
+			}
 		}
 	}
-	return sides, shared
+	return sides, known
+}
+
+func requestKey(method, path, query, request, headers any) string {
+	return canonical([]any{method, path, query, request, headers})
 }
 
 func itemCall(item map[string]any) record.Call {
@@ -90,23 +109,30 @@ func withoutKey(item map[string]any) map[string]any {
 	return item
 }
 
-func (shared sharedKeys) stateOnUnpaired(items []ItemDiff) {
-	state := func(v any) any {
+func (known knownKeys) stateOnUnpaired(items []ItemDiff) {
+	state := func(change string, v any) any {
 		item, _ := v.(map[string]any)
 		c := itemCall(item)
-		if item[keyField] != nil || !c.TakesIdempotencyKey() || shared[resourceWithoutIDs(c)] == "" {
+		if item[keyField] != nil || !c.TakesIdempotencyKey() {
+			return v
+		}
+		key := known.shared[resourceWithoutIDs(c)]
+		if key == "" {
+			key = known.own[change+requestKey(c.Method, c.Path, item["query"], item["request"], item["headers"])]
+		}
+		if key == "" {
 			return v
 		}
 		item = maps.Clone(item)
-		item[keyField] = shared[resourceWithoutIDs(c)]
+		item[keyField] = key
 		return item
 	}
 	for i := range items {
 		switch items[i].Change {
 		case "only_in_a":
-			items[i].A = state(items[i].A)
+			items[i].A = state(items[i].Change, items[i].A)
 		case "only_in_b":
-			items[i].B = state(items[i].B)
+			items[i].B = state(items[i].Change, items[i].B)
 		}
 	}
 }
@@ -126,21 +152,21 @@ func approvalOf(f Finding) approval {
 	if f.Section != "calls" {
 		return exact
 	}
-	takesKey, statesKey := false, false
+	stripe, statesKey := false, false
 	f.Difference = maps.Clone(f.Difference)
 	for _, side := range []string{"a", "b"} {
 		item := object(f.Difference[side])
-		if !itemCall(item).TakesIdempotencyKey() {
+		if !isStripe(itemCall(item)) {
 			continue
 		}
-		takesKey, statesKey = true, statesKey || item[keyField] != nil
+		stripe, statesKey = true, statesKey || item[keyField] != nil
 		item = withoutKey(item)
 		if item["response"] != nil {
 			item["response"] = record.HideIdempotencyKey(item["response"])
 		}
 		f.Difference[side] = item
 	}
-	if !takesKey {
+	if !stripe {
 		return exact
 	}
 	return approval{key: key, keyless: approvalKey(f), statesKey: statesKey}
@@ -171,4 +197,18 @@ func hideQuotedKeys(v any) any {
 		return out
 	}
 	return v
+}
+
+func validKeyStatement(item map[string]any) error {
+	stated, ok := item[keyField]
+	if !ok {
+		return nil
+	}
+	if !itemCall(item).TakesIdempotencyKey() {
+		return fmt.Errorf("%s applies only to Stripe requests that can have one: POST, and DELETE on /v2", keyField)
+	}
+	if stated != record.KeySent && stated != record.KeyNotSent {
+		return fmt.Errorf("%s must be %q or %q", keyField, record.KeySent, record.KeyNotSent)
+	}
+	return nil
 }

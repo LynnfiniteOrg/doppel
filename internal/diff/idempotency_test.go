@@ -369,3 +369,89 @@ func TestKeyQuotedByAnOldControlHidesNothing(t *testing.T) {
 		}
 	}
 }
+
+func TestHandWrittenRulesCanRequireAnIdempotencyKey(t *testing.T) {
+	rule := func(call, key string) string {
+		return fmt.Sprintf(`{"expect":[{"section":"calls","match":{"change":"only_in_b","a":null,"b":{"service":"stripe","kind":"request",%s,"idempotency_key":%s}}}]}`, call, key)
+	}
+	const pay = `"method":"POST","path":"/v1/payment_intents"`
+	for _, want := range []string{record.KeySent, record.KeyNotSent} {
+		e := expectations(t, rule(pay, fmt.Sprintf("%q", want)))
+		for _, got := range []string{record.KeySent, record.KeyNotSent} {
+			if res := e.Match(Compare(paidWithKeys("a"), paidWithKeys("b", got), nil), nil); res.AsExpected != (want == got) {
+				t.Errorf("requires %q, was %q: %+v", want, got, res)
+			}
+		}
+	}
+	for _, bad := range []string{rule(pay, `"order-1"`), rule(pay, `""`), rule(pay, "null"), rule(pay, "true"),
+		rule(`"method":"GET","path":"/v1/payment_intents"`, `"sent"`), rule(`"method":"DELETE","path":"/v1/customers/cus_1"`, `"sent"`),
+		strings.Replace(rule(pay, `"sent"`), `"stripe"`, `"paypal"`, 1)} {
+		if _, err := ParseExpectations([]byte(bad)); err == nil || !strings.Contains(err.Error(), "idempotency_key") {
+			t.Errorf("%s: %v", bad, err)
+		}
+	}
+}
+
+func TestNewCallStatesItsKeyAgainstAnOldRecording(t *testing.T) {
+	const yes, no = record.KeySent, record.KeyNotSent
+	side := func(name string, keys ...string) *Side {
+		s := paidWithKeys(name, keys...)
+		for i := range s.Calls {
+			s.Calls[i].Request = map[string]any{"amount": fmt.Sprint(100 * (i + 1))}
+			s.Calls[i].Response = map[string]any{"id": fmt.Sprint(name, i)}
+		}
+		return s
+	}
+	twice := func(name string, keys ...string) *Side {
+		s := side(name, keys...)
+		for i := range s.Calls {
+			s.Calls[i].Request = map[string]any{"amount": "100"}
+		}
+		return s
+	}
+	for _, c := range []struct {
+		name            string
+		base, saved, by *Side
+		same            bool
+	}{
+		{"the added call loses its key", side("x", no), side("x", no, yes), side("x", no, no), false},
+		{"the added call loses its key, the other has one", side("x", yes), side("x", yes, yes), side("x", yes, no), false},
+		{"the added call gains a key", side("x", yes), side("x", yes, no), side("x", yes, yes), false},
+		{"unchanged, one key", side("x", no), side("x", no, yes), side("x", no, yes), true},
+		{"unchanged, both keys", side("x", yes), side("x", yes, yes), side("x", yes, yes), true},
+		{"unchanged, the same request with and without a key", twice("x", no), twice("x", no, yes), twice("x", no, yes), true},
+	} {
+		if res := savedReport(t, c.base, c.saved).Match(Compare(fromBeforeKeys(c.base), c.by, nil), nil); res.AsExpected != c.same {
+			t.Errorf("%s: unexpected %v, unmet %v", c.name, res.Unexpected, res.Unmet)
+		}
+	}
+	r := Compare(fromBeforeKeys(side("x", yes)), side("x", no, yes), nil)
+	if len(r.Calls) != 1 || object(r.Calls[0].B)[keyField] != yes {
+		t.Fatalf("only the added call differs, and says its key: %+v", r.Calls)
+	}
+	gone := Compare(side("x", yes, no), fromBeforeKeys(side("x", yes)), nil)
+	if len(gone.Calls) != 1 || object(gone.Calls[0].A)[keyField] != no {
+		t.Fatalf("a call that is gone says its key too: %+v", gone.Calls)
+	}
+}
+
+func TestReusedIdempotencyKeyIsNotShownOnAnyPath(t *testing.T) {
+	side := func(name, quoted string) *Side {
+		s := paidWithKeys(name, "")
+		s.Calls[0].Path, s.Calls[0].Status, s.Calls[0].Response = "/charges", 400, reusedKeyAnswer(quoted)
+		return s
+	}
+	for _, control := range []*Side{nil, side("c", "order-1"), side("c", "[key]")} {
+		if r := Compare(side("a", "order-1"), side("b", "[key]"), control); !r.Equal {
+			t.Fatalf("%s", jsonBytes(t, r))
+		}
+	}
+	added := Compare(paidWithKeys("a"), side("b", "order-1"), nil)
+	now := string(jsonBytes(t, added))
+	if strings.Contains(now, "order-1") {
+		t.Fatalf("%s", now)
+	}
+	if res := expectations(t, strings.ReplaceAll(now, "[key]", "order-1")).Match(added, nil); !res.AsExpected {
+		t.Fatalf("saved before keys were hidden: %+v", res)
+	}
+}

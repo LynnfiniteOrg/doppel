@@ -634,7 +634,10 @@ func (e *Expectation) validateItem(m map[string]any) error {
 				}
 			}
 		} else {
-			if err := onlyKeys(v, "service", "kind", "method", "path", "host", "query", "request", "status", "response", "headers"); err != nil {
+			if err := onlyKeys(v, "service", "kind", "method", "path", "host", "query", "request", "status", "response", "headers", keyField); err != nil {
+				return err
+			}
+			if err := validKeyStatement(v); err != nil {
 				return err
 			}
 			if !nonempty(v, "method") || (e.Section == "blocked" && !nonempty(v, "host")) || (e.Section != "blocked" && !nonempty(v, "path")) {

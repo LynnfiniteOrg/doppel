@@ -99,3 +99,20 @@ func TestIdempotencyKeyIsRecordedBehindASlashTooMany(t *testing.T) {
 		t.Fatalf("the recording has the key: %s", b)
 	}
 }
+
+func TestReusedIdempotencyKeyIsNotRecordedOnAnyPath(t *testing.T) {
+	h := ghostHarness(t, t.TempDir())
+	const key = "order-1-secret-key"
+	h.callKeyed(key, "POST", "/v1/payment_intents", "amount", "100", "currency", "usd")
+	status, _, body := h.callKeyed(key, "POST", "/charges", "amount", "100")
+	if status != 400 || !strings.Contains(body["error"].(map[string]any)["message"].(string), key) {
+		t.Fatalf("%d %v", status, body)
+	}
+	calls, err := h.f.rec.Load()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if b, _ := json.Marshal(calls); strings.Contains(string(b), key) || !strings.Contains(string(b), "'[key]'") {
+		t.Fatalf("%s", b)
+	}
+}

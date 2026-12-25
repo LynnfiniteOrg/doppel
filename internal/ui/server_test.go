@@ -11,12 +11,14 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
 
 	"github.com/LynnfiniteOrg/doppel/internal/diff"
 	"github.com/LynnfiniteOrg/doppel/internal/engine"
+	"github.com/LynnfiniteOrg/doppel/internal/record"
 	"github.com/LynnfiniteOrg/doppel/internal/testutil/symlink"
 )
 
@@ -319,6 +321,44 @@ func TestConfigScenarioAndExpectAPI(t *testing.T) {
 		t.Fatalf("expected 64-bit integer precision preserved in raw output, got %s", bigRaw)
 	}
 	asExpected(map[string]any{"comparison_id": "bigint.json", "raw": bigRaw})
+}
+
+func TestAcceptedStripeCallsKeepTheirIdempotencyKey(t *testing.T) {
+	h := setupTestUI(t)
+	defer h.close(t)
+	compare := func(base, branch []string) *diff.Report {
+		side := func(name string, keys []string) *diff.Side {
+			s := &diff.Side{Name: name}
+			for i, key := range keys {
+				s.Calls = append(s.Calls, record.Call{Seq: i + 1, Service: "stripe", Kind: record.Request, Method: "POST", Path: "/v1/payment_intents", Status: 200,
+					Request: map[string]any{"amount": strconv.Itoa(100 * (i + 1))}, IdempotencyKey: key})
+			}
+			return s
+		}
+		return diff.Compare(side("main", base), side("branch", branch), nil)
+	}
+	const yes, no = record.KeySent, record.KeyNotSent
+	for name, c := range map[string]struct{ accepted, other *diff.Report }{
+		"a new call": {compare(nil, []string{yes}), compare(nil, []string{no})},
+		"a lost key": {compare([]string{yes}, []string{no}), compare([]string{no}, []string{yes})},
+	} {
+		raw, _ := h.expect(t, http.StatusOK, http.MethodPost, "/api/expectations/rules", map[string]any{"report": c.accepted}).data["raw"].(string)
+		if !strings.Contains(raw, "idempotency_key") {
+			t.Fatalf("%s: %s", name, raw)
+		}
+		file := strings.ReplaceAll(name, " ", "-") + ".json"
+		h.expect(t, http.StatusOK, http.MethodPut, "/api/expectations/file", map[string]string{"path": file, "raw": raw})
+		saved, err := os.ReadFile(filepath.Join(h.dir, file))
+		if err != nil {
+			t.Fatal(err)
+		}
+		for report, want := range map[*diff.Report]bool{c.accepted: true, c.other: false} {
+			data := h.expect(t, http.StatusOK, http.MethodPost, "/api/expectations/evaluate", map[string]any{"raw": string(saved), "report": report}).data
+			if ev, _ := data["evaluation"].(map[string]any); data["valid"] != true || ev["as_expected"] != want {
+				t.Fatalf("%s: want as expected %v: %v", name, want, data)
+			}
+		}
+	}
 }
 
 func TestGracefulShutdownWithOpenSSE(t *testing.T) {
