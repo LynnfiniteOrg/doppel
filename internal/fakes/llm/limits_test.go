@@ -55,6 +55,7 @@ func TestSynthesizeRecursiveTypes(t *testing.T) {
 		{"items", `{"type":"array","minItems":2,"items":{"anyOf":[{"$ref":"#"},{"type":"null"}]}}`, `[null,null]`},
 		{"list of itself", `{"type":"object","properties":{"replies":{"type":"array","items":{"$ref":"#"}}},"required":["replies"]}`, `{"replies":[]}`},
 		{"minProperties", `{"type":"object","properties":{"child":{"$ref":"#"},"name":{"type":"string"}},"minProperties":1}`, `{"child":{"name":"name"}}`},
+		{"a type inside itself twice", `{"type":"object","properties":{"a":{"type":"object","properties":{"x":{"$ref":"#"},"y":{"anyOf":[{"$ref":"#"},{"type":"null"}]}},"required":["x","y"]},"z":{"type":"string"}},"minProperties":1}`, `{"a":{"x":{"z":"z"},"y":null}}`},
 		{"ten kinds", `{"$defs":{` + strings.Join(defs, ",") + `},"$ref":"#/$defs/n0"}`, `{"k0":null,"k1":null,"k2":null,"k3":null,"k4":null,"k5":null,"k6":null,"k7":null,"k8":null,"k9":null}`},
 		{"a type within its own subtype", `{"$defs":{"A":{"type":"object","properties":{"name":{"type":"string"}},"required":["name"]}},"allOf":[{"$ref":"#/$defs/A"},{"properties":{"parent":{"anyOf":[{"$ref":"#/$defs/A"},{"type":"null"}]}},"required":["parent"]}]}`, `{"name":"name","parent":{"name":"name"}}`},
 		{"not recursive", `{"$defs":{"A":{"type":"object","properties":{"name":{"type":"string"}},"required":["name"]}},"type":"object","properties":{"a":{"anyOf":[{"$ref":"#/$defs/A"},{"type":"null"}]},"b":{"anyOf":[{"$ref":"#/$defs/A"},{"type":"null"}]}},"required":["a","b"]}`, `{"a":{"name":"name"},"b":{"name":"name"}}`},
@@ -75,6 +76,13 @@ func TestSynthesizeStopsAtItsLimits(t *testing.T) {
 		twice = append(twice, fmt.Sprintf(`"t%d":{"type":"object","properties":{"a":{"$ref":"#/$defs/t%d"},"b":{"$ref":"#/$defs/t%d"}},"required":["a","b"]}`, i, i+1, i+1))
 	}
 	twice = append(twice, `"t28":{"type":"string"}`)
+	var names, patterns []string
+	for i := range 1500 {
+		names = append(names, fmt.Sprintf(`"n%d"`, i))
+		patterns = append(patterns, fmt.Sprintf(`"^p%d$":{}`, i))
+	}
+	costly := `{"type":"object","required":[` + strings.Join(names, ",") + `],"patternProperties":{` + strings.Join(patterns, ",") + `}}`
+	costlyAfterAFailure := `{"anyOf":[{"type":"object","properties":{"a":false},"required":["a"]},{"anyOf":[true,` + costly + `]}]}`
 	for s, want := range map[string]string{
 		`{"$ref":"#"}`:                 "leads only back to itself",
 		`{"$ref":"#","type":"object"}`: "back to itself",
@@ -95,6 +103,7 @@ func TestSynthesizeStopsAtItsLimits(t *testing.T) {
 		`{"$defs":{` + strings.Join(twice, ",") + `},"$ref":"#/$defs/t0"}`:          "than",
 		`{"properties":3,"allOf":[{"properties":[]},{"minProperties":1}]}`:          "",
 		`{"type":"number","minimum":1e308,"multipleOf":1e-300}`:                     "",
+		costlyAfterAFailure: "steps",
 	} {
 		start := time.Now()
 		v, err := Synthesize(schema(t, s), clock)
