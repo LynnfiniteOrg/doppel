@@ -118,6 +118,32 @@ func TestCheckWithADamagedRun(t *testing.T) {
 	}
 }
 
+func TestCheckWithADamagedControlAfterADifference(t *testing.T) {
+	t.Parallel()
+	app := fixtureApp(t, "failures", "", "", "")
+	replaceIn(t, filepath.Join(app, "doppel.failures.json"), `"name": "failures",`, `"name": "failures", "clock_step": "1s",`)
+	replaceIn(t, filepath.Join(app, "failures", "scenario.mjs"), `async good() { await send("/login", "POST"); },`, `async good() {
+    await send("/login", "POST");
+    const fork = process.env.DATABASE_PATH.replace(/[\\/]state[\\/]app\.db$/, "");
+    if (fork.endsWith("-control")) fs.mkdirSync(fork + "/runs/0002");
+  },`)
+	branch := filepath.Join(t.TempDir(), "branch")
+	if err := copyTree(app, branch, "node_modules"); err != nil {
+		t.Fatal(err)
+	}
+	replaceIn(t, filepath.Join(branch, "failures", "server.mjs"), "`token-${logins.size}`", "`ticket-${logins.size}`")
+	e := &env{t: t, b: backend{"sqlite", "doppel.failures.json"}, app: app, store: filepath.Join(t.TempDir(), "store")}
+	e.snapshot("base")
+	out, exit := e.doppel("check", "--code", branch, "--scenario", "good", "--control=auto")
+	var got failedCheckOut
+	if err := json.Unmarshal(out, &got); err != nil || exit != 2 || got.Error.Code != "run_unreadable" || got.Check.Control == nil {
+		t.Fatalf("exit %d: %s", exit, out)
+	}
+	if !strings.Contains(got.Error.Message, "-control can't be compared, because its run 0002 can't be read: run.json is missing") {
+		t.Fatal(got.Error.Message)
+	}
+}
+
 func TestCheckWhoseCallsWereLost(t *testing.T) {
 	t.Parallel()
 	for name, damage := range map[string]string{
