@@ -70,6 +70,19 @@ async function order({ customer, item, qty }) {
   return [201, { id: Number(id), remaining: rl.remaining }];
 }
 
+// The file's name is one part of the address, even with a slash in it.
+async function share({ name }) {
+  const headers = { Authorization: `Bearer ${process.env.QSTASH_TOKEN}` };
+  for (const [path, more] of [
+    [`publish/${PUBLIC}/files/${encodeURIComponent(name)}`, {}],
+    [`schedules/${PUBLIC}/report?page=1`, { "Upstash-Cron": "0 3 * * *", "Upstash-Schedule-Id": "report" }],
+  ]) {
+    const res = await fetch(`${QSTASH}/v2/${path}`, { method: "POST", headers: { ...headers, ...more } });
+    if (!res.ok) throw new Error(`${path}: ${res.status} ${await res.text()}`);
+  }
+  return [201, { shared: name }];
+}
+
 const b64url = (b) => Buffer.from(b).toString("base64url");
 
 // verify checks an Upstash-Signature as @upstash/qstash's Receiver does.
@@ -111,6 +124,8 @@ createServer(async (req, res) => {
     else if (req.method === "GET" && req.url === "/flash") [status, out] = [200, { flash: await redis("GET", "flash") }];
     else if (req.method === "POST" && req.url === "/orders") [status, out] = await order(JSON.parse(body));
     else if (req.method === "POST" && req.url === "/api/fulfil") [status, out] = await fulfil(req, body);
+    else if (req.method === "POST" && req.url === "/files") [status, out] = await share(JSON.parse(body));
+    else if (req.method === "POST" && req.url.startsWith("/files/")) [status, out] = [200, { file: req.url }];
   } catch (e) {
     [status, out] = [500, { error: String(e.message) }];
   }
