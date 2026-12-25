@@ -637,14 +637,14 @@ func (e *Expectation) validateItem(m map[string]any) error {
 			if err := onlyKeys(v, "service", "kind", "method", "path", "host", "query", "request", "status", "response", "headers", keyField); err != nil {
 				return err
 			}
-			if err := validKeyStatement(v); err != nil {
-				return err
-			}
 			if !nonempty(v, "method") || (e.Section == "blocked" && !nonempty(v, "host")) || (e.Section != "blocked" && !nonempty(v, "path")) {
 				return fmt.Errorf("item match needs method and path (host for blocked calls)")
 			}
 			if e.Section == "calls" && (!nonempty(v, "service") || !nonempty(v, "kind")) {
 				return fmt.Errorf("call match needs service and kind")
+			}
+			if err := validKeyStatement(v); err != nil {
+				return err
 			}
 			if v["kind"] == "webhook" && WebhookEvent(v["request"]) == "" {
 				return fmt.Errorf("webhook match needs %s", webhookFieldsText())

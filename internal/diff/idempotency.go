@@ -30,58 +30,107 @@ func (s statedKeys) add(calls []record.Call) {
 
 func (s statedKeys) unknown(resource string) bool { return s[resource][""] }
 
-type knownKeys struct{ shared, own map[string]string }
+type callKey struct{ compared, stated string }
+
+type sideKeys []callKey
+
+func (keys sideKeys) of(calls []int) sideKeys {
+	if keys == nil {
+		return nil
+	}
+	out := make(sideKeys, len(calls))
+	for i, call := range calls {
+		out[i] = keys[call]
+	}
+	return out
+}
+
+func (keys sideKeys) comparedAt(i int) string {
+	if keys == nil {
+		return ""
+	}
+	return keys[i].compared
+}
+
+func sameKeys(a, b sideKeys, n int) bool {
+	for i := range n {
+		if a.comparedAt(i) != b.comparedAt(i) {
+			return false
+		}
+	}
+	return true
+}
+
+func setKeys(es []*entry, keys sideKeys) {
+	for i, k := range keys {
+		e := es[i]
+		e.statedKey = k.stated
+		if k.compared != "" {
+			e.value[keyField], e.leaves[keyField] = k.compared, k.compared
+			e.canon, e.paths = nil, nil
+		}
+	}
+}
+
+func (e *entry) unpaired(shown map[string]any) map[string]any {
+	if e.statedKey == "" || shown[keyField] != nil {
+		return shown
+	}
+	shown = maps.Clone(shown)
+	shown[keyField] = e.statedKey
+	return shown
+}
 
 func isStripe(c record.Call) bool { return c.Service == "stripe" }
 
-func comparableKeys(a, b, control []record.Call) (sides [3][]record.Call, known knownKeys) {
+func takeKeysOff(a, b, control []record.Call) (sides [3][]record.Call, keysA, keysB sideKeys) {
 	sides = [3][]record.Call{a, b, control}
-	compared := statedKeys{}
-	compared.add(a)
-	compared.add(b)
 	if !slices.ContainsFunc(sides[:], func(calls []record.Call) bool { return slices.ContainsFunc(calls, isStripe) }) {
-		return sides, known
+		return sides, nil, nil
 	}
-	known = knownKeys{shared: map[string]string{}, own: map[string]string{}}
-	differing := map[string]bool{}
-	for resource, stated := range compared {
-		if compared.unknown(resource) {
-			continue
-		}
-		if len(stated) > 1 {
-			differing[resource] = true
-			continue
-		}
-		for key := range stated {
-			known.shared[resource] = key
-		}
-	}
-	for change, calls := range map[string][]record.Call{"only_in_a": a, "only_in_b": b} {
-		for _, c := range calls {
-			if !c.TakesIdempotencyKey() || !compared.unknown(resourceWithoutIDs(c)) {
-				continue
-			}
-			request := change + requestIdentity(c.Method, c.Path, c.Query, c.Request, c.Headers)
-			if key, seen := known.own[request]; seen && key != c.IdempotencyKey {
-				known.own[request] = ""
-			} else {
-				known.own[request] = c.IdempotencyKey
-			}
-		}
-	}
+	stated := statedKeys{}
+	stated.add(a)
+	stated.add(b)
 	for i, calls := range sides {
 		sides[i] = slices.Clone(calls)
 		for j := range sides[i] {
 			c := &sides[i][j]
-			if c.TakesIdempotencyKey() && !differing[resourceWithoutIDs(*c)] {
-				c.IdempotencyKey = ""
-			}
+			c.IdempotencyKey = ""
 			if isStripe(*c) {
 				c.Response = record.HideIdempotencyKey(c.Response)
 			}
 		}
 	}
-	return sides, known
+	return sides, stated.keysOf(a), stated.keysOf(b)
+}
+
+func (s statedKeys) keysOf(calls []record.Call) sideKeys {
+	keys, sent := make(sideKeys, len(calls)), map[string]string{}
+	bothWays := map[string]bool{}
+	identity := func(c record.Call) string { return requestIdentity(c.Method, c.Path, c.Query, c.Request, c.Headers) }
+	ownOnly := func(c record.Call) bool { return c.TakesIdempotencyKey() && s.unknown(resourceWithoutIDs(c)) }
+	for _, c := range calls {
+		if ownOnly(c) {
+			request := identity(c)
+			if key, seen := sent[request]; seen && key != c.IdempotencyKey {
+				bothWays[request] = true
+			}
+			sent[request] = c.IdempotencyKey
+		}
+	}
+	for i, c := range calls {
+		switch {
+		case !c.TakesIdempotencyKey():
+		case !ownOnly(c):
+			keys[i].stated = c.IdempotencyKey
+			if len(s[resourceWithoutIDs(c)]) > 1 {
+				keys[i].compared = c.IdempotencyKey
+			}
+		case !bothWays[identity(c)]:
+			keys[i].stated = c.IdempotencyKey
+		}
+	}
+	return keys
 }
 
 func requestIdentity(method, path, query, request, headers any) string {
@@ -102,34 +151,6 @@ func withoutKey(item map[string]any) map[string]any {
 	item = maps.Clone(item)
 	delete(item, keyField)
 	return item
-}
-
-func (known knownKeys) stateOnUnpaired(items []ItemDiff) {
-	state := func(change string, v any) any {
-		item, _ := v.(map[string]any)
-		c := itemCall(item)
-		if item[keyField] != nil || !c.TakesIdempotencyKey() {
-			return v
-		}
-		key := known.shared[resourceWithoutIDs(c)]
-		if key == "" {
-			key = known.own[change+requestIdentity(c.Method, c.Path, item["query"], item["request"], item["headers"])]
-		}
-		if key == "" {
-			return v
-		}
-		item = maps.Clone(item)
-		item[keyField] = key
-		return item
-	}
-	for i := range items {
-		switch items[i].Change {
-		case "only_in_a":
-			items[i].A = state(items[i].Change, items[i].A)
-		case "only_in_b":
-			items[i].B = state(items[i].Change, items[i].B)
-		}
-	}
 }
 
 type approval struct {
@@ -181,6 +202,10 @@ func hideQuotedKeys(v any) any {
 	case map[string]any:
 		out := make(map[string]any, len(v))
 		for k, member := range v {
+			if lines, ok := member.(string); ok && k == "text" {
+				out[k] = record.HideQuotedKeyInLines(lines)
+				continue
+			}
 			out[k] = hideQuotedKeys(member)
 		}
 		return out

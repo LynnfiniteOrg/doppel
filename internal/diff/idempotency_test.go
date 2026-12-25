@@ -3,7 +3,9 @@ package diff
 import (
 	"encoding/json"
 	"fmt"
+	"math/rand"
 	"os"
+	"slices"
 	"strings"
 	"testing"
 
@@ -390,6 +392,24 @@ func TestHandWrittenRulesCanRequireAnIdempotencyKey(t *testing.T) {
 			t.Errorf("%s: %v", bad, err)
 		}
 	}
+	unnamed := strings.Replace(rule(pay, `"sent"`), `"service":"stripe","kind":"request",`, "", 1)
+	if _, err := ParseExpectations([]byte(unnamed)); err == nil || !strings.Contains(err.Error(), "needs service and kind") {
+		t.Errorf("a rule without service and kind should say what it lacks: %v", err)
+	}
+}
+
+func TestStripePathWithoutAResourceIsCompared(t *testing.T) {
+	for _, path := range []string{"/v1", "/v1/", "/v2", "/", ""} {
+		a, b := paidWithKeys("a", record.KeySent, ""), paidWithKeys("b", record.KeyNotSent, "")
+		a.Calls[1].Path, b.Calls[1].Path = path, path
+		if r := Compare(a, b, a); len(r.Calls) != 1 || len(r.Calls[0].Fields) != 1 || r.Calls[0].Fields[0].Path != keyField {
+			t.Errorf("%q: %s", path, jsonBytes(t, r))
+		}
+		b.Calls[1].Status = 404
+		if r := Compare(b, a, nil); len(r.Calls) != 2 {
+			t.Errorf("%q: %s", path, jsonBytes(t, r))
+		}
+	}
 }
 
 func TestNewCallStatesItsKeyAgainstAnOldRecording(t *testing.T) {
@@ -508,5 +528,167 @@ func TestReusedIdempotencyKeyIsNotShownOnAnyPath(t *testing.T) {
 	}
 	if res := expectations(t, strings.ReplaceAll(now, "[key]", "order-1")).Match(added, nil); !res.AsExpected {
 		t.Fatalf("saved before keys were hidden: %+v", res)
+	}
+}
+
+func TestControlKeysDoNotHideAChangedAmount(t *testing.T) {
+	const yes, no = record.KeySent, record.KeyNotSent
+	paying := func(name string, amounts []int, keys ...string) *Side {
+		s := paidWithKeys(name, keys...)
+		for i := range s.Calls {
+			s.Calls[i].Request = map[string]any{"amount": fmt.Sprint(amounts[i])}
+			s.Calls[i].Response = map[string]any{"object": "x"}
+		}
+		return s
+	}
+	a, b := paying("a", []int{200, 100, 100}, yes, no, no), paying("b", []int{100, 100, 100}, yes, no, no)
+	for _, control := range [][]string{{yes, no, no}, {no, yes, no}, {no, no, yes}, {no, no, no}, {"", "", ""}} {
+		if r := Compare(a, b, paying("c", []int{200, 100, 100}, control...)); r.Equal || len(r.Noise) > 0 {
+			t.Fatalf("control %v hides the amount: %s", control, jsonBytes(t, r))
+		}
+	}
+}
+
+func TestKeysOnlyEverAddDifferences(t *testing.T) {
+	r := rand.New(rand.NewSource(121))
+	resources := []string{"/v1/payment_intents", "/v1/payment_intents", "/v1/refunds"}
+	key := func(old bool) string {
+		if old {
+			return ""
+		}
+		return []string{record.KeySent, record.KeyNotSent}[r.Intn(2)]
+	}
+	different, mixed := 0, 0
+	for round := range 4000 {
+		var sides [3]*Side
+		n, oldSide := 1+r.Intn(5), r.Intn(9)
+		follow := r.Intn(2) == 0
+		for s, name := range []string{"a", "b", "c"} {
+			sides[s] = &Side{Name: name}
+			for i := range n {
+				c := paid(i+1, resources[r.Intn(len(resources))], key(s == oldSide))
+				c.Request = map[string]any{"amount": fmt.Sprint(100 * (1 + r.Intn(2)))}
+				c.Response = map[string]any{"object": "x"}
+				if s > 0 && r.Intn(4) > 0 {
+					first := sides[0].Calls[i]
+					c.Path, c.Request = first.Path, first.Request
+				}
+				if s == 1 && follow {
+					c.IdempotencyKey = sides[0].Calls[i].IdempotencyKey
+				}
+				sides[s].Calls = append(sides[s].Calls, c)
+			}
+		}
+		with := Compare(sides[0], sides[1], sides[2])
+		without := Compare(fromBeforeKeys(sides[0]), fromBeforeKeys(sides[1]), fromBeforeKeys(sides[2]))
+		if !slices.Equal(with.Noise, without.Noise) || !slices.Equal(with.Warnings, without.Warnings) {
+			t.Fatalf("round %d: keys change what is noise: %v, without keys %v\n%s", round, with.Noise, without.Noise, jsonBytes(t, sides))
+		}
+		if with.Equal && !without.Equal || follow && with.Equal != without.Equal {
+			t.Fatalf("round %d: same with keys %v, without keys %v\n%s", round, with.Equal, without.Equal, jsonBytes(t, sides))
+		}
+		if !without.Equal {
+			different++
+		}
+		sent, notSent := false, false
+		for _, c := range sides[0].Calls {
+			if c.Path == resources[0] {
+				sent, notSent = sent || c.IdempotencyKey == record.KeySent, notSent || c.IdempotencyKey == record.KeyNotSent
+			}
+		}
+		if follow && sent && notSent && !without.Equal {
+			mixed++
+		}
+	}
+	if different < 1000 || mixed < 200 {
+		t.Fatalf("%d different, %d of them on a resource called with and without a key on both sides: these rounds show too little", different, mixed)
+	}
+}
+
+func TestRemovedCallStatesItsKeyWhereNoiseIsMasked(t *testing.T) {
+	const yes, no = record.KeySent, record.KeyNotSent
+	side := func(name, key, description string) *Side {
+		s := paidWithKeys(name, yes, key)
+		s.Calls[1].Request = map[string]any{"amount": "200", "description": description}
+		return s
+	}
+	old := fromBeforeKeys(paidWithKeys("b", yes))
+	before := Compare(side("a", yes, "x"), old, side("c", yes, "z"))
+	if len(before.Calls) != 1 || object(before.Calls[0].A)[keyField] != yes || !strings.Contains(string(jsonBytes(t, before.Calls)), noiseValue) {
+		t.Fatalf("the removed call: %s", jsonBytes(t, before))
+	}
+	saved := expectations(t, string(jsonBytes(t, before)))
+	if !saved.Match(before, nil).AsExpected || saved.Match(Compare(side("a", no, "x"), old, side("c", no, "z")), nil).AsExpected {
+		t.Fatal("the removed call lost its key and is still as expected")
+	}
+}
+
+func TestUnmetExpectationsHideAReusedKeyInTheLinesOfAChange(t *testing.T) {
+	const quoted = "order-1-secret"
+	side := func(name string, answer map[string]any) *Side {
+		s := paidWithKeys(name, record.KeySent)
+		s.Calls[0].Path, s.Calls[0].Status, s.Calls[0].Response = "/v1/products/x\ny", 400, answer
+		return s
+	}
+	message := "Keys for idempotent requests can only be used for the same endpoint they were first used for ('POST /v1/customers' vs 'POST /v1/products/x\ny'). Try using a key other than '[key]' if you meant to execute a different request."
+	reused := side("a", map[string]any{"error": map[string]any{"type": "idempotency_error", "message": message}})
+	missing := side("b", map[string]any{"error": map[string]any{"type": "idempotency_error", "message": "No such product"}})
+	report := string(jsonBytes(t, Compare(reused, missing, nil)))
+	if !strings.Contains(report, `"text":`) {
+		t.Fatalf("no line diff: %s", report)
+	}
+	unmet := expectations(t, strings.ReplaceAll(report, "[key]", quoted)).Match(Compare(reused, reused, nil), nil)
+	if shown := string(jsonBytes(t, unmet)); len(unmet.Unmet) != 1 || strings.Contains(shown, quoted) || strings.Count(shown, "[key]") < 2 {
+		t.Fatalf("%s", shown)
+	}
+}
+
+func TestLostIdempotencyKeyBesideCallsOfOtherKinds(t *testing.T) {
+	const yes, no = record.KeySent, record.KeyNotSent
+	side := func(name string, keys ...string) *Side {
+		s := paidWithKeys(name, keys...)
+		others := []record.Call{
+			{Service: "app", Kind: "response", Method: "POST", Path: "/pay", Status: 200},
+			{Service: "blocked", Kind: record.Request, Method: "GET", Host: "api.example.com", Path: "/rates"},
+		}
+		s.Calls = append(others, s.Calls...)
+		return s
+	}
+	a, b := side("a", yes, no, no), side("b", no, no, no)
+	for _, control := range []*Side{nil, side("c", no, no, yes)} {
+		r := Compare(a, b, control)
+		if len(r.Calls) != 1 || len(r.Calls[0].Fields) != 1 || r.Calls[0].Fields[0].Path != keyField || r.Calls[0].Fields[0].A != yes {
+			t.Fatalf("%s", jsonBytes(t, r))
+		}
+	}
+	if SidesEqual(a, b) || !SidesEqual(a, side("b", yes, no, no)) {
+		t.Fatal("the quick check must see the lost key, and nothing else")
+	}
+}
+
+func TestTheSameRequestSentBothWaysStatesNoKeyAgainstAnOldRecording(t *testing.T) {
+	const yes, no = record.KeySent, record.KeyNotSent
+	for _, keys := range [][]string{{no, yes}, {yes, no}, {yes, no, yes}, {no, yes, no}, {yes, yes, no}, {no, yes, yes}, {yes, yes}, {no, no, no}} {
+		var want any
+		if !slices.Contains(keys, yes) {
+			want = no
+		} else if !slices.Contains(keys, no) {
+			want = yes
+		}
+		old, now := paidWithKeys("x", ""), paidWithKeys("y", keys...)
+		for change, r := range map[string]*Report{"only_in_b": Compare(old, now, nil), "only_in_a": Compare(now, old, nil)} {
+			if len(r.Calls) != len(keys)-1 {
+				t.Fatalf("%v: %s", keys, jsonBytes(t, r))
+			}
+			for _, d := range r.Calls {
+				item := object(d.B)
+				if change == "only_in_a" {
+					item = object(d.A)
+				}
+				if d.Change != change || item[keyField] != want {
+					t.Fatalf("%v, %s: want key %v: %s", keys, change, want, jsonBytes(t, d))
+				}
+			}
+		}
 	}
 }

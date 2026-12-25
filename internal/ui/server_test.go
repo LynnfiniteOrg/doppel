@@ -347,6 +347,33 @@ func TestAcceptedLostIdempotencyKey(t *testing.T) {
 	}
 }
 
+func TestAcceptedChangeKeepsItsIdempotencyKeyWhereTheControlHasNone(t *testing.T) {
+	const yes, no = record.KeySent, record.KeyNotSent
+	h := setupTestUI(t)
+	defer h.close(t)
+	side := func(name, amount, firstKey, secondKey string) *diff.Side {
+		s := &diff.Side{Name: name}
+		for i, c := range [][2]string{{amount, firstKey}, {"200", secondKey}} {
+			s.Calls = append(s.Calls, record.Call{Seq: i + 1, Service: "stripe", Kind: record.Request, Method: "POST", Path: "/v1/payment_intents", Status: 200,
+				Request: map[string]any{"amount": c[0]}, Response: map[string]any{"object": "x"}, IdempotencyKey: c[1]})
+		}
+		return s
+	}
+	base, control := side("a", "100", yes, no), side("c", "100", no, no)
+	report := diff.Compare(base, side("b", "999", yes, no), control)
+	raw := h.expect(t, http.StatusOK, http.MethodPost, "/api/expectations/rules", map[string]any{"report": report}).data["raw"]
+	h.expect(t, http.StatusOK, http.MethodPut, "/api/expectations/file", map[string]any{"path": "changed.json", "raw": raw})
+	for _, c := range []struct {
+		report *diff.Report
+		want   bool
+	}{{report, true}, {diff.Compare(base, side("b", "999", no, no), control), false}} {
+		data := h.expect(t, http.StatusOK, http.MethodPost, "/api/expectations/evaluate", map[string]any{"raw": raw, "report": c.report}).data
+		if ev, _ := data["evaluation"].(map[string]any); data["valid"] != true || ev["as_expected"] != c.want {
+			t.Fatalf("want as expected %v: %v\nrules: %v", c.want, data, raw)
+		}
+	}
+}
+
 func TestGracefulShutdownWithOpenSSE(t *testing.T) {
 	h := setupTestUI(t)
 	req, err := http.NewRequest(http.MethodGet, h.baseURL+"/api/events", nil)

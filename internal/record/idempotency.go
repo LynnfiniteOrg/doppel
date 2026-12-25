@@ -41,6 +41,12 @@ func HideQuotedKey(message string) string {
 	return quotedKey.ReplaceAllString(message, "${1}[key]${2}")
 }
 
+var quotedKeyInLines = regexp.MustCompile(`(?s)(Try using a key other than ').*?(' if you meant to execute a different request\.)`)
+
+func HideQuotedKeyInLines(text string) string {
+	return quotedKeyInLines.ReplaceAllString(text, "${1}[key]${2}")
+}
+
 func HideIdempotencyKey(response any) any {
 	body, _ := response.(map[string]any)
 	e, _ := body["error"].(map[string]any)

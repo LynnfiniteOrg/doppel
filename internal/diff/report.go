@@ -144,14 +144,13 @@ func identicalCall(a, b record.Call) bool {
 }
 
 func (r *Report) compareCalls(a, b, control *Side) {
-	aCalls, bCalls, controlCalls, known := comparableCalls(a, b, control)
+	aCalls, bCalls, controlCalls, keysA, keysB := comparableCalls(a, b, control)
 	aSec, bSec := split(aCalls), split(bCalls)
 	var cSec sections
 	if control != nil {
 		cSec = split(controlCalls)
 	}
-	r.Calls = r.compareItems("calls", aSec.calls, bSec.calls, cSec.calls, control != nil, callIdentity)
-	known.stateOnUnpaired(r.Calls)
+	r.Calls = r.compareKeyedEntries("calls", itemEntries, aSec.calls, bSec.calls, cSec.calls, control != nil, callIdentity, nil, nil, keysA.of(aSec.callsFrom), keysB.of(bSec.callsFrom))
 	r.Emails = r.compareItems("emails", aSec.emails, bSec.emails, cSec.emails, control != nil, emailIdentity)
 	r.SMS = r.compareItems("sms", aSec.sms, bSec.sms, cSec.sms, control != nil, smsIdentity)
 	for _, sec := range fakes.Sections() {
@@ -566,11 +565,12 @@ func view(ch *Change) *ChangeView {
 type sections struct {
 	calls, emails, sms, responses, blocked []map[string]any
 	extra                                  map[string][]map[string]any
+	callsFrom                              []int
 }
 
 func split(calls []record.Call) sections {
 	var s sections
-	for _, c := range calls {
+	for i, c := range calls {
 		item := make(map[string]any, 7)
 		item["method"] = c.Method
 		item["path"] = c.Path
@@ -585,9 +585,6 @@ func split(calls []record.Call) sections {
 			item["response"] = c.Response
 		}
 		item["headers"] = c.Headers
-		if c.IdempotencyKey != "" {
-			item[keyField] = c.IdempotencyKey
-		}
 		switch {
 		case c.Service == "blocked":
 			item["host"] = c.Host
@@ -603,7 +600,7 @@ func split(calls []record.Call) sections {
 			case !ok:
 				item["service"] = c.Service
 				item["kind"] = c.Kind
-				s.calls = append(s.calls, item)
+				s.calls, s.callsFrom = append(s.calls, item), append(s.callsFrom, i)
 			case section == "":
 			case section == "emails":
 				s.emails = append(s.emails, items...)
@@ -883,13 +880,20 @@ func identicalObject(a, b map[string]any) bool {
 }
 
 func (r *Report) compareEntries(section string, entries func([]map[string]any) []*entry, a, b, c []map[string]any, haveControl bool, identity func(map[string]any) string, spansA, spansB []*record.Span) []ItemDiff {
+	return r.compareKeyedEntries(section, entries, a, b, c, haveControl, identity, spansA, spansB, nil, nil)
+}
+
+func (r *Report) compareKeyedEntries(section string, entries func([]map[string]any) []*entry, a, b, c []map[string]any, haveControl bool, identity func(map[string]any) string, spansA, spansB []*record.Span, keysA, keysB sideKeys) []ItemDiff {
 	learnNoise := haveControl && !slices.EqualFunc(a, c, identicalObject)
 	if !learnNoise {
-		if slices.EqualFunc(a, b, identicalObject) {
+		if slices.EqualFunc(a, b, identicalObject) && sameKeys(keysA, keysB, len(a)) {
 			return []ItemDiff{}
 		}
-		for spansA == nil && len(a) > 0 && len(b) > 0 && identicalObject(a[0], b[0]) {
+		for spansA == nil && len(a) > 0 && len(b) > 0 && identicalObject(a[0], b[0]) && sameKeys(keysA, keysB, 1) {
 			a, b = a[1:], b[1:]
+			if keysA != nil {
+				keysA, keysB = keysA[1:], keysB[1:]
+			}
 		}
 		if len(a) == 0 && len(b) == 0 {
 			return []ItemDiff{}
@@ -907,6 +911,8 @@ func (r *Report) compareEntries(section string, entries func([]map[string]any) [
 	}
 	setSpans(ea, spansA)
 	setSpans(eb, spansB)
+	setKeys(ea, keysA)
+	setKeys(eb, keysB)
 	return r.compareEntrySlices(section, ea, eb, identity)
 }
 
@@ -1014,13 +1020,13 @@ func (r *Report) compareEntrySlices(section string, ea, eb []*entry, identity fu
 				fields := reportedFields(x, y)
 				out = append(out, ItemDiff{Change: "changed", A: omitItem(shown(x, x), fields, "a"), B: omitItem(shown(y, x), fields, "b"), Fields: fields})
 			} else {
-				out = append(out, ItemDiff{Change: "only_in_a", A: shown(x, x)})
+				out = append(out, ItemDiff{Change: "only_in_a", A: x.unpaired(shown(x, x))})
 			}
 			ids[id] = queue
 		}
 		for j, y := range onlyB {
 			if !used[j] {
-				out = append(out, ItemDiff{Change: "only_in_b", B: y.value})
+				out = append(out, ItemDiff{Change: "only_in_b", B: y.unpaired(y.value)})
 			}
 		}
 		onlyA, onlyB = nil, nil

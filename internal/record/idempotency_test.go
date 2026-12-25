@@ -22,6 +22,9 @@ func TestNoteIdempotencyKey(t *testing.T) {
 		{"stripe", Request, "GET", "/v1/customers", secret, ""},
 		{"stripe", Request, "GET", "/v2/core/events", secret, ""},
 		{"stripe", Request, "POST", "/oauth/token", secret, ""},
+		{"stripe", Request, "POST", "/v1", secret, ""},
+		{"stripe", Request, "POST", "/v1/", secret, ""},
+		{"stripe", Request, "POST", "/", secret, ""},
 		{"stripe", Webhook, "POST", "/v1/hook", secret, ""},
 		{"app", Response, "POST", "/v1/payment_intents", secret, ""},
 	} {
