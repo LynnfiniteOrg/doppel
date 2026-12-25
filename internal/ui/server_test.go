@@ -17,6 +17,7 @@ import (
 
 	"github.com/LynnfiniteOrg/doppel/internal/diff"
 	"github.com/LynnfiniteOrg/doppel/internal/engine"
+	"github.com/LynnfiniteOrg/doppel/internal/record"
 	"github.com/LynnfiniteOrg/doppel/internal/testutil/symlink"
 )
 
@@ -319,6 +320,43 @@ func TestConfigScenarioAndExpectAPI(t *testing.T) {
 		t.Fatalf("expected 64-bit integer precision preserved in raw output, got %s", bigRaw)
 	}
 	asExpected(map[string]any{"comparison_id": "bigint.json", "raw": bigRaw})
+}
+
+func TestDashboardAcceptsOneSidedDifferences(t *testing.T) {
+	h := setupTestUI(t)
+	defer h.close(t)
+	full := &diff.Side{Name: "full", Calls: []record.Call{
+		{Seq: 1, Service: "stripe", Kind: record.Request, Method: "POST", Path: "/v1/customers", Status: 200},
+		{Seq: 2, Service: "blocked", Kind: record.Request, Method: "GET", Host: "api.example.com", Path: "/rates"},
+	}}
+	empty := &diff.Side{Name: "empty"}
+	for name, c := range map[string]struct {
+		report  *diff.Report
+		missing string
+	}{"only in the branch": {diff.Compare(empty, full, nil), "a"}, "only in base": {diff.Compare(full, empty, nil), "b"}} {
+		for i, body := range []map[string]any{
+			{"report": c.report},
+			{"report": c.report, "section": "calls", "index": 0},
+			{"report": c.report, "section": "blocked", "index": 0},
+		} {
+			made := h.expect(t, http.StatusOK, http.MethodPost, "/api/expectations/rules", body).data
+			rules, _ := made["rules"].([]any)
+			if want := []int{2, 1, 1}[i]; len(rules) != want {
+				t.Fatalf("%s, %v: %d rules, want %d", name, body["section"], len(rules), want)
+			}
+			for _, rule := range rules {
+				match := rule.(map[string]any)["match"].(map[string]any)
+				if side, ok := match[c.missing]; !ok || side != nil {
+					t.Fatalf("%s: side %s should be null: %v", name, c.missing, match)
+				}
+			}
+			h.expect(t, http.StatusOK, http.MethodPut, "/api/expectations/file", map[string]any{"path": fmt.Sprintf("%s-%d.json", c.missing, i), "raw": made["raw"]})
+			data := h.expect(t, http.StatusOK, http.MethodPost, "/api/expectations/evaluate", map[string]any{"raw": made["raw"], "report": c.report}).data
+			if ev, _ := data["evaluation"].(map[string]any); data["valid"] != true || ev["as_expected"] != (i == 0) {
+				t.Fatalf("%s, %v: %v", name, body["section"], data)
+			}
+		}
+	}
 }
 
 func TestGracefulShutdownWithOpenSSE(t *testing.T) {
