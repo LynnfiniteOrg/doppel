@@ -1466,7 +1466,7 @@ func (e *Expectations) MatchCompared(scenarios []ScenarioReport, selected int) (
 			default:
 				reason = "fewer matching differences than count"
 			}
-			res.Unmet = append(res.Unmet, UnmetExpectation{Expectation: rule.ID, Section: rule.Section, Match: rule.Match, Remaining: rule.Count - n, Reason: reason, Scenario: rule.Scenario})
+			res.Unmet = append(res.Unmet, UnmetExpectation{Expectation: rule.ID, Section: rule.Section, Match: withoutQuotedKeys(rule.Section, rule.Match), Remaining: rule.Count - n, Reason: reason, Scenario: rule.Scenario})
 		}
 	}
 	for i, f := range findings {

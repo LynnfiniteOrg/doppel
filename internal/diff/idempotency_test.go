@@ -287,6 +287,57 @@ func TestReportSavedByTheReleaseBeforeStillMatches(t *testing.T) {
 	}
 }
 
+func TestUnmetExpectationsDoNotShowAReusedKey(t *testing.T) {
+	saved, err := os.ReadFile("testdata/saved_before_idempotency_keys.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	a, b := sidesSavedByTheReleaseBefore()
+	b.Calls = b.Calls[:len(b.Calls)-1]
+	res := expectations(t, string(saved)).Match(Compare(a, b, nil), nil)
+	out := string(jsonBytes(t, res))
+	if res.AsExpected || len(res.Unmet) != 1 || strings.Contains(out, "order-1") || !strings.Contains(out, "a key other than '[key]'") {
+		t.Fatalf("%s", out)
+	}
+
+	a, b = paidWithKeys("a", ""), paidWithKeys("b", "")
+	unchanged := Compare(a, b, nil)
+	a.Calls[0].Status, a.Calls[0].Response = 400, reusedKeyAnswer("order-1")
+	b.Calls[0].Status, b.Calls[0].Response = 400, map[string]any{"error": map[string]any{"type": "idempotency_error", "message": "another"}}
+	before := strings.ReplaceAll(string(jsonBytes(t, Compare(a, b, nil))), "[key]", "order-1")
+	if strings.Count(before, "order-1") != 2 {
+		t.Fatalf("should quote the key in the call and in the field: %s", before)
+	}
+	res = expectations(t, before).Match(unchanged, nil)
+	if out := string(jsonBytes(t, res)); len(res.Unmet) != 1 || strings.Contains(out, "order-1") || strings.Count(out, "[key]") != 2 {
+		t.Fatalf("%s", out)
+	}
+}
+
+func TestLostIdempotencyKeyBehindASlashTooMany(t *testing.T) {
+	for _, path := range []string{"//v1/payment_intents", "///v1/payment_intents/", "/v1/payment_intents/", "//v2/core/accounts"} {
+		side := func(name string, keys ...string) *Side {
+			s := paidWithKeys(name, keys...)
+			for i := range s.Calls {
+				s.Calls[i].Path = path
+			}
+			return s
+		}
+		const yes, no = record.KeySent, record.KeyNotSent
+		if r := Compare(side("a", yes, yes), side("b", yes, yes), nil); !r.Equal {
+			t.Errorf("%s: %+v", path, r.Calls)
+		}
+		if r := Compare(side("a", yes, yes), side("b", yes, no), nil); r.Equal || len(r.Calls) != 1 {
+			t.Errorf("%s: a lost key: %+v", path, r.Calls)
+		}
+		b := side("b", yes)
+		b.Calls = append(b.Calls, paid(2, "/v1/payment_intents", no))
+		if r := Compare(side("a", yes), b, nil); strings.Contains(path, "v1") && !strings.Contains(string(jsonBytes(t, r)), record.KeyNotSent) {
+			t.Errorf("%s isn't the same resource as without the slash: %+v", path, r.Calls)
+		}
+	}
+}
+
 func TestLostIdempotencyKeyBehindARandomID(t *testing.T) {
 	side := func(name, id, key string) *Side {
 		return &Side{Name: name, Calls: []record.Call{paid(1, "/v1/products/"+id, key)}}

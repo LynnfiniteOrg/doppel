@@ -3,7 +3,6 @@ package diff
 import (
 	"maps"
 	"slices"
-	"strings"
 
 	"github.com/LynnfiniteOrg/doppel/internal/record"
 )
@@ -11,8 +10,7 @@ import (
 const keyField = "idempotency_key"
 
 func resourceWithoutIDs(c record.Call) string {
-	parts := strings.SplitN(c.Path, "/", 4)
-	return c.Service + " " + parts[2]
+	return c.Service + " " + c.PathParts()[1]
 }
 
 type statedKeys map[string]map[string]bool
@@ -146,4 +144,31 @@ func approvalOf(f Finding) approval {
 		return exact
 	}
 	return approval{key: key, keyless: approvalKey(f), statesKey: statesKey}
+}
+
+func withoutQuotedKeys(section string, match map[string]any) map[string]any {
+	if section != "calls" {
+		return match
+	}
+	return hideQuotedKeys(match).(map[string]any)
+}
+
+func hideQuotedKeys(v any) any {
+	switch v := v.(type) {
+	case string:
+		return record.HideQuotedKey(v)
+	case map[string]any:
+		out := make(map[string]any, len(v))
+		for k, member := range v {
+			out[k] = hideQuotedKeys(member)
+		}
+		return out
+	case []any:
+		out := make([]any, len(v))
+		for i, item := range v {
+			out[i] = hideQuotedKeys(item)
+		}
+		return out
+	}
+	return v
 }

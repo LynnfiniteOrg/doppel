@@ -69,3 +69,33 @@ func TestIdempotencyKeyIsRecordedWithoutItsValue(t *testing.T) {
 		t.Fatalf("the recording has the key, or not the refusal: %s", b)
 	}
 }
+
+func TestIdempotencyKeyIsRecordedBehindASlashTooMany(t *testing.T) {
+	h := ghostHarness(t, t.TempDir())
+	const key = "order-1-secret-key"
+	pay := []string{"amount", "100", "currency", "usd"}
+	for _, sent := range []string{key, ""} {
+		if status, _, body := h.callKeyed(sent, "POST", "//v1/payment_intents", pay...); status != 200 {
+			t.Fatalf("%d %v", status, body)
+		}
+	}
+	if status, _, body := h.callKeyed(key, "POST", "//v1/payment_intents", "amount", "200", "currency", "usd"); status != 400 {
+		t.Fatalf("%d %v", status, body)
+	}
+	calls, err := h.f.rec.Load()
+	if err != nil {
+		t.Fatal(err)
+	}
+	var got []string
+	for _, c := range calls {
+		if c.Kind == record.Request {
+			got = append(got, c.Path+" "+c.IdempotencyKey)
+		}
+	}
+	if want := "//v1/payment_intents sent, //v1/payment_intents not sent, //v1/payment_intents sent"; strings.Join(got, ", ") != want {
+		t.Fatalf("recorded %q", got)
+	}
+	if b, _ := json.Marshal(calls); strings.Contains(string(b), key) {
+		t.Fatalf("the recording has the key: %s", b)
+	}
+}
