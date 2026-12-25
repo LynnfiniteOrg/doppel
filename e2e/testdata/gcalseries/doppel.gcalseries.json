@@ -1,0 +1,23 @@
+{
+  "name": "series",
+  "state": { "type": "sqlite", "databases": ["series.db"] },
+  "env": {
+    "DATABASE_PATH": "${DOPPEL_SQLITE_PATH}",
+    "GOOGLE_SERVICE_ACCOUNT": "${DOPPEL_FAKE_GCAL_SERVICE_ACCOUNT}"
+  },
+  "snapshot": {
+    "seed": [["node", "--no-warnings", "series/seed.mjs"]]
+  },
+  "app": {
+    "command": ["node", "--experimental-sqlite", "--no-warnings", "series/server.mjs"],
+    "env": { "PORT": "${DOPPEL_PORT}" },
+    "ready": { "path": "/health", "timeout": "30s" }
+  },
+  "scenarios": {
+    "default": {
+      "command": ["node", "--no-warnings", "series/scenario.mjs"],
+      "env": { "APP_URL": "${DOPPEL_APP_URL}" }
+    }
+  },
+  "fakes": { "gcal": { "project_id": "booking-demo", "time_zone": "Europe/London" } }
+}
