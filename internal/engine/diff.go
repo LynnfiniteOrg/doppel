@@ -484,20 +484,26 @@ func loadCalls(run savedRun) ([]record.Call, error) {
 	if err != nil && !missing {
 		return nil, fmt.Errorf("calls.jsonl: %w", err)
 	}
+	if err := checkCallCounts(calls, run.calls); err != nil {
+		if missing {
+			err = errors.New("calls.jsonl is missing")
+		}
+		return nil, err
+	}
+	return calls, nil
+}
+
+func checkCallCounts(calls []record.Call, counted map[string]int) error {
 	found := map[string]int{}
 	for _, c := range calls {
 		found[c.Service]++
 	}
-	for service, made := range run.calls {
-		switch {
-		case found[service] >= made:
-		case missing:
-			return nil, errors.New("calls.jsonl is missing")
-		default:
-			return nil, errors.New("calls.jsonl has fewer calls than run.json counted")
+	for service, made := range counted {
+		if found[service] < made {
+			return errors.New("calls.jsonl has fewer calls than run.json counted")
 		}
 	}
-	return calls, nil
+	return nil
 }
 
 func readTables(path string) ([]state.Table, []byte, error) {

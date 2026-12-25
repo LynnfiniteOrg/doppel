@@ -118,6 +118,44 @@ func TestCheckWithADamagedRun(t *testing.T) {
 	}
 }
 
+func TestCheckWhoseCallsWereLost(t *testing.T) {
+	t.Parallel()
+	for name, damage := range map[string]string{
+		"all lines":      `""`,
+		"the last line":  `log.slice(0, log.trimEnd().lastIndexOf("\n") + 1)`,
+		"half a line":    `log.slice(0, -20)`,
+		"only in branch": `path.includes("-branch") ? "" : log`,
+	} {
+		t.Run(name, func(t *testing.T) {
+			app := fixtureApp(t, "failures", "", "", "")
+			replaceIn(t, filepath.Join(app, "doppel.failures.json"), `"name": "failures",`, `"name": "failures", "clock_step": "1s",`)
+			replaceIn(t, filepath.Join(app, "failures", "scenario.mjs"), `async good() { await send("/login", "POST"); },`, `async good() {
+    await send("/login", "POST");
+    await send("/login", "POST");
+    const path = process.env.DATABASE_PATH.replace(/state[\\/]app\.db$/, "runs/0001/calls.jsonl");
+    let log = "";
+    while (log.split("\n").length < 3) log = fs.readFileSync(path, "utf8");
+    fs.writeFileSync(path, `+damage+`);
+  },`)
+			e := &env{t: t, b: backend{"sqlite", "doppel.failures.json"}, app: app, store: filepath.Join(t.TempDir(), "store")}
+			e.snapshot("base")
+			for _, control := range []string{"--control=off", "--control=always"} {
+				out, exit := e.doppel("check", "--code", app, "--scenario", "good", control)
+				var got failedCheckOut
+				if err := json.Unmarshal(out, &got); err != nil || exit != 2 || got.Error.Code != "run_unreadable" || got.Check.Diff != nil || got.Check.Changed {
+					t.Fatalf("%s: exit %d: %s", control, exit, out)
+				}
+			}
+			for _, format := range []string{"text", "markdown"} {
+				text, message, exit := e.plain("check", "--code", app, "--scenario", "good", "--format", format)
+				if exit != 2 || strings.Contains(strings.ToLower(text), "same behavior") || !strings.Contains(message, "its run 0001 can't be read: calls.jsonl") {
+					t.Fatalf("%s: exit %d: %s%s", format, exit, text, message)
+				}
+			}
+		})
+	}
+}
+
 func (e *env) plain(args ...string) (stdout, stderr string, code int) {
 	e.t.Helper()
 	cmd := exec.Command(bin, append(args, "--config", filepath.Join(e.app, e.b.config), "--store", e.store)...)

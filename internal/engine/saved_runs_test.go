@@ -104,10 +104,10 @@ func damagedReports(t *testing.T, report []byte) map[string][]byte {
 		"an empty object":      []byte("{}"),
 		"a field of bad type":  []byte(strings.Replace(string(report), `"ok": true`, `"ok": "yes"`, 1)),
 		"no outcome":           without("ok"),
-		"no fork":              without("fork"),
-		"no run number":        without("run"),
 		"no start time":        without("started_at"),
 		"no counted calls":     without("calls"),
+		"a count of null":      []byte(strings.Replace(string(report), `"calls": {}`, `"calls": {"app": null}`, 1)),
+		"a count below zero":   []byte(strings.Replace(string(report), `"calls": {}`, `"calls": {"app": -1}`, 1)),
 		"an outcome of null":   []byte(strings.Replace(string(report), `"ok": true`, `"ok": null`, 1)),
 		"another kind of file": []byte(`{"name": "base", "created_at": "2026-01-02T03:04:05Z"}`),
 	}
@@ -165,7 +165,11 @@ func TestUnreadableRunIsNeverCompared(t *testing.T) {
 				if whole, err := p.Diff(ctx, "a", "b", "c"); err != nil || !whole.Equal {
 					t.Fatalf("before the damage: %+v, %v", whole, err)
 				}
-				for name, damaged := range damagedReports(t, report) {
+				own := strings.Replace(string(report), `"fork": "a"`, `"fork": "`+side+`"`, 1)
+				if layout.run == "0002" {
+					own = strings.Replace(own, `"run": 1`, `"run": 2`, 1)
+				}
+				for name, damaged := range damagedReports(t, []byte(own)) {
 					t.Run(name, func(t *testing.T) {
 						reset(t, layout.twoRuns...)
 						writeRunReport(t, filepath.Join(p.forkDir(side), "runs", layout.run), damaged)
@@ -202,6 +206,34 @@ func TestRunReportThatCannotBeOpened(t *testing.T) {
 	}
 	if _, err := p.Diff(t.Context(), "a", "b", ""); !hasCode(err, ErrRunUnreadable) || strings.Contains(err.Error(), "is damaged") || strings.Contains(err.Error(), "is missing") {
 		t.Fatalf("got %v", err)
+	}
+}
+
+func TestReportOfAnotherRunIsNeverCompared(t *testing.T) {
+	p := snapshotForRuns(t)
+	ranFork(t, p, "base", "a")
+	ranFork(t, p, "base", "b")
+	dir := filepath.Join(p.forkDir("b"), "runs", "0001")
+	for name, c := range map[string]struct {
+		fork string
+		run  int
+		ok   bool
+	}{
+		"its own":                     {"b", 1, true},
+		"the name in capital letters": {"B", 1, true},
+		"another fork's":              {"a", 1, false},
+		"no fork":                     {"", 1, false},
+		"another run's":               {"b", 2, false},
+		"no run":                      {"b", 0, false},
+		"a run below zero":            {"b", -1, false},
+	} {
+		if err := writeJSON(filepath.Join(dir, "run.json"), RunResult{Fork: c.fork, Run: c.run, OK: true, Calls: map[string]int{}, StartedAt: time.Now().UTC()}); err != nil {
+			t.Fatal(err)
+		}
+		_, err := p.Diff(t.Context(), "a", "b", "")
+		if c.ok && err != nil || !c.ok && (!hasCode(err, ErrRunUnreadable) || !strings.Contains(err.Error(), "run 0001 can't be read: run.json belongs to another run")) {
+			t.Errorf("%s: %v", name, err)
+		}
 	}
 }
 

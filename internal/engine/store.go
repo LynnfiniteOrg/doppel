@@ -304,12 +304,24 @@ func readRun(dir string) (*RunResult, error) {
 	}
 	var saved struct {
 		RunResult
-		OK *bool `json:"ok"`
+		OK    *bool           `json:"ok"`
+		Calls map[string]*int `json:"calls"`
 	}
-	if json.Unmarshal(report, &saved) != nil || saved.OK == nil || saved.Fork == "" || saved.Run < 1 || saved.StartedAt.IsZero() || saved.Calls == nil {
-		return nil, errors.New("run.json is damaged")
+	damaged := errors.New("run.json is damaged")
+	if json.Unmarshal(report, &saved) != nil || saved.OK == nil || saved.StartedAt.IsZero() || saved.Calls == nil {
+		return nil, damaged
 	}
-	saved.RunResult.OK = *saved.OK
+	number, err := strconv.Atoi(filepath.Base(dir))
+	if fork := filepath.Base(filepath.Dir(filepath.Dir(dir))); err != nil || saved.Run != number || forkKey(saved.Fork) != forkKey(fork) {
+		return nil, errors.New("run.json belongs to another run")
+	}
+	saved.RunResult.OK, saved.RunResult.Calls = *saved.OK, make(map[string]int, len(saved.Calls))
+	for service, made := range saved.Calls {
+		if made == nil || *made < 0 {
+			return nil, damaged
+		}
+		saved.RunResult.Calls[service] = *made
+	}
 	return &saved.RunResult, nil
 }
 
