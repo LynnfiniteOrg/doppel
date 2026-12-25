@@ -10,6 +10,7 @@ import (
 	"strings"
 	"unicode/utf8"
 
+	"github.com/LynnfiniteOrg/doppel/internal/credential"
 	"github.com/LynnfiniteOrg/doppel/internal/diff"
 	"github.com/LynnfiniteOrg/doppel/internal/fakes/fake"
 )
@@ -19,11 +20,7 @@ func compact(v any) string {
 	if err != nil {
 		return fmt.Sprint(v)
 	}
-	s := string(b)
-	if len(s) > 160 {
-		s = s[:157] + "..."
-	}
-	return s
+	return credential.Cut(string(b), 160, false)
 }
 
 func findingLabel(f diff.Finding) string {

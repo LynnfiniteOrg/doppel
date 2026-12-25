@@ -213,6 +213,18 @@ func TestUIEndToEnd(t *testing.T) {
 		t.Fatalf("multi-scenario check job expected identical behavior (done), got: %v", doneChk)
 	}
 
+	call := func(login string) map[string]any {
+		return map[string]any{"service": "http.api", "kind": "request", "method": "POST", "path": "/v1", "status": 200, "response": map[string]any{"token": login}}
+	}
+	report := map[string]any{"a": "base", "b": "branch", "equal": false, "calls": []any{map[string]any{"change": "changed", "a": call("madeUpAna7sQpX3bLm9"), "b": call("madeUpBen4nHc6TyD1f")}}}
+	check := map[string]any{"changed": true, "diff": report, "scenarios": []any{map[string]any{"name": "default", "changed": true, "diff": report}}}
+	for _, body := range []map[string]any{{"report": report}, {"check": check}} {
+		code, copied := uiRequest(t, client, http.MethodPost, baseURL+"/api/markdown", token, body)
+		md, _ := copied["markdown"].(string)
+		if code != http.StatusOK || strings.Contains(md, "madeUp") || !strings.Contains(md, "[token 1]") || !strings.Contains(md, "[token 2]") {
+			t.Fatalf("Copy Markdown must hide logins: %d %v", code, copied)
+		}
+	}
 	e := &env{t: t, b: backends[0], app: dir, store: filepath.Join(t.TempDir(), "store")}
 	e.snapshot("base")
 	noRefund := appCopy(t, "src/server.ts", `await stripe.refunds.create({ payment_intent: String(booking.payment_intent_id) });`, "")

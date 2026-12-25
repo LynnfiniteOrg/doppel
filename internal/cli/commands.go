@@ -131,7 +131,7 @@ func (c *cmd) run(ctx context.Context, args []string) int {
 			return c.fail(err)
 		}
 		if *format == "markdown" {
-			renderRunErrorMarkdown(c.stdout, r, err)
+			hideRun(c.stdout, r, func(w io.Writer, r *engine.RunResult) { renderRunErrorMarkdown(w, r, err) })
 			return ExitError
 		}
 		if !c.g.json {
@@ -139,7 +139,7 @@ func (c *cmd) run(ctx context.Context, args []string) int {
 		}
 		return c.failWith(err, map[string]any{"run": r})
 	}
-	c.print(r, func(w io.Writer) {
+	report := func(w io.Writer, r *engine.RunResult) {
 		if *format == "markdown" {
 			renderRunMarkdown(w, r)
 			return
@@ -176,7 +176,8 @@ func (c *cmd) run(ctx context.Context, args []string) int {
 		}
 		renderCoverageText(w, "  ", r.Coverage)
 		fmt.Fprintf(w, "  logs: %s\n", r.Dir)
-	})
+	}
+	c.print(r, func(w io.Writer) { hideRun(w, r, report) })
 	if !r.OK {
 		return ExitNegative
 	}
@@ -209,9 +210,9 @@ func (c *cmd) diff(ctx context.Context, args []string) int {
 	}
 	c.print(r, func(w io.Writer) {
 		if *format == "markdown" {
-			renderMarkdown(w, r)
+			hideReport(w, r, renderMarkdown)
 		} else {
-			renderDiff(w, r)
+			hideReport(w, r, renderDiff)
 		}
 	})
 	if (r.Expectations != nil && !r.Expectations.AsExpected) || (r.Expectations == nil && !r.Equal) {
@@ -336,9 +337,9 @@ func (c *cmd) check(ctx context.Context, args []string) int {
 	r, err := p.Check(ctx, engine.CheckOptions{Snapshot: *snapshot, Scenarios: scenarios, Parallel: *parallel, Code: *code, Base: *base, Keep: *keep, Expect: expect, AllowStale: *allowStale, Control: string(control), MaxConcurrentRuns: maxRuns, StillClock: stillClockByDefault})
 	report := func(w io.Writer) {
 		if *format == "markdown" {
-			renderCheckMarkdown(w, r)
+			hideCheck(w, r, renderCheckMarkdown)
 		} else {
-			renderCheck(w, r)
+			hideCheck(w, r, renderCheck)
 		}
 	}
 	if err != nil {

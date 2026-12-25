@@ -6,6 +6,7 @@ import (
 	"io"
 	"net/http"
 
+	"github.com/LynnfiniteOrg/doppel/internal/credential"
 	"github.com/LynnfiniteOrg/doppel/internal/diff"
 	"github.com/LynnfiniteOrg/doppel/internal/engine"
 )
@@ -60,7 +61,7 @@ func (a *app) handleMarkdown(w http.ResponseWriter, r *http.Request) error {
 	if a.renderDiffMD != nil {
 		return reply(func(w io.Writer) { a.renderDiffMD(w, rep) })
 	}
-	return reply(func(w io.Writer) { fallbackDiffMarkdown(w, rep) })
+	return reply(func(w io.Writer) { credential.Render(w, rep, nil, fallbackDiffMarkdown) })
 }
 
 func fallbackDiffMarkdown(w io.Writer, r *diff.Report) {

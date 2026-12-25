@@ -4,9 +4,12 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"io"
 	"path/filepath"
 
 	"github.com/LynnfiniteOrg/doppel/internal/dashboard"
+	"github.com/LynnfiniteOrg/doppel/internal/diff"
+	"github.com/LynnfiniteOrg/doppel/internal/engine"
 	"github.com/LynnfiniteOrg/doppel/internal/ui"
 )
 
@@ -35,8 +38,8 @@ func (c *cmd) ui(ctx context.Context, args []string) int {
 		Listen:              *listen,
 		ConfigPath:          filepath.Join(p.Config.Dir, p.ConfigFile),
 		Store:               p.Store,
-		RenderDiffMarkdown:  renderMarkdown,
-		RenderCheckMarkdown: renderCheckMarkdown,
+		RenderDiffMarkdown:  func(w io.Writer, r *diff.Report) { hideReport(w, r, renderMarkdown) },
+		RenderCheckMarkdown: func(w io.Writer, r *engine.CheckResult) { hideCheck(w, r, renderCheckMarkdown) },
 	}, func(s ui.Startup) error { return c.announce(s, s.URL) }))
 }
 
