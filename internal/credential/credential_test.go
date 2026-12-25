@@ -73,6 +73,7 @@ func TestText(t *testing.T) {
 		{`<meta name="csrf-token" content="` + tokenA + `">`, `<meta name="csrf-token" content="[token 1]">`},
 		{`DEBUG {'password': 'hunter2', 'id': 7}`, `DEBUG {'password': '[password 1]', 'id': 7}`},
 		{"client_secret=pi_1_secret_2&x=1", "client_secret=[secret 1]&x=1"},
+		{"clientsecret=abc1 sessiontoken=abc2", "clientsecret=[secret 1] sessiontoken=[token 1]"},
 		{"API_KEY=abc1 X-Api-Key: abc2", "API_KEY=[secret 1] X-Api-Key: [secret 2]"},
 		{`{"apiKey":"k1","secretKey":"k2","aws_secret_access_key":"k3"}`, `{"apiKey":"[secret 1]","secretKey":"[secret 2]","aws_secret_access_key":"[secret 3]"}`},
 		{"password: required", "password: [password 1]"},
