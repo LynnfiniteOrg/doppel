@@ -687,7 +687,8 @@ func TestLostIdempotencyKeyBesideCallsOfOtherKinds(t *testing.T) {
 	a, b := side("a", yes, no, no), side("b", no, no, no)
 	for _, control := range []*Side{nil, side("c", no, no, yes)} {
 		r := Compare(a, b, control)
-		if len(r.Calls) != 1 || len(r.Calls[0].Fields) != 1 || r.Calls[0].Fields[0].Path != keyField || r.Calls[0].Fields[0].A != yes {
+		if len(r.Calls) != 1 || len(r.Calls[0].Fields) != 1 || r.Calls[0].Fields[0].Path != keyField || r.Calls[0].Fields[0].A != yes ||
+			object(object(r.Calls[0].A)["request"])["amount"] != "100" {
 			t.Fatalf("%s", jsonBytes(t, r))
 		}
 	}
