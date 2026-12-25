@@ -323,6 +323,96 @@ func TestConfigScenarioAndExpectAPI(t *testing.T) {
 	asExpected(map[string]any{"comparison_id": "bigint.json", "raw": bigRaw})
 }
 
+func TestAcceptedLostIdempotencyKey(t *testing.T) {
+	h := setupTestUI(t)
+	defer h.close(t)
+	compare := func(base, branch string) *diff.Report {
+		side := func(name, key string) *diff.Side {
+			return &diff.Side{Name: name, Calls: []record.Call{{Seq: 1, Service: "stripe", Kind: record.Request, Method: "POST", Path: "/v1/payment_intents", Status: 200,
+				Request: map[string]any{"amount": "100"}, IdempotencyKey: key}}}
+		}
+		return diff.Compare(side("main", base), side("branch", branch), nil)
+	}
+	lost, gained := compare(record.KeySent, record.KeyNotSent), compare(record.KeyNotSent, record.KeySent)
+	raw := h.expect(t, http.StatusOK, http.MethodPost, "/api/expectations/rules", map[string]any{"report": lost}).data["raw"]
+	h.expect(t, http.StatusOK, http.MethodPut, "/api/expectations/file", map[string]any{"path": "lost-key.json", "raw": raw})
+	saved, err := os.ReadFile(filepath.Join(h.dir, "lost-key.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for report, want := range map[*diff.Report]bool{lost: true, gained: false} {
+		data := h.expect(t, http.StatusOK, http.MethodPost, "/api/expectations/evaluate", map[string]any{"raw": string(saved), "report": report}).data
+		if ev, _ := data["evaluation"].(map[string]any); data["valid"] != true || ev["as_expected"] != want {
+			t.Fatalf("want as expected %v: %v", want, data)
+		}
+	}
+}
+
+func TestAcceptedChangeKeepsItsIdempotencyKeyWhereTheControlHasNone(t *testing.T) {
+	const yes, no = record.KeySent, record.KeyNotSent
+	h := setupTestUI(t)
+	defer h.close(t)
+	side := func(name, amount, firstKey, secondKey string) *diff.Side {
+		s := &diff.Side{Name: name}
+		for i, c := range [][2]string{{amount, firstKey}, {"200", secondKey}} {
+			s.Calls = append(s.Calls, record.Call{Seq: i + 1, Service: "stripe", Kind: record.Request, Method: "POST", Path: "/v1/payment_intents", Status: 200,
+				Request: map[string]any{"amount": c[0]}, Response: map[string]any{"object": "x"}, IdempotencyKey: c[1]})
+		}
+		return s
+	}
+	base, control := side("a", "100", yes, no), side("c", "100", no, no)
+	report := diff.Compare(base, side("b", "999", yes, no), control)
+	raw := h.expect(t, http.StatusOK, http.MethodPost, "/api/expectations/rules", map[string]any{"report": report}).data["raw"]
+	h.expect(t, http.StatusOK, http.MethodPut, "/api/expectations/file", map[string]any{"path": "changed.json", "raw": raw})
+	for _, c := range []struct {
+		report *diff.Report
+		want   bool
+	}{{report, true}, {diff.Compare(base, side("b", "999", no, no), control), false}} {
+		data := h.expect(t, http.StatusOK, http.MethodPost, "/api/expectations/evaluate", map[string]any{"raw": raw, "report": c.report}).data
+		if ev, _ := data["evaluation"].(map[string]any); data["valid"] != true || ev["as_expected"] != c.want {
+			t.Fatalf("want as expected %v: %v\nrules: %v", c.want, data, raw)
+		}
+	}
+}
+
+func TestAcceptedOneSidedCallKeepsItsIdempotencyKey(t *testing.T) {
+	const yes, no = record.KeySent, record.KeyNotSent
+	h := setupTestUI(t)
+	defer h.close(t)
+	side := func(name string, keys ...string) *diff.Side {
+		s := &diff.Side{Name: name}
+		for i, key := range keys {
+			s.Calls = append(s.Calls, record.Call{Seq: i + 1, Service: "stripe", Kind: record.Request, Method: "POST", Path: "/v1/payment_intents", Status: 200,
+				Request: map[string]any{"amount": fmt.Sprint(100 * (i + 1))}, Response: map[string]any{"object": "x"}, IdempotencyKey: key})
+		}
+		return s
+	}
+	for name, c := range map[string]struct {
+		fewer, more, lost []string
+	}{
+		"to a new resource":        {nil, []string{yes}, []string{no}},
+		"beside a call with a key": {[]string{yes}, []string{yes, yes}, []string{yes, no}},
+		"beside a call without":    {[]string{no}, []string{no, yes}, []string{no, no}},
+	} {
+		for _, control := range []*diff.Side{nil, side("c", c.fewer...)} {
+			added := func(keys []string) map[string]any {
+				return map[string]any{"report": diff.Compare(side("a", c.fewer...), side("b", keys...), control)}
+			}
+			_, raw := h.acceptAll(t, added(c.more), 1)
+			if !h.accepts(t, raw, added(c.more)) || h.accepts(t, raw, added(c.lost)) {
+				t.Fatalf("a new call %s, control %v: it should be accepted with its key and not without: %v", name, control != nil, raw)
+			}
+		}
+		removed := func(keys []string) map[string]any {
+			return map[string]any{"report": diff.Compare(side("a", keys...), side("b", c.fewer...), nil)}
+		}
+		_, raw := h.acceptAll(t, removed(c.more), 1)
+		if !h.accepts(t, raw, removed(c.more)) || h.accepts(t, raw, removed(c.lost)) {
+			t.Fatalf("a removed call %s: it should be accepted with its key and not without: %v", name, raw)
+		}
+	}
+}
+
 func TestDashboardAcceptsOneSidedDifferences(t *testing.T) {
 	h := setupTestUI(t)
 	defer h.close(t)

@@ -30,6 +30,7 @@ type entry struct {
 	span      *record.Span
 	turn      int
 	reordered []string
+	statedKey string
 
 	canon     *string
 	leafCanon map[string]string

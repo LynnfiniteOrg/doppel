@@ -169,6 +169,7 @@ func (f *Fake) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		query = record.Form(r.URL.Query())
 	}
 	call := record.Call{Service: "stripe", Kind: record.Request, Method: r.Method, Path: r.URL.Path, Query: query, Request: reqBody}
+	call.NoteIdempotencyKey(r.Header)
 	if auth := r.Header.Get("Authorization"); !strings.HasPrefix(auth, "Bearer ") && !strings.HasPrefix(auth, "Basic ") {
 		call.Status = 401
 		writeJSON(w, 401, object{"error": object{"type": "invalid_request_error", "message": "You did not provide an API key."}})
@@ -213,7 +214,7 @@ func (f *Fake) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 	writeBody(w, status, body)
 	call.Status = status
-	call.Response = record.Body("application/json", body)
+	call.Response = record.HideIdempotencyKey(record.Body("application/json", body))
 	f.noteOnCall(&call, version, warnings, newest)
 	f.rec.Add(call)
 }
