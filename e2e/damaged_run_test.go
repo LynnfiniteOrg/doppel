@@ -1,0 +1,112 @@
+package e2e
+
+import (
+	"encoding/json"
+	"errors"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"strings"
+	"testing"
+)
+
+func TestDamagedRunIsNeverTheSame(t *testing.T) {
+	t.Parallel()
+	e := &env{t: t, b: backend{"sqlite", "doppel.failures.json"}, app: fixtureApp(t, "failures", "", "", ""), store: filepath.Join(t.TempDir(), "store")}
+	e.snapshot("base")
+	reports := map[string]string{}
+	run := func(fork string) {
+		r := e.runScenario(fork, "good")
+		reports[fork] = filepath.Join(r.Dir, "run.json")
+	}
+	for _, fork := range []string{"once", "again", "twice", "both"} {
+		e.fork("base", fork)
+		run(fork)
+	}
+	run("twice")
+	run("both")
+	if d := e.diff("once", "again", "--control", "once"); !d.Equal {
+		t.Fatalf("whole runs: %+v", d)
+	}
+	if d := e.diff("twice", "both"); !d.Equal {
+		t.Fatalf("whole runs: %+v", d)
+	}
+	approved := filepath.Join(t.TempDir(), "approved.json")
+	out, exit := e.doppel("diff", "once", "twice")
+	if exit != 1 {
+		t.Fatalf("one run more: exit %d: %s", exit, out)
+	}
+	if err := os.WriteFile(approved, out, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	whole, err := os.ReadFile(reports["twice"])
+	if err != nil {
+		t.Fatal(err)
+	}
+	for name, damaged := range map[string]string{"empty": "", "cut off": string(whole[:len(whole)/2]), "null": "null"} {
+		if err := os.WriteFile(reports["twice"], []byte(damaged), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		for _, args := range [][]string{
+			{"once", "twice"},
+			{"twice", "once"},
+			{"both", "twice"},
+			{"once", "again", "--control", "twice"},
+			{"once", "twice", "--expect", approved},
+		} {
+			args = append([]string{"diff"}, args...)
+			if v := e.expectError("run_unreadable", args...); !strings.Contains(v.Error.Message, "fork twice ") || !strings.Contains(v.Error.Message, "run 0002 ") {
+				t.Errorf("%s: %v does not name the run: %s", name, args, v.Error.Message)
+			}
+		}
+		for _, format := range []string{"text", "markdown"} {
+			out, message, exit := e.plain("diff", "once", "twice", "--format", format)
+			if exit != 2 || out != "" || !strings.Contains(message, "fork twice can't be compared, because its run 0002 can't be read") {
+				t.Errorf("%s as %s: exit %d: %s%s", name, format, exit, out, message)
+			}
+		}
+	}
+	if err := os.WriteFile(reports["once"], nil, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	e.expectError("run_unreadable", "diff", "once", "again")
+}
+
+func TestCheckWithADamagedRun(t *testing.T) {
+	t.Parallel()
+	app := fixtureApp(t, "failures", "", "", "")
+	replaceIn(t, filepath.Join(app, "doppel.failures.json"), `"name": "failures",`, `"name": "failures", "clock_step": "1s", "run": { "setup": [["node", "--version"]] },`)
+	replaceIn(t, filepath.Join(app, "failures", "scenario.mjs"), `async good() { await send("/login", "POST"); },`, `async good() {
+    await send("/login", "POST");
+    const forks = process.env.DATABASE_PATH.replace(/[^\\/]+[\\/]state[\\/]app\.db$/, "");
+    for (const fork of fs.readdirSync(forks)) {
+      const report = forks + fork + "/runs/0001/run.json";
+      if (fs.existsSync(report)) fs.writeFileSync(report, "");
+    }
+  },`)
+	e := &env{t: t, b: backend{"sqlite", "doppel.failures.json"}, app: app, store: filepath.Join(t.TempDir(), "store")}
+	e.snapshot("base")
+	out, exit := e.doppel("check", "--code", app, "--scenario", "good")
+	var got failedCheckOut
+	if err := json.Unmarshal(out, &got); err != nil || exit != 2 || got.Error.Code != "run_unreadable" || got.Check.Diff != nil {
+		t.Fatalf("exit %d: %s", exit, out)
+	}
+	text, message, exit := e.plain("check", "--code", app, "--scenario", "good", "--control", "--format", "markdown")
+	if exit != 2 || strings.Contains(text, "Same behavior") || !strings.Contains(message, "its run 0001 can't be read") || !strings.Contains(message, "run check again") {
+		t.Fatalf("with a control: exit %d: %s%s", exit, text, message)
+	}
+}
+
+func (e *env) plain(args ...string) (stdout, stderr string, code int) {
+	e.t.Helper()
+	cmd := exec.Command(bin, append(args, "--config", filepath.Join(e.app, e.b.config), "--store", e.store)...)
+	var out, message strings.Builder
+	cmd.Stdout, cmd.Stderr = &out, &message
+	var exit *exec.ExitError
+	if err := cmd.Run(); errors.As(err, &exit) {
+		code = exit.ExitCode()
+	} else if err != nil {
+		e.t.Fatal(err)
+	}
+	return out.String(), message.String(), code
+}

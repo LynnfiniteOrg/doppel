@@ -193,18 +193,12 @@ func (p *Project) withForkReadCached(ctx context.Context, names []string, prepar
 		if err != nil {
 			return err
 		}
-		done, failed, died, _ := p.completedRuns(f.Name)
-		f.Runs, f.FailedRuns = len(done), len(failed)
+		done, runWarnings, err := p.runsToCompare(f, name)
+		if err != nil {
+			return err
+		}
 		forks[i], runDirs[i] = f, done
-		if f.Runs == 0 {
-			return errorf(ErrForkNotRun, "fork %s has no completed run; run it first", name)
-		}
-		if f.FailedRuns > 0 {
-			warnings = append(warnings, fmt.Sprintf("fork %s has %d failed runs: their calls are left out, but any database and file changes they made are included", name, f.FailedRuns))
-		}
-		if died > 0 {
-			warnings = append(warnings, fmt.Sprintf("fork %s: the app died during %d of its runs, so they may be incomplete", name, died))
-		}
+		warnings = append(warnings, runWarnings...)
 		if !snapshotLocks[f.Snapshot] {
 			unlock, err := p.lockSnapshot(ctx, f.Snapshot, false)
 			if err != nil {
