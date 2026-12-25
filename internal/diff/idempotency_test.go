@@ -614,7 +614,7 @@ func TestRemovedCallStatesItsKeyWhereNoiseIsMasked(t *testing.T) {
 	}
 	old := fromBeforeKeys(paidWithKeys("b", yes))
 	before := Compare(side("a", yes, "x"), old, side("c", yes, "z"))
-	if len(before.Calls) != 1 || object(before.Calls[0].A)[keyField] != yes || !strings.Contains(string(jsonBytes(t, before.Calls)), noiseValue) {
+	if len(before.Calls) != 1 || object(before.Calls[0].A)[keyField] != yes || object(object(before.Calls[0].A)["request"])["description"] != noiseValue {
 		t.Fatalf("the removed call: %s", jsonBytes(t, before))
 	}
 	saved := expectations(t, string(jsonBytes(t, before)))
@@ -647,6 +647,9 @@ func TestLostIdempotencyKeyBesideCallsOfOtherKinds(t *testing.T) {
 	const yes, no = record.KeySent, record.KeyNotSent
 	side := func(name string, keys ...string) *Side {
 		s := paidWithKeys(name, keys...)
+		for i := range s.Calls {
+			s.Calls[i].Request = map[string]any{"amount": fmt.Sprint(100 * (i + 1))}
+		}
 		others := []record.Call{
 			{Service: "app", Kind: "response", Method: "POST", Path: "/pay", Status: 200},
 			{Service: "blocked", Kind: record.Request, Method: "GET", Host: "api.example.com", Path: "/rates"},
