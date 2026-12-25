@@ -4,16 +4,20 @@ import (
 	"bufio"
 	"bytes"
 	"encoding/json"
+	"errors"
 	"fmt"
+	"io"
 	"reflect"
 	"strings"
 	"testing"
 )
 
+const testLineLimit = 1 << 20
+
 func readOneByOne(data []byte, entries map[int]largeLine) ([]Call, error) {
 	var calls []Call
 	sc := bufio.NewScanner(bytes.NewReader(data))
-	sc.Buffer(make([]byte, 32<<10), 64<<20)
+	sc.Buffer(make([]byte, 32<<10), testLineLimit)
 	for sc.Scan() {
 		c, err := decodeLine(sc.Bytes(), len(calls)+1, entries)
 		if err != nil {
@@ -45,7 +49,7 @@ func callLog(t testing.TB, n int) []byte {
 
 func readWith(data []byte, entries map[int]largeLine, workers int) ([]Call, error) {
 	sc := bufio.NewScanner(bytes.NewReader(data))
-	sc.Buffer(make([]byte, 32<<10), 64<<20)
+	sc.Buffer(make([]byte, 32<<10), testLineLimit)
 	return decodeLines(sc, entries, workers)
 }
 
@@ -68,7 +72,7 @@ func TestBatchedReadMatchesReadingLineByLine(t *testing.T) {
 		"bad line late":          join(join(lines[:4100]...), []byte("{\"seq\": nope}\n"), join(lines[4100:]...)),
 		"two bad lines":          join(join(lines[:700]...), []byte("[1]\n"), join(lines[700:3000]...), []byte("{\"seq\": nope}\n"), join(lines[3000:]...)),
 		"truncated last line":    log[:len(log)-40],
-		"bad line then too long": join(join(lines[:900]...), []byte("[1]\n"), bytes.Repeat([]byte("x"), 65<<20)),
+		"bad line then too long": join(join(lines[:900]...), []byte("[1]\n"), bytes.Repeat([]byte("x"), testLineLimit+1)),
 	}
 	for name, data := range cases {
 		want, wantErr := readOneByOne(data, nil)
@@ -89,7 +93,7 @@ func TestBatchedReadMatchesReadingLineByLine(t *testing.T) {
 
 func TestBatchedReadKeepsCallsBeforeALineThatIsTooLong(t *testing.T) {
 	log := callLog(t, 2000)
-	data := append(bytes.Clone(log), bytes.Repeat([]byte("x"), 65<<20)...)
+	data := append(bytes.Clone(log), bytes.Repeat([]byte("x"), testLineLimit+1)...)
 	want, wantErr := readOneByOne(data, nil)
 	if wantErr == nil || len(want) != 2000 {
 		t.Fatalf("reference read: %d calls, error %v", len(want), wantErr)
@@ -148,5 +152,31 @@ func BenchmarkReadCallLog(b *testing.B) {
 				}
 			}
 		})
+	}
+}
+
+type endlessLine struct{}
+
+func (endlessLine) Read(p []byte) (int, error) {
+	for i := range p {
+		p[i] = 'x'
+	}
+	return len(p), nil
+}
+
+func TestReadLimitsTheLengthOfALine(t *testing.T) {
+	call := Call{Seq: 1, Service: "queue", Kind: Request, Request: strings.Repeat("x", 5<<20)}
+	line, err := json.Marshal(call)
+	if err != nil {
+		t.Fatal(err)
+	}
+	line = append(line, '\n')
+	if calls, err := Read(bytes.NewReader(line)); err != nil || len(calls) != 1 || !reflect.DeepEqual(calls[0].Request, call.Request) {
+		t.Fatalf("a 5 MiB line, as one pipelined Redis call can write: %d calls, %v", len(calls), err)
+	}
+	const limit = 64 << 20
+	calls, err := Read(io.MultiReader(bytes.NewReader(line), io.LimitReader(endlessLine{}, limit)))
+	if !errors.Is(err, bufio.ErrTooLong) || len(calls) != 1 {
+		t.Fatalf("64 MiB without a line end: %d calls, %v, want the call before it and %v", len(calls), err, bufio.ErrTooLong)
 	}
 }
