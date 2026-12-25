@@ -306,14 +306,16 @@ func TestRunWithoutItsCallsIsNeverCompared(t *testing.T) {
 	for _, fork := range forks {
 		ranFork(t, p, "base", fork)
 	}
-	const fewer = "calls.jsonl has fewer calls than run.json counted"
+	const fewer, noCall = "calls.jsonl has fewer calls than run.json counted", "calls.jsonl has a line that is not a call"
 	damages := map[string]struct{ calls, why string }{
 		"missing":                   {"", "calls.jsonl is missing"},
 		"empty":                     {"", fewer},
 		"without its first call":    {stripe + app, fewer},
 		"without its last call":     {app + stripe, fewer},
 		"another service's call":    {app + app + app, fewer},
-		"a line of null":            {app + stripe + "null\n", fewer},
+		"a line of null":            {app + stripe + "null\n", noCall},
+		"null after all calls":      {whole + "null\n", noCall},
+		"an empty object":           {whole + "{}\n", noCall},
 		"cut in the first line":     {app[:20], "calls.jsonl: "},
 		"cut in the last line":      {whole[:len(whole)-20], "calls.jsonl: "},
 		"cut before the last brace": {whole[:len(whole)-2], "calls.jsonl: "},

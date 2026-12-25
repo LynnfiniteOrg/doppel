@@ -496,6 +496,9 @@ func loadCalls(run savedRun) ([]record.Call, error) {
 func checkCallCounts(calls []record.Call, counted map[string]int) error {
 	found := map[string]int{}
 	for _, c := range calls {
+		if c.Service == "" {
+			return errors.New("calls.jsonl has a line that is not a call")
+		}
 		found[c.Service]++
 	}
 	for service, made := range counted {

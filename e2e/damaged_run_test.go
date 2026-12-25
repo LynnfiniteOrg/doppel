@@ -121,10 +121,13 @@ func TestCheckWithADamagedRun(t *testing.T) {
 func TestCheckWhoseCallsWereLost(t *testing.T) {
 	t.Parallel()
 	for name, damage := range map[string]string{
-		"all lines":      `""`,
-		"the last line":  `log.slice(0, log.trimEnd().lastIndexOf("\n") + 1)`,
-		"half a line":    `log.slice(0, -20)`,
-		"only in branch": `path.includes("-branch") ? "" : log`,
+		"all lines":       `""`,
+		"the last line":   `log.slice(0, log.trimEnd().lastIndexOf("\n") + 1)`,
+		"half a line":     `log.slice(0, -20)`,
+		"an added null":   `log + "null\n"`,
+		"only in base":    `path.includes("-base") ? "" : log`,
+		"only in branch":  `path.includes("-branch") ? "" : log`,
+		"only in control": `path.includes("-control") ? "" : log`,
 	} {
 		t.Run(name, func(t *testing.T) {
 			app := fixtureApp(t, "failures", "", "", "")
@@ -139,11 +142,14 @@ func TestCheckWhoseCallsWereLost(t *testing.T) {
   },`)
 			e := &env{t: t, b: backend{"sqlite", "doppel.failures.json"}, app: app, store: filepath.Join(t.TempDir(), "store")}
 			e.snapshot("base")
-			for _, control := range []string{"--control=off", "--control=always"} {
+			for _, control := range []string{"--control=always", "--control=off"} {
 				out, exit := e.doppel("check", "--code", app, "--scenario", "good", control)
 				var got failedCheckOut
 				if err := json.Unmarshal(out, &got); err != nil || exit != 2 || got.Error.Code != "run_unreadable" || got.Check.Diff != nil || got.Check.Changed {
 					t.Fatalf("%s: exit %d: %s", control, exit, out)
+				}
+				if name == "only in control" {
+					return
 				}
 			}
 			for _, format := range []string{"text", "markdown"} {
