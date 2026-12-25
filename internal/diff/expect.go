@@ -26,7 +26,7 @@ type Expectation struct {
 	Scenario string `json:"scenario,omitempty"`
 	exact    bool
 
-	key string
+	approval approval
 }
 
 var CheckResultFields = []string{"changed", "snapshot", "snapshot_built", "snapshot_rebuilt_reason", "stale", "stale_inputs", "warnings", "base", "branch", "control", "control_mode", "control_changed_outcome", "still_clock", "diff", "summary", "coverage", "expectations", "scenarios", "forks", "kept", "duration_ms", "cost"}
@@ -242,7 +242,7 @@ func (e *Expectations) addSaved(scenario string, findings []Finding) {
 		prefix += scenario + ":"
 	}
 	for i, f := range findings {
-		e.rules = append(e.rules, Expectation{ID: fmt.Sprintf("%s%s:%d", prefix, f.Section, i+1), Section: f.Section, Match: f.Difference, Count: 1, Scenario: scenario, exact: true, key: approvalKey(f)})
+		e.rules = append(e.rules, Expectation{ID: fmt.Sprintf("%s%s:%d", prefix, f.Section, i+1), Section: f.Section, Match: f.Difference, Count: 1, Scenario: scenario, exact: true, approval: approvalOf(f)})
 	}
 }
 
@@ -634,7 +634,7 @@ func (e *Expectation) validateItem(m map[string]any) error {
 				}
 			}
 		} else {
-			if err := onlyKeys(v, "service", "kind", "method", "path", "host", "query", "request", "status", "response", "headers"); err != nil {
+			if err := onlyKeys(v, "service", "kind", "method", "path", "host", "query", "request", "status", "response", "headers", keyField); err != nil {
 				return err
 			}
 			if !nonempty(v, "method") || (e.Section == "blocked" && !nonempty(v, "host")) || (e.Section != "blocked" && !nonempty(v, "path")) {
@@ -642,6 +642,9 @@ func (e *Expectation) validateItem(m map[string]any) error {
 			}
 			if e.Section == "calls" && (!nonempty(v, "service") || !nonempty(v, "kind")) {
 				return fmt.Errorf("call match needs service and kind")
+			}
+			if err := validKeyStatement(v); err != nil {
+				return err
 			}
 			if v["kind"] == "webhook" && WebhookEvent(v["request"]) == "" {
 				return fmt.Errorf("webhook match needs %s", webhookFieldsText())
@@ -1228,12 +1231,12 @@ func subset(want, got any) bool {
 	return canonical(want) == canonical(got)
 }
 
-func (e Expectation) matches(f Finding, key string) bool {
+func (e Expectation) matches(f Finding, found approval) bool {
 	if e.Section != f.Section {
 		return false
 	}
 	if e.exact {
-		return e.key == key
+		return e.approval.covers(found)
 	}
 
 	m := map[string]any{"a": nil, "b": nil}
@@ -1381,7 +1384,7 @@ func (e *Expectations) MatchCompared(scenarios []ScenarioReport, selected int) (
 	}
 	res := &ExpectationResult{Expected: []ExpectedFinding{}, Unexpected: []Finding{}, Unmet: []UnmetExpectation{}}
 	owner := make([]string, len(findings))
-	keys := make([]string, len(findings))
+	approvals := make([]approval, len(findings))
 	indices := make([]int, len(findings))
 	exact := map[string][]int{}
 	byIdentity := map[findingKey][]int{}
@@ -1397,8 +1400,8 @@ func (e *Expectations) MatchCompared(scenarios []ScenarioReport, selected int) (
 	for i, f := range findings {
 		indices[i] = i
 		if needExact {
-			keys[i] = approvalKey(f)
-			exact[keys[i]] = append(exact[keys[i]], i)
+			approvals[i] = approvalOf(f)
+			exact[approvals[i].keyless] = append(exact[approvals[i].keyless], i)
 		}
 		if needed[f.Section] {
 			if k, ok := indexFinding(f.Section, f.Difference); ok {
@@ -1411,7 +1414,7 @@ func (e *Expectations) MatchCompared(scenarios []ScenarioReport, selected int) (
 		var distinct, spans map[string]bool
 		candidates := indices
 		if rule.exact {
-			candidates = exact[rule.key]
+			candidates = exact[rule.approval.keyless]
 		} else if k, ok := indexFinding(rule.Section, rule.Match); ok {
 			candidates = byIdentity[k]
 		}
@@ -1420,7 +1423,7 @@ func (e *Expectations) MatchCompared(scenarios []ScenarioReport, selected int) (
 			if rule.Scenario != "" && rule.Scenario != f.Scenario {
 				continue
 			}
-			if rule.matches(f, keys[i]) {
+			if rule.matches(f, approvals[i]) {
 				fits = append(fits, i)
 				if !rule.exact {
 					if distinct == nil {
@@ -1466,7 +1469,7 @@ func (e *Expectations) MatchCompared(scenarios []ScenarioReport, selected int) (
 			default:
 				reason = "fewer matching differences than count"
 			}
-			res.Unmet = append(res.Unmet, UnmetExpectation{Expectation: rule.ID, Section: rule.Section, Match: rule.Match, Remaining: rule.Count - n, Reason: reason, Scenario: rule.Scenario})
+			res.Unmet = append(res.Unmet, UnmetExpectation{Expectation: rule.ID, Section: rule.Section, Match: withoutQuotedKeys(rule.Section, rule.Match), Remaining: rule.Count - n, Reason: reason, Scenario: rule.Scenario})
 		}
 	}
 	for i, f := range findings {

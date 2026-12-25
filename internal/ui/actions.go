@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"maps"
 	"net/http"
 	"net/url"
 	"os"
@@ -792,7 +793,9 @@ func (a *app) handleExpectRules(w http.ResponseWriter, r *http.Request) error {
 				id = fmt.Sprintf("%s-%d", f.Section, n)
 			}
 			used[id] = true
-			out = append(out, diff.Expectation{ID: id, Section: f.Section, Match: f.Difference, Scenario: scName})
+			match := map[string]any{"a": nil, "b": nil}
+			maps.Copy(match, f.Difference)
+			out = append(out, diff.Expectation{ID: id, Section: f.Section, Match: match, Scenario: scName})
 		}
 		return out
 	}

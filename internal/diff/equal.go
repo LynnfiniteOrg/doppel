@@ -145,9 +145,9 @@ func callsEqual(a, b *Side) bool {
 	if slices.EqualFunc(a.Calls, b.Calls, identicalCall) {
 		return true
 	}
-	aCalls, bCalls, _ := comparableCalls(a, b, nil)
+	aCalls, bCalls, _, keysA, keysB := comparableCalls(a, b, nil)
 	aSec, bSec := split(aCalls), split(bCalls)
-	if !itemsEqual(aSec.calls, bSec.calls) ||
+	if !itemsEqual(aSec.calls, bSec.calls) || !sameKeys(keysA.of(aSec.callsFrom), keysB.of(bSec.callsFrom), len(aSec.calls)) ||
 		!itemsEqual(aSec.emails, bSec.emails) ||
 		!itemsEqual(aSec.sms, bSec.sms) ||
 		!itemsEqual(aSec.responses, bSec.responses) && len(new(Report).compareResponses(aSec.responses, bSec.responses, nil, a.Calls, b.Calls, nil, false)) > 0 ||
