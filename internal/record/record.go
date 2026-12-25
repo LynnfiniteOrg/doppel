@@ -6,6 +6,7 @@ import (
 	"crypto/sha256"
 	"encoding/base64"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"maps"
@@ -399,6 +400,9 @@ func decodeLine(line []byte, seq int, entries map[int]largeLine) (Call, error) {
 	var c Call
 	if err := dec.Decode(&c); err != nil {
 		return Call{}, err
+	}
+	if _, err := dec.Token(); err != io.EOF {
+		return Call{}, errors.New("more than one value on a line")
 	}
 	if reuse {
 		c.Response = idx.text

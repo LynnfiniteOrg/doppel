@@ -260,8 +260,13 @@ func (p *Project) runDirs(fork string) ([]string, error) {
 	return dirs, nil
 }
 
+type savedRun struct {
+	dir   string
+	calls map[string]int
+}
+
 type savedRuns struct {
-	done       []string
+	done       []savedRun
 	failed     int
 	died       int
 	unreadable error
@@ -275,13 +280,13 @@ func (p *Project) savedRuns(fork string) (runs savedRuns, err error) {
 	for _, dir := range dirs {
 		r, err := readRun(dir)
 		if err != nil && runs.unreadable == nil {
-			runs.unreadable = fmt.Errorf("run %s can't be read: %w", filepath.Base(dir), err)
+			runs.unreadable = unreadableRun(fork, dir, err)
 		}
 		if err != nil || r.Error != "" {
 			runs.failed++
 			continue
 		}
-		runs.done = append(runs.done, dir)
+		runs.done = append(runs.done, savedRun{dir, r.Calls})
 		if r.AppExited {
 			runs.died++
 		}
@@ -301,21 +306,25 @@ func readRun(dir string) (*RunResult, error) {
 		RunResult
 		OK *bool `json:"ok"`
 	}
-	if json.Unmarshal(report, &saved) != nil || saved.OK == nil || saved.Fork == "" || saved.Run < 1 || saved.StartedAt.IsZero() {
+	if json.Unmarshal(report, &saved) != nil || saved.OK == nil || saved.Fork == "" || saved.Run < 1 || saved.StartedAt.IsZero() || saved.Calls == nil {
 		return nil, errors.New("run.json is damaged")
 	}
 	saved.RunResult.OK = *saved.OK
 	return &saved.RunResult, nil
 }
 
-func (p *Project) runsToCompare(f *ForkMeta, name string) (done, warnings []string, err error) {
+func unreadableRun(fork, dir string, why error) error {
+	return errorf(ErrRunUnreadable, "fork %s can't be compared, because its run %s can't be read: %v. Make a new fork, repeat the runs there and compare that one. If check made this fork, run check again.", fork, filepath.Base(dir), why)
+}
+
+func (p *Project) runsToCompare(f *ForkMeta, name string) (done []savedRun, warnings []string, err error) {
 	runs, err := p.savedRuns(f.Name)
 	if err != nil {
 		return nil, nil, err
 	}
 	f.Runs, f.FailedRuns = len(runs.done), runs.failed
 	if runs.unreadable != nil {
-		return nil, nil, errorf(ErrRunUnreadable, "fork %s can't be compared, because its %v. Make a new fork, repeat the runs there and compare that one. If check made this fork, run check again.", name, runs.unreadable)
+		return nil, nil, runs.unreadable
 	}
 	if f.Runs == 0 {
 		return nil, nil, errorf(ErrForkNotRun, "fork %s has no completed run; run it first", name)

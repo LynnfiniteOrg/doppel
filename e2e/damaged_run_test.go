@@ -66,6 +66,27 @@ func TestDamagedRunIsNeverTheSame(t *testing.T) {
 			}
 		}
 	}
+	if err := os.WriteFile(reports["twice"], whole, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	calls := filepath.Join(filepath.Dir(reports["twice"]), "calls.jsonl")
+	recorded, err := os.ReadFile(calls)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, damaged := range [][]byte{recorded[:len(recorded)/2], {}, nil} {
+		if err := os.Remove(calls); err != nil {
+			t.Fatal(err)
+		}
+		if damaged != nil {
+			if err := os.WriteFile(calls, damaged, 0o644); err != nil {
+				t.Fatal(err)
+			}
+		}
+		if v := e.expectError("run_unreadable", "diff", "once", "twice"); !strings.Contains(v.Error.Message, "fork twice can't be compared, because its run 0002 can't be read: calls.jsonl") {
+			t.Errorf("%d bytes of calls: %s", len(damaged), v.Error.Message)
+		}
+	}
 	if err := os.WriteFile(reports["once"], nil, 0o644); err != nil {
 		t.Fatal(err)
 	}

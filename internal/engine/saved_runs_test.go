@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -106,6 +107,7 @@ func damagedReports(t *testing.T, report []byte) map[string][]byte {
 		"no fork":              without("fork"),
 		"no run number":        without("run"),
 		"no start time":        without("started_at"),
+		"no counted calls":     without("calls"),
 		"an outcome of null":   []byte(strings.Replace(string(report), `"ok": true`, `"ok": null`, 1)),
 		"another kind of file": []byte(`{"name": "base", "created_at": "2026-01-02T03:04:05Z"}`),
 	}
@@ -230,8 +232,135 @@ func TestUnreadableControlRunIsNeverReused(t *testing.T) {
 	}
 	addRun(t, p, "c")
 	writeRunReport(t, filepath.Join(p.forkDir("c"), "runs", "0002"), nil)
-	if _, err := p.compareCheckControl(ctx, cached, "a", "b", "c", nil, nil, cache); !hasCode(err, ErrRunUnreadable) || !strings.Contains(err.Error(), "fork c ") {
-		t.Fatalf("got %v", err)
+	refused := func(what string) {
+		t.Helper()
+		if _, err := p.compareCheckControl(ctx, cached, "a", "b", "c", nil, nil, cache); !hasCode(err, ErrRunUnreadable) || !strings.Contains(err.Error(), "fork c ") || !strings.Contains(err.Error(), "run 0002 ") {
+			t.Fatalf("%s: got %v", what, err)
+		}
+	}
+	refused("no report")
+	writeRunReport(t, filepath.Join(p.forkDir("c"), "runs", "0002"), []byte(`{"fork":"c","run":2,"ok":true,"calls":{"app":1},"started_at":"2026-01-02T03:04:05Z"}`))
+	refused("no calls")
+}
+
+func TestRunWithoutItsCallsIsNeverCompared(t *testing.T) {
+	p := snapshotForRuns(t)
+	ctx := t.Context()
+	forks := []string{"a", "b", "c"}
+	app := `{"seq":1,"service":"app","kind":"response","method":"GET","path":"/","status":200}` + "\n"
+	stripe := `{"seq":2,"service":"stripe","kind":"request","method":"POST","path":"/v1/refunds"}` + "\n"
+	whole := app + stripe + app
+	setup := func(t *testing.T, twoRuns ...string) {
+		t.Helper()
+		for _, fork := range forks {
+			dir := filepath.Join(p.forkDir(fork), "runs", "0001")
+			writeRunReport(t, dir, []byte(`{"fork":"`+fork+`","run": 1,"ok":true,"calls":{"app":2,"stripe":1},"started_at":"2026-01-02T03:04:05Z"}`))
+			second := filepath.Join(filepath.Dir(dir), "0002")
+			if err := os.RemoveAll(second); err != nil {
+				t.Fatal(err)
+			}
+			dirs := []string{dir}
+			if slices.Contains(twoRuns, fork) {
+				addRun(t, p, fork)
+				dirs = append(dirs, second)
+			}
+			for _, dir := range dirs {
+				if err := os.WriteFile(filepath.Join(dir, "calls.jsonl"), []byte(whole), 0o644); err != nil {
+					t.Fatal(err)
+				}
+			}
+		}
+	}
+	for _, fork := range forks {
+		ranFork(t, p, "base", fork)
+	}
+	const fewer = "calls.jsonl has fewer calls than run.json counted"
+	damages := map[string]struct{ calls, why string }{
+		"missing":                   {"", "calls.jsonl is missing"},
+		"empty":                     {"", fewer},
+		"without its first call":    {stripe + app, fewer},
+		"without its last call":     {app + stripe, fewer},
+		"another service's call":    {app + app + app, fewer},
+		"a line of null":            {app + stripe + "null\n", fewer},
+		"cut in the first line":     {app[:20], "calls.jsonl: "},
+		"cut in the last line":      {whole[:len(whole)-20], "calls.jsonl: "},
+		"cut before the last brace": {whole[:len(whole)-2], "calls.jsonl: "},
+		"a line that is not JSON":   {app + "lost\n" + stripe + app, "calls.jsonl: "},
+		"a list on a line":          {whole + "[]\n", "calls.jsonl: "},
+		"an empty line":             {app + "\n" + stripe + app, "calls.jsonl: "},
+		"more after a call":         {app + stripe + strings.TrimSpace(app) + "}\n", "calls.jsonl: "},
+		"two calls on a line":       {strings.Replace(whole, "\n", "", 1), "calls.jsonl: "},
+		"filled with zeros":         {string(make([]byte, len(whole))), "calls.jsonl: "},
+	}
+	for _, side := range forks {
+		for _, layout := range []struct {
+			name    string
+			twoRuns []string
+			run     string
+		}{
+			{"one run more", []string{side}, "0002"},
+			{"first of two", []string{side}, "0001"},
+			{"equal numbers", forks, "0002"},
+			{"only run", nil, "0001"},
+		} {
+			t.Run(side+"/"+layout.name, func(t *testing.T) {
+				setup(t, layout.twoRuns...)
+				if _, err := p.Diff(ctx, "a", "b", "c"); err != nil {
+					t.Fatalf("before the damage: %v", err)
+				}
+				path := filepath.Join(p.forkDir(side), "runs", layout.run, "calls.jsonl")
+				for name, damage := range damages {
+					t.Run(name, func(t *testing.T) {
+						if err := os.WriteFile(path, []byte(damage.calls), 0o644); err != nil {
+							t.Fatal(err)
+						}
+						if name == "missing" {
+							if err := os.Remove(path); err != nil {
+								t.Fatal(err)
+							}
+						}
+						_, err := p.Diff(ctx, "a", "b", "c")
+						if want := "fork " + side + " can't be compared, because its run " + layout.run + " can't be read: " + damage.why; !hasCode(err, ErrRunUnreadable) || !strings.Contains(err.Error(), want) {
+							t.Fatalf("got %v, want %q", err, want)
+						}
+					})
+				}
+			})
+		}
+	}
+	for name, calls := range map[string]string{"no line end": strings.TrimSpace(whole), "a call after the count": whole + app, "windows line ends": strings.ReplaceAll(whole, "\n", "\r\n")} {
+		setup(t)
+		if err := os.WriteFile(filepath.Join(p.forkDir("b"), "runs", "0001", "calls.jsonl"), []byte(calls), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := p.Diff(ctx, "a", "b", ""); err != nil {
+			t.Errorf("%s: %v", name, err)
+		}
+	}
+}
+
+func TestRunThatMadeNoCallsStaysComparable(t *testing.T) {
+	p := snapshotForRuns(t)
+	for _, fork := range []string{"a", "b"} {
+		ranFork(t, p, "base", fork)
+	}
+	dir := filepath.Join(p.forkDir("b"), "runs", "0001")
+	for _, counts := range []string{"{}", `{"app":0}`} {
+		writeRunReport(t, dir, []byte(`{"fork":"b","run":1,"ok":true,"calls":`+counts+`,"started_at":"2026-01-02T03:04:05Z"}`))
+		for _, file := range []bool{false, true} {
+			path := filepath.Join(dir, "calls.jsonl")
+			if err := os.RemoveAll(path); err != nil {
+				t.Fatal(err)
+			}
+			if file {
+				if err := os.WriteFile(path, nil, 0o644); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if r, err := p.Diff(t.Context(), "a", "b", ""); err != nil || !r.Equal || len(r.Warnings) != 0 {
+				t.Errorf("calls %s, file %t: %+v, %v", counts, file, r, err)
+			}
+		}
 	}
 }
 
@@ -243,12 +372,12 @@ func TestOldAndFailedRunsStayComparable(t *testing.T) {
 	}
 	second := filepath.Join(p.forkDir("b"), "runs", "0002")
 	for name, c := range map[string]struct{ report, warning string }{
-		"the oldest fields only": {`{"fork":"b","run":2,"ok":true,"started_at":"2026-01-02T03:04:05Z"}`, ""},
-		"fields from later":      {`{"fork":"b","run":2,"ok":true,"started_at":"2026-01-02T03:04:05Z","later":{"x":[1]}}`, ""},
-		"space after the end":    {`{"fork":"b","run":2,"ok":true,"started_at":"2026-01-02T03:04:05Z"}` + "\n\n", ""},
-		"a scenario that failed": {`{"fork":"b","run":2,"ok":false,"exit_code":1,"started_at":"2026-01-02T03:04:05Z"}`, "the scenario failed in 1 of its 2 runs"},
-		"an app that died":       {`{"fork":"b","run":2,"ok":false,"app_exited_early":true,"started_at":"2026-01-02T03:04:05Z"}`, "the app died during 1 of its runs"},
-		"a run that broke off":   {`{"fork":"b","run":2,"ok":false,"started_at":"2026-01-02T03:04:05Z","error":"app exited"}`, "fork b has 1 failed runs"},
+		"the oldest fields only": {`{"fork":"b","run":2,"ok":true,"calls":{},"started_at":"2026-01-02T03:04:05Z"}`, ""},
+		"fields from later":      {`{"fork":"b","run":2,"ok":true,"calls":{},"started_at":"2026-01-02T03:04:05Z","later":{"x":[1]}}`, ""},
+		"space after the end":    {`{"fork":"b","run":2,"ok":true,"calls":{},"started_at":"2026-01-02T03:04:05Z"}` + "\n\n", ""},
+		"a scenario that failed": {`{"fork":"b","run":2,"ok":false,"calls":{},"exit_code":1,"started_at":"2026-01-02T03:04:05Z"}`, "the scenario failed in 1 of its 2 runs"},
+		"an app that died":       {`{"fork":"b","run":2,"ok":false,"calls":{},"app_exited_early":true,"started_at":"2026-01-02T03:04:05Z"}`, "the app died during 1 of its runs"},
+		"a run that broke off":   {`{"fork":"b","run":2,"ok":false,"calls":{},"started_at":"2026-01-02T03:04:05Z","error":"app exited"}`, "fork b has 1 failed runs"},
 	} {
 		t.Run(name, func(t *testing.T) {
 			writeRunReport(t, second, []byte(c.report))

@@ -34,7 +34,7 @@ With `--json`, errors emit `{"error":{"code":"...","message":"..."}}` on stdout;
 | `scenario_failed` | `check`: the scenario failed on both sides, so there was no working run to compare. |
 | `control_failed` | `check`: base and branch differed, and the scenario ended differently in the control run, so the differences can't be trusted. |
 | `fork_not_run` | `diff` target fork has no completed run. |
-| `run_unreadable` | A saved run of a compared fork has a missing or damaged `run.json`, for example because doppel was killed during the run. Make a new fork and repeat the runs there. |
+| `run_unreadable` | A saved run of a compared fork has a missing or damaged `run.json`, or its `calls.jsonl` is damaged or lacks calls that `run.json` counted, for example because doppel was killed during the run. Make a new fork and repeat the runs there. |
 | `snapshot_changed` | Original snapshot build of a fork is unavailable. |
 | `snapshot_recovery_failed` | Interrupted snapshot publication failed recovery; manual inspection needed. |
 | `snapshot_busy` | Snapshot or pool warm lock timed out after 10 minutes, or a pool claim lock timed out after 30s. |

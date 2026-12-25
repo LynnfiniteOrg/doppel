@@ -175,7 +175,7 @@ func (p *Project) withForkReadCached(ctx context.Context, names []string, prepar
 		p.touchFork(name)
 	}
 	forks := make([]*ForkMeta, len(names))
-	runDirs := make([][]string, len(names))
+	runs := make([][]savedRun, len(names))
 	snaps := map[string]*SnapshotMeta{}
 	var warnings []string
 	snapshotLocks := map[string]bool{}
@@ -197,7 +197,7 @@ func (p *Project) withForkReadCached(ctx context.Context, names []string, prepar
 		if err != nil {
 			return err
 		}
-		forks[i], runDirs[i] = f, done
+		forks[i], runs[i] = f, done
 		warnings = append(warnings, runWarnings...)
 		if !snapshotLocks[f.Snapshot] {
 			unlock, err := p.lockSnapshot(ctx, f.Snapshot, false)
@@ -290,7 +290,7 @@ func (p *Project) withForkReadCached(ctx context.Context, names []string, prepar
 		} else {
 			read(func() error {
 				var err error
-				side.Calls, err = readCalls(runDirs[i])
+				side.Calls, err = readCalls(f.Name, runs[i])
 				return err
 			})
 		}
@@ -458,16 +458,13 @@ func readFiles(dir string, build bool) (*files.Tree, error) {
 	return t, nil
 }
 
-func readCalls(dirs []string) ([]record.Call, error) {
+func readCalls(fork string, runs []savedRun) ([]record.Call, error) {
 	var all []record.Call
 	finish := 0
-	for _, dir := range dirs {
-		calls, err := record.Load(filepath.Join(dir, "calls.jsonl"))
-		if errors.Is(err, os.ErrNotExist) {
-			continue
-		}
+	for _, run := range runs {
+		calls, err := loadCalls(run)
 		if err != nil {
-			return nil, fmt.Errorf("%s: %w", dir, err)
+			return nil, unreadableRun(fork, run.dir, err)
 		}
 		earlier := finish
 		for _, c := range calls {
@@ -479,6 +476,28 @@ func readCalls(dirs []string) ([]record.Call, error) {
 		all = append(all, calls...)
 	}
 	return all, nil
+}
+
+func loadCalls(run savedRun) ([]record.Call, error) {
+	calls, err := record.Load(filepath.Join(run.dir, "calls.jsonl"))
+	missing := errors.Is(err, os.ErrNotExist)
+	if err != nil && !missing {
+		return nil, fmt.Errorf("calls.jsonl: %w", err)
+	}
+	found := map[string]int{}
+	for _, c := range calls {
+		found[c.Service]++
+	}
+	for service, made := range run.calls {
+		switch {
+		case found[service] >= made:
+		case missing:
+			return nil, errors.New("calls.jsonl is missing")
+		default:
+			return nil, errors.New("calls.jsonl has fewer calls than run.json counted")
+		}
+	}
+	return calls, nil
 }
 
 func readTables(path string) ([]state.Table, []byte, error) {

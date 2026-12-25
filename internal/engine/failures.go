@@ -253,8 +253,8 @@ func (p *Project) failedRunWarnings(forks ...string) []string {
 			continue
 		}
 		failed := 0
-		for _, dir := range runs.done {
-			r, err := readRun(dir)
+		for _, run := range runs.done {
+			r, err := readRun(run.dir)
 			if err != nil {
 				continue
 			}

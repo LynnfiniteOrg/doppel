@@ -228,7 +228,7 @@ func (p *Project) compareWithReusedBaseBranch(ctx context.Context, cached *cache
 	} else {
 		read(func() error {
 			var err error
-			controlSide.Calls, err = readCalls(done)
+			controlSide.Calls, err = readCalls(f.Name, done)
 			return err
 		})
 	}
