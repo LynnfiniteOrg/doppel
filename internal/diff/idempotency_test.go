@@ -605,6 +605,33 @@ func TestKeysOnlyEverAddDifferences(t *testing.T) {
 	}
 }
 
+func TestKeysDoNotCountInWhichControlCallIsTheSame(t *testing.T) {
+	numbered := func(name string, n, from int) *Side {
+		s := paidWithKeys(name, record.KeySent, record.KeyNotSent)
+		request := map[string]any{}
+		for i := range n {
+			request[fmt.Sprintf("n%d", i)] = from + i
+		}
+		s.Calls[1].Request, s.Calls[1].Response = request, nil
+		return s
+	}
+	const most = 14
+	learned := 0
+	for n := 1; n <= most; n++ {
+		a, b, c := numbered("a", n, 0), numbered("b", n, 100), numbered("c", n, 200)
+		with, without := Compare(a, b, c), Compare(fromBeforeKeys(a), fromBeforeKeys(b), fromBeforeKeys(c))
+		if !slices.Equal(with.Noise, without.Noise) || !slices.Equal(with.Warnings, without.Warnings) || with.Equal != without.Equal {
+			t.Fatalf("%d numbers: noise %v and equal %v, without keys %v and %v", n, with.Noise, with.Equal, without.Noise, without.Equal)
+		}
+		if len(with.Noise) > 0 {
+			learned++
+		}
+	}
+	if learned == 0 || learned == most {
+		t.Fatalf("noise was learned from %d of %d calls: none of them is on the border of being the same call", learned, most)
+	}
+}
+
 func TestRemovedCallStatesItsKeyWhereNoiseIsMasked(t *testing.T) {
 	const yes, no = record.KeySent, record.KeyNotSent
 	side := func(name, key, description string) *Side {
