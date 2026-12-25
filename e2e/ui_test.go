@@ -225,6 +225,32 @@ func TestUIEndToEnd(t *testing.T) {
 			t.Fatalf("Copy Markdown must hide logins: %d %v", code, copied)
 		}
 	}
+	e := &env{t: t, b: backends[0], app: dir, store: filepath.Join(t.TempDir(), "store")}
+	e.snapshot("base")
+	noRefund := appCopy(t, "src/server.ts", `await stripe.refunds.create({ payment_intent: String(booking.payment_intent_id) });`, "")
+	kept, refunded := e.run(e.fork("base", "kept").Name, noRefund).Fork, e.run(e.fork("base", "refunded").Name, dir).Fork
+	accept := func(name, a, b, change string) string {
+		report, code := e.doppel("diff", a, b)
+		if code != 1 {
+			t.Fatalf("diff %s %s: exit %d %s", a, b, code, report)
+		}
+		code, made := uiRequest(t, client, http.MethodPost, baseURL+"/api/expectations/rules", token, map[string]any{"report": json.RawMessage(report)})
+		raw, _ := made["raw"].(string)
+		if code != http.StatusOK || strings.Count(raw, `"change": "`+change) != 3 || !strings.Contains(raw, `"section": "emails"`) {
+			t.Fatalf("make rules from what is %s: %d %v", change, code, made)
+		}
+		if code, saved := uiRequest(t, client, http.MethodPut, baseURL+"/api/expectations/file", token, map[string]any{"path": name, "raw": raw}); code != http.StatusOK {
+			t.Fatalf("save rules for what is %s: %d %v", change, code, saved)
+		}
+		return filepath.Join(dir, name)
+	}
+	gone := accept("gone.json", refunded, kept, "only_in_a")
+	e.ok(nil, "diff", refunded, kept, "--expect", gone)
+	e.check(0, "--code", noRefund, "--expect", gone)
+	e.ok(nil, "diff", kept, refunded, "--expect", accept("new.json", kept, refunded, "only_in_b"))
+	if _, code := e.doppel("diff", kept, refunded, "--expect", gone); code != 1 {
+		t.Fatalf("rules for what is gone must not accept what is new: exit %d", code)
+	}
 
 	stopStart := time.Now()
 	p.Stop(3 * time.Second)
