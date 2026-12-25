@@ -24,7 +24,7 @@ func Synthesize(schema any, clock time.Time) (any, error) {
 
 func synthesize(schema any, clock time.Time, b *budget) (v any, err error) {
 	defer guard(&err)
-	s := &synth{budget: b, root: schema, clock: clock.UTC(), nodes: map[uintptr]*node{}, place: place{above: map[uintptr]int{}}}
+	s := &synth{budget: b, root: schema, clock: clock.UTC(), nodes: map[liveSchema]*node{}, place: place{above: map[liveSchema]int{}}}
 	v, err = s.value(schema, "", 0, 0)
 	if err != nil {
 		return nil, err
@@ -55,7 +55,7 @@ type synth struct {
 	place
 	root  any
 	clock time.Time
-	nodes map[uintptr]*node
+	nodes map[liveSchema]*node
 }
 
 const maxDepth = 32
