@@ -11,6 +11,7 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"reflect"
 	"strings"
 	"testing"
 	"time"
@@ -370,6 +371,207 @@ func TestAcceptedChangeKeepsItsIdempotencyKeyWhereTheControlHasNone(t *testing.T
 		data := h.expect(t, http.StatusOK, http.MethodPost, "/api/expectations/evaluate", map[string]any{"raw": raw, "report": c.report}).data
 		if ev, _ := data["evaluation"].(map[string]any); data["valid"] != true || ev["as_expected"] != c.want {
 			t.Fatalf("want as expected %v: %v\nrules: %v", c.want, data, raw)
+		}
+	}
+}
+
+func TestAcceptedOneSidedCallKeepsItsIdempotencyKey(t *testing.T) {
+	const yes, no = record.KeySent, record.KeyNotSent
+	h := setupTestUI(t)
+	defer h.close(t)
+	side := func(name string, keys ...string) *diff.Side {
+		s := &diff.Side{Name: name}
+		for i, key := range keys {
+			s.Calls = append(s.Calls, record.Call{Seq: i + 1, Service: "stripe", Kind: record.Request, Method: "POST", Path: "/v1/payment_intents", Status: 200,
+				Request: map[string]any{"amount": fmt.Sprint(100 * (i + 1))}, Response: map[string]any{"object": "x"}, IdempotencyKey: key})
+		}
+		return s
+	}
+	for name, c := range map[string]struct {
+		fewer, more, lost []string
+	}{
+		"to a new resource":        {nil, []string{yes}, []string{no}},
+		"beside a call with a key": {[]string{yes}, []string{yes, yes}, []string{yes, no}},
+		"beside a call without":    {[]string{no}, []string{no, yes}, []string{no, no}},
+	} {
+		for _, control := range []*diff.Side{nil, side("c", c.fewer...)} {
+			added := func(keys []string) map[string]any {
+				return map[string]any{"report": diff.Compare(side("a", c.fewer...), side("b", keys...), control)}
+			}
+			_, raw := h.acceptAll(t, added(c.more), 1)
+			if !h.accepts(t, raw, added(c.more)) || h.accepts(t, raw, added(c.lost)) {
+				t.Fatalf("a new call %s, control %v: it should be accepted with its key and not without: %v", name, control != nil, raw)
+			}
+		}
+		removed := func(keys []string) map[string]any {
+			return map[string]any{"report": diff.Compare(side("a", keys...), side("b", c.fewer...), nil)}
+		}
+		_, raw := h.acceptAll(t, removed(c.more), 1)
+		if !h.accepts(t, raw, removed(c.more)) || h.accepts(t, raw, removed(c.lost)) {
+			t.Fatalf("a removed call %s: it should be accepted with its key and not without: %v", name, raw)
+		}
+	}
+}
+
+func TestDashboardAcceptsOneSidedDifferences(t *testing.T) {
+	h := setupTestUI(t)
+	defer h.close(t)
+	full := &diff.Side{Name: "full", Calls: []record.Call{
+		{Seq: 1, Service: "stripe", Kind: record.Request, Method: "POST", Path: "/v1/customers", Status: 200},
+		{Seq: 2, Service: "blocked", Kind: record.Request, Method: "GET", Host: "api.example.com", Path: "/rates"},
+	}}
+	empty := &diff.Side{Name: "empty"}
+	for name, c := range map[string]struct {
+		report  *diff.Report
+		missing string
+	}{"only in the branch": {diff.Compare(empty, full, nil), "a"}, "only in base": {diff.Compare(full, empty, nil), "b"}} {
+		for i, body := range []map[string]any{
+			{"report": c.report},
+			{"report": c.report, "section": "calls", "index": 0},
+			{"report": c.report, "section": "blocked", "index": 0},
+		} {
+			made := h.expect(t, http.StatusOK, http.MethodPost, "/api/expectations/rules", body).data
+			rules, _ := made["rules"].([]any)
+			if want := []int{2, 1, 1}[i]; len(rules) != want {
+				t.Fatalf("%s, %v: %d rules, want %d", name, body["section"], len(rules), want)
+			}
+			for _, rule := range rules {
+				match := rule.(map[string]any)["match"].(map[string]any)
+				if side, ok := match[c.missing]; !ok || side != nil {
+					t.Fatalf("%s: side %s should be null: %v", name, c.missing, match)
+				}
+			}
+			h.expect(t, http.StatusOK, http.MethodPut, "/api/expectations/file", map[string]any{"path": fmt.Sprintf("%s-%d.json", c.missing, i), "raw": made["raw"]})
+			data := h.expect(t, http.StatusOK, http.MethodPost, "/api/expectations/evaluate", map[string]any{"raw": made["raw"], "report": c.report}).data
+			if ev, _ := data["evaluation"].(map[string]any); data["valid"] != true || ev["as_expected"] != (i == 0) {
+				t.Fatalf("%s, %v: %v", name, body["section"], data)
+			}
+		}
+	}
+}
+
+func oneSidedReports(t *testing.T) map[string]*diff.Report {
+	t.Helper()
+	full := &diff.Side{Name: "full", Calls: []record.Call{
+		{Seq: 1, Service: "stripe", Kind: record.Request, Method: "POST", Path: "/v1/customers", Status: 200, Request: map[string]any{"email": "a@example.com"}, Response: map[string]any{"object": "customer"}},
+		{Seq: 2, Service: "blocked", Kind: record.Request, Method: "GET", Host: "api.example.com", Path: "/rates", Query: map[string]any{"base": "usd"}},
+		{Seq: 3, Service: "app", Kind: record.Response, Method: "POST", Path: "/bookings", Status: 201, Request: map[string]any{"slot": "s1"}, Response: map[string]any{"ok": true}},
+		{Seq: 4, Service: "sms", Kind: record.Request, Method: "POST", Path: "/2010-04-01/Accounts/AC1/Messages.json", Status: 201,
+			Request: map[string]any{"To": "+12025550142", "From": "+15005550006", "Body": "Booked"}, Response: map[string]any{"sid": "SM1", "status": "queued"}},
+		{Seq: 5, Service: "webhooks", Kind: record.Request, Method: "POST", Path: "/hooks/paid", Status: 200, Request: map[string]any{"url": "https://partner.example.com/paid", "event": "paid", "body": map[string]any{"type": "paid"}}, Response: map[string]any{"ok": true}},
+	}}
+	empty := &diff.Side{Name: "empty"}
+	reports := map[string]*diff.Report{"only_in_b": diff.Compare(empty, full, nil), "only_in_a": diff.Compare(full, empty, nil)}
+	for change, r := range reports {
+		if len(r.Calls) != 1 || len(r.Blocked) != 1 || len(r.Responses) != 1 || len(r.SMS) != 1 || len(r.Extra["webhooks"]) != 1 {
+			t.Fatalf("%s: every kind of list should have one: %+v", change, r)
+		}
+	}
+	return reports
+}
+
+func (h *testUIHandle) acceptAll(t *testing.T, target map[string]any, want int) ([]any, any) {
+	t.Helper()
+	made := h.expect(t, http.StatusOK, http.MethodPost, "/api/expectations/rules", target).data
+	rules, _ := made["rules"].([]any)
+	if len(rules) != want {
+		t.Fatalf("%d rules, want %d: %v", len(rules), want, rules)
+	}
+	h.expect(t, http.StatusOK, http.MethodPut, "/api/expectations/file", map[string]any{"path": fmt.Sprintf("rules-%d.json", time.Now().UnixNano()), "raw": made["raw"]})
+	return rules, made["raw"]
+}
+
+func (h *testUIHandle) accepts(t *testing.T, raw any, target map[string]any) bool {
+	t.Helper()
+	data := h.expect(t, http.StatusOK, http.MethodPost, "/api/expectations/evaluate", map[string]any{"raw": raw, "report": target["report"], "check": target["check"]}).data
+	ev, _ := data["evaluation"].(map[string]any)
+	if data["valid"] != true || ev == nil {
+		t.Fatalf("the rules can't be read: %v", data)
+	}
+	return ev["as_expected"] == true
+}
+
+func TestDashboardRulesKeepAllThatOneVersionDid(t *testing.T) {
+	h := setupTestUI(t)
+	defer h.close(t)
+	reports := oneSidedReports(t)
+	for change, report := range reports {
+		present, missing := "a", "b"
+		if change == "only_in_b" {
+			present, missing = "b", "a"
+		}
+		b, err := json.Marshal(report)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var listed map[string]any
+		if err := json.Unmarshal(b, &listed); err != nil {
+			t.Fatal(err)
+		}
+		target := map[string]any{"report": report}
+		rules, raw := h.acceptAll(t, target, 5)
+		seen := map[string]bool{}
+		for _, item := range rules {
+			rule := item.(map[string]any)
+			section := rule["section"].(string)
+			seen[section] = true
+			want, wantErr := json.Marshal(listed[section].([]any)[0].(map[string]any)[present])
+			match := rule["match"].(map[string]any)
+			got, gotErr := json.Marshal(match[present])
+			if wantErr != nil || gotErr != nil {
+				t.Fatal(wantErr, gotErr)
+			}
+			if side, ok := match[missing]; !ok || side != nil || match["change"] != change || string(got) != string(want) {
+				t.Errorf("%s, %s: %v\nthe side that is there should be\n%s", section, change, match, want)
+			}
+		}
+		if len(seen) != 5 || !h.accepts(t, raw, target) {
+			t.Errorf("%s: rules for %v don't accept what they were made from", change, seen)
+		}
+		for other, r := range reports {
+			if other != change && h.accepts(t, raw, map[string]any{"report": r}) {
+				t.Errorf("rules for %s accept %s", change, other)
+			}
+		}
+	}
+}
+
+func TestDashboardAcceptsOneSidedDifferencesOfACheck(t *testing.T) {
+	h := setupTestUI(t)
+	defer h.close(t)
+	ok, reports := &engine.RunResult{OK: true}, oneSidedReports(t)
+	single := func(change string) map[string]any {
+		return map[string]any{"check": &engine.CheckResult{Changed: true, Base: ok, Branch: ok, Diff: reports[change]}}
+	}
+	scenarios := func(first, second string) map[string]any {
+		return map[string]any{"check": &engine.CheckResult{Changed: true, Scenarios: []engine.ScenarioCheckResult{
+			{Name: "book", Changed: true, Base: ok, Branch: ok, Diff: reports[first]},
+			{Name: "cancel", Changed: true, Base: ok, Branch: ok, Diff: reports[second]},
+		}}}
+	}
+	for _, c := range []struct {
+		name         string
+		made, others map[string]any
+		perScenario  map[any]int
+	}{
+		{"a check of one scenario, new", single("only_in_b"), single("only_in_a"), map[any]int{nil: 5}},
+		{"a check of one scenario, gone", single("only_in_a"), single("only_in_b"), map[any]int{nil: 5}},
+		{"a check of two scenarios", scenarios("only_in_a", "only_in_b"), scenarios("only_in_b", "only_in_a"), map[any]int{"book": 5, "cancel": 5}},
+	} {
+		total := 0
+		for _, n := range c.perScenario {
+			total += n
+		}
+		rules, raw := h.acceptAll(t, c.made, total)
+		got := map[any]int{}
+		for _, rule := range rules {
+			got[rule.(map[string]any)["scenario"]]++
+		}
+		if !reflect.DeepEqual(got, c.perScenario) {
+			t.Errorf("%s: rules by scenario %v, want %v", c.name, got, c.perScenario)
+		}
+		if !h.accepts(t, raw, c.made) || h.accepts(t, raw, c.others) {
+			t.Errorf("%s: its rules must accept it, and not the same the other way round", c.name)
 		}
 	}
 }
