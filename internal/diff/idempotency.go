@@ -66,7 +66,7 @@ func comparableKeys(a, b, control []record.Call) (sides [3][]record.Call, known 
 			if !c.TakesIdempotencyKey() || !compared.unknown(resourceWithoutIDs(c)) {
 				continue
 			}
-			request := change + requestKey(c.Method, c.Path, c.Query, c.Request, c.Headers)
+			request := change + requestIdentity(c.Method, c.Path, c.Query, c.Request, c.Headers)
 			if key, seen := known.own[request]; seen && key != c.IdempotencyKey {
 				known.own[request] = ""
 			} else {
@@ -89,7 +89,7 @@ func comparableKeys(a, b, control []record.Call) (sides [3][]record.Call, known 
 	return sides, known
 }
 
-func requestKey(method, path, query, request, headers any) string {
+func requestIdentity(method, path, query, request, headers any) string {
 	return canonical([]any{method, path, query, request, headers})
 }
 
@@ -118,7 +118,7 @@ func (known knownKeys) stateOnUnpaired(items []ItemDiff) {
 		}
 		key := known.shared[resourceWithoutIDs(c)]
 		if key == "" {
-			key = known.own[change+requestKey(c.Method, c.Path, item["query"], item["request"], item["headers"])]
+			key = known.own[change+requestIdentity(c.Method, c.Path, item["query"], item["request"], item["headers"])]
 		}
 		if key == "" {
 			return v
