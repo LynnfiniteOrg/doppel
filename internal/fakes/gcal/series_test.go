@@ -3,7 +3,9 @@ package gcal
 import (
 	"fmt"
 	"net/url"
+	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -270,9 +272,150 @@ func TestFilesOfACancelledSeries(t *testing.T) {
 			g.close()
 			want := "3 true"
 			if name == "DELETE" {
-				want = "2 false"
+				want = "3 false"
 			}
 			same(t, "files after restoring the series", files(), want)
+		})
+	}
+}
+
+func TestFilesOfCancelledMeetings(t *testing.T) {
+	const moved, second = "meet1_20260112T100000Z", "meet1_20260119T100000Z"
+	calendar := "gcal://" + googleauth.ClientEmail(project)
+	entry := func(id string) string {
+		series, start, _ := strings.Cut(id, "_")
+		return series + "/cancelled/" + start
+	}
+	byDelete := func(id string) func(*rig) { return func(g *rig) { g.cancel(id) } }
+	byStatus := func(id string) func(*rig) {
+		return func(g *rig) { g.patch(id, `{"status":"cancelled"}`) }
+	}
+	restore := func(id string) func(*rig) {
+		return func(g *rig) { g.patch(id, `{"status":"confirmed"}`) }
+	}
+	move := func(g *rig) { g.patch(moved, timed("2026-01-14T10:00:00Z", "2026-01-14T11:00:00Z")) }
+	send := func(method, id, body string) func(*rig) {
+		return func(g *rig) {
+			if status, out := g.do(method, cal+"/events/"+id, body, nil); status != 200 {
+				g.t.Errorf("%s %s: %d %v", method, id, status, out)
+			}
+		}
+	}
+	change := func(body string) func(*rig) { return send("PATCH", "meet1", body) }
+	reportOf := func(t *testing.T, series string, steps ...func(*rig)) (string, map[string]string) {
+		dir := t.TempDir()
+		g := newRig(t, dir)
+		g.insert(series)
+		for _, step := range steps {
+			step(g)
+		}
+		g.close()
+		got, err := Calendars(filepath.Join(dir, "gcal"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		var names []string
+		text := map[string]string{}
+		for name, f := range got {
+			b, err := os.ReadFile(f.Blob)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if name = strings.TrimPrefix(name, calendar+"/"); name != calendar && name != "meet1" {
+				names = append(names, name)
+				text[name] = show(f.Metadata) + "\n" + string(b)
+			}
+		}
+		slices.Sort(names)
+		return strings.Join(names, ", "), text
+	}
+	report := func(t *testing.T, steps ...func(*rig)) (string, map[string]string) {
+		return reportOf(t, weekly, steps...)
+	}
+	for _, tc := range []struct {
+		name  string
+		steps []func(*rig)
+		want  string
+	}{
+		{"DELETE", []func(*rig){byDelete(second)}, entry(second)},
+		{"PATCH", []func(*rig){byStatus(second)}, entry(second)},
+		{"moved, then cancelled", []func(*rig){move, byDelete(moved)}, entry(moved)},
+		{"brought back", []func(*rig){byDelete(second), restore(second)}, second},
+		{"beside a moved one", []func(*rig){move, byDelete(second)}, entry(second) + ", " + moved},
+		{"with the series deleted", []func(*rig){byDelete(second), byDelete("meet1")}, ""},
+		{"with the series cancelled", []func(*rig){byStatus(second), byStatus("meet1")}, ""},
+		{"on a day the series no longer has", []func(*rig){byDelete(second), change(`{"recurrence":["RRULE:FREQ=WEEKLY;COUNT=1"]}`)}, entry(second)},
+		{"at a time the series no longer has", []func(*rig){byDelete(second), change(timed("2026-01-12T11:00:00Z", "2026-01-12T12:00:00Z"))}, entry(second)},
+		{"on a day the series leaves out", []func(*rig){byDelete(second), change(`{"recurrence":["RRULE:FREQ=WEEKLY;COUNT=4","EXDATE:20260119T100000Z"]}`)}, entry(second)},
+		{"in a series that no longer repeats", []func(*rig){byDelete(second), change(`{"recurrence":[]}`)}, entry(second)},
+		{"in a series moved and moved back", []func(*rig){byDelete(second), change(timed("2026-01-12T11:00:00Z", "2026-01-12T12:00:00Z")), change(timed("2026-01-12T10:00:00Z", "2026-01-12T11:00:00Z"))}, entry(second)},
+		{"in a series that becomes all-day", []func(*rig){byDelete(second), change(`{"start":{"date":"2026-01-12"},"end":{"date":"2026-01-13"}}`)}, entry(second)},
+		{"in a longer series", []func(*rig){byDelete(second), change(`{"recurrence":["RRULE:FREQ=WEEKLY;COUNT=9"]}`)}, entry(second)},
+		{"several", []func(*rig){byDelete(second), move, byDelete(moved)}, entry(moved) + ", " + entry(second)},
+		{"an event of its own", []func(*rig){func(g *rig) {
+			g.cancel(g.insert(`{"summary":"x","start":{"date":"2026-01-20"},"end":{"date":"2026-01-21"}}`)["id"].(string))
+		}}, ""},
+	} {
+		got, _ := report(t, tc.steps...)
+		same(t, tc.name, got, tc.want)
+	}
+	_, text := report(t, byDelete(second), change(`{"summary":"z"}`), change(timed("2026-01-12T11:00:00Z", "2026-01-12T12:00:00Z")))
+	same(t, "a day the series no longer has", strings.SplitN(text[entry(second)], "\n", 2)[0], `{"kind":"event","original_start":"2026-01-19T10:00:00Z","status":"cancelled","summary":"z"}`)
+	const endless = "meet1_20310113T100000Z"
+	got, _ := report(t, change(`{"recurrence":["RRULE:FREQ=WEEKLY"]}`), byDelete(endless))
+	same(t, "years ahead in an endless series", got, entry(endless))
+	same(t, "the path", got, "meet1/cancelled/20310113T100000Z")
+	_, text = report(t, byDelete(second))
+	same(t, "what it says", text[entry(second)], `{"kind":"event","original_start":"2026-01-19T10:00:00Z","status":"cancelled","summary":"w"}
+{
+  "id": "`+second+`",
+  "originalStartTime": {
+    "dateTime": "2026-01-19T10:00:00Z",
+    "timeZone": "UTC"
+  },
+  "recurringEventId": "meet1",
+  "status": "cancelled",
+  "summary": "w"
+}
+`)
+	_, text = report(t, move, byDelete(moved))
+	if got := text[entry(moved)]; !strings.Contains(got, `"original_start":"2026-01-12T10:00:00Z"`) || strings.Contains(got, "2026-01-14") {
+		t.Errorf("a moved meeting is named by its original start: %s", got)
+	}
+	_, text = reportOf(t, `{"id":"allda1","summary":"d","start":{"date":"2026-01-12"},"end":{"date":"2026-01-13"},"recurrence":["RRULE:FREQ=DAILY;COUNT=3"]}`, byDelete("allda1_20260113"))
+	same(t, "an all-day meeting", strings.Join(strings.Fields(text["allda1/cancelled/20260113"]), ""),
+		`{"kind":"event","original_start":"2026-01-13","status":"cancelled","summary":"d"}{"id":"allda1_20260113","originalStartTime":{"date":"2026-01-13"},"recurringEventId":"allda1","status":"cancelled","summary":"d"}`)
+
+	const winter, summer = "paris1_20260323T090000Z", "paris1_20260330T080000Z"
+	_, text = reportOf(t, `{"id":"paris1","summary":"p","start":{"dateTime":"2026-03-16T10:00:00","timeZone":"Europe/Paris"},"end":{"dateTime":"2026-03-16T11:00:00","timeZone":"Europe/Paris"},"recurrence":["RRULE:FREQ=WEEKLY;COUNT=4"]}`, byDelete(winter), byDelete(summer))
+	for id, start := range map[string]string{winter: "2026-03-23T10:00:00+01:00", summer: "2026-03-30T10:00:00+02:00"} {
+		if got := text[entry(id)]; !strings.Contains(got, `"original_start":"`+start+`"`) || !strings.Contains(got, `"dateTime": "`+start+`"`) || !strings.Contains(got, `"timeZone": "Europe/Paris"`) {
+			t.Errorf("%s starts at %s in Paris: %s", id, start, got)
+		}
+	}
+
+	byPut := send("PUT", second, strings.Replace(timed("2026-01-19T10:00:00Z", "2026-01-19T11:00:00Z"), "{", `{"status":"cancelled",`, 1))
+	for name, others := range map[string][]func(*rig){
+		"the series' title":       {change(`{"summary":"z"}`)},
+		"the series' lost title":  {change(`{"summary":null}`)},
+		"the series' zone":        {change(`{"start":{"dateTime":"2026-01-12T11:00:00","timeZone":"Europe/Paris"},"end":{"dateTime":"2026-01-12T12:00:00","timeZone":"Europe/Paris"}}`)},
+		"the series' length":      {change(timed("2026-01-12T10:00:00Z", "2026-01-12T12:00:00Z"))},
+		"the series' other text":  {change(`{"description":"d","location":"l"}`)},
+		"the meeting's title":     {send("PATCH", second, `{"summary":"z"}`)},
+		"the meeting's new start": {send("PATCH", second, timed("2026-01-21T10:00:00Z", "2026-01-21T11:00:00Z"))},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			_, want := report(t, append(slices.Clone(others), byDelete(second))...)
+			if want[entry(second)] == "" {
+				t.Fatal("no entry")
+			}
+			for how, stop := range map[string]func(*rig){"DELETE": byDelete(second), "PATCH": byStatus(second), "PUT": byPut} {
+				_, first := report(t, append([]func(*rig){stop}, others...)...)
+				same(t, how+" first", show(first), show(want))
+				_, last := report(t, append(slices.Clone(others), stop)...)
+				same(t, how+" last", show(last), show(want))
+			}
 		})
 	}
 }

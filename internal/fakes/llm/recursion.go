@@ -3,25 +3,32 @@ package llm
 import (
 	"reflect"
 	"slices"
+	"unsafe"
 )
 
 type place struct {
-	above map[uintptr]int
-	here  []uintptr
+	nested bool
+	above  map[liveSchema]int
+	here   []liveSchema
 }
 
-func identity(sc map[string]any) uintptr { return reflect.ValueOf(sc).Pointer() }
+type liveSchema unsafe.Pointer
+
+func identity(sc map[string]any) liveSchema { return liveSchema(reflect.ValueOf(sc).UnsafePointer()) }
 
 func (s *synth) inside(schema any, name string, variant, depth int) (any, error) {
 	outer := s.here
 	s.work(1 + len(outer))
+	s.nested = s.nested || len(outer) > 0
 	for _, id := range outer {
 		s.above[id]++
 	}
 	s.here = nil
 	v, err := s.value(schema, name, variant, depth)
 	for _, id := range outer {
-		s.above[id]--
+		if s.above[id]--; s.above[id] == 0 {
+			delete(s.above, id)
+		}
 	}
 	s.here = outer
 	return v, err
@@ -110,7 +117,7 @@ func (s *synth) order(options [][]any) []int {
 	for i := range out {
 		out[i] = i
 	}
-	if len(s.above) == 0 || len(options) < 2 {
+	if !s.nested || len(options) < 2 {
 		return out
 	}
 	back := make([]bool, len(options))
@@ -131,7 +138,7 @@ func (s *synth) order(options [][]any) []int {
 }
 
 func (s *synth) leadsBack(option []any) bool {
-	visited := map[uintptr]bool{}
+	visited := map[liveSchema]bool{}
 	queue := slices.Clone(option)
 	for len(queue) > 0 {
 		s.work(1)
