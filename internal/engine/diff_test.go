@@ -21,7 +21,7 @@ func ranFork(t *testing.T, p *Project, snapshot, name string) {
 	if err := os.MkdirAll(dir, 0o755); err != nil {
 		t.Fatal(err)
 	}
-	if err := writeJSON(filepath.Join(dir, "run.json"), RunResult{Fork: name, Run: 1, OK: true, StartedAt: time.Now().UTC()}); err != nil {
+	if err := writeJSON(filepath.Join(dir, "run.json"), RunResult{Fork: name, Run: 1, OK: true, Calls: map[string]int{}, StartedAt: time.Now().UTC()}); err != nil {
 		t.Fatal(err)
 	}
 }
@@ -78,16 +78,16 @@ func TestComparisonHoldsItsLocks(t *testing.T) {
 }
 
 func TestCallsFromSeparateRunsNeverOverlap(t *testing.T) {
-	var dirs []string
+	var runs []savedRun
 	for range 2 {
 		dir := t.TempDir()
 		line := `{"service":"app","kind":"response","method":"GET","path":"/","status":200,"span":{"start":1,"finish":4}}` + "\n"
 		if err := os.WriteFile(filepath.Join(dir, "calls.jsonl"), []byte(line), 0o644); err != nil {
 			t.Fatal(err)
 		}
-		dirs = append(dirs, dir)
+		runs = append(runs, savedRun{dir, map[string]int{"app": 1}})
 	}
-	calls, err := readCalls(dirs)
+	calls, err := readCalls("a", runs)
 	if err != nil || len(calls) != 2 || calls[0].Span.Start != 1 || calls[1].Span.Start <= calls[0].Span.Finish {
 		t.Fatalf("the second run must start after the first finished: %+v, %v", calls, err)
 	}

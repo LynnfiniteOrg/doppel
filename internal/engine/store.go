@@ -221,8 +221,8 @@ func (p *Project) loadFork(name, canon string) (*ForkMeta, error) {
 	if err != nil {
 		return nil, err
 	}
-	done, failed, _, _ := p.completedRuns(canon)
-	m.Runs, m.FailedRuns = len(done), len(failed)
+	runs, _ := p.savedRuns(canon)
+	m.Runs, m.FailedRuns = len(runs.done), runs.failed
 	return m, nil
 }
 
@@ -260,23 +260,94 @@ func (p *Project) runDirs(fork string) ([]string, error) {
 	return dirs, nil
 }
 
-func (p *Project) completedRuns(fork string) (done, failed []string, died int, err error) {
+type savedRun struct {
+	dir   string
+	calls map[string]int
+}
+
+type savedRuns struct {
+	done       []savedRun
+	failed     int
+	died       int
+	unreadable error
+}
+
+func (p *Project) savedRuns(fork string) (runs savedRuns, err error) {
 	dirs, err := p.runDirs(fork)
 	if err != nil {
-		return nil, nil, 0, err
+		return runs, err
 	}
 	for _, dir := range dirs {
-		var r RunResult
-		if err := readJSON(filepath.Join(dir, "run.json"), &r); err != nil || r.Error != "" {
-			failed = append(failed, dir)
-		} else {
-			done = append(done, dir)
-			if r.AppExited {
-				died++
-			}
+		r, err := readRun(dir)
+		if err != nil && runs.unreadable == nil {
+			runs.unreadable = unreadableRun(fork, dir, err)
+		}
+		if err != nil || r.Error != "" {
+			runs.failed++
+			continue
+		}
+		runs.done = append(runs.done, savedRun{dir, r.Calls})
+		if r.AppExited {
+			runs.died++
 		}
 	}
-	return done, failed, died, nil
+	return runs, nil
+}
+
+func readRun(dir string) (*RunResult, error) {
+	report, err := os.ReadFile(filepath.Join(dir, "run.json"))
+	if errors.Is(err, os.ErrNotExist) {
+		return nil, errors.New("run.json is missing")
+	}
+	if err != nil {
+		return nil, err
+	}
+	var saved struct {
+		RunResult
+		OK    *bool           `json:"ok"`
+		Calls map[string]*int `json:"calls"`
+	}
+	damaged := errors.New("run.json is damaged")
+	if json.Unmarshal(report, &saved) != nil || saved.OK == nil || saved.StartedAt.IsZero() || saved.Calls == nil {
+		return nil, damaged
+	}
+	number, err := strconv.Atoi(filepath.Base(dir))
+	if fork := filepath.Base(filepath.Dir(filepath.Dir(dir))); err != nil || saved.Run != number || forkKey(saved.Fork) != forkKey(fork) {
+		return nil, errors.New("run.json belongs to another run")
+	}
+	saved.RunResult.OK, saved.RunResult.Calls = *saved.OK, make(map[string]int, len(saved.Calls))
+	for service, made := range saved.Calls {
+		if made == nil || *made < 0 {
+			return nil, damaged
+		}
+		saved.RunResult.Calls[service] = *made
+	}
+	return &saved.RunResult, nil
+}
+
+func unreadableRun(fork, dir string, why error) error {
+	return errorf(ErrRunUnreadable, "fork %s can't be compared, because its run %s can't be read: %v. Make a new fork, repeat the runs there and compare that one. If check made this fork, run check again.", fork, filepath.Base(dir), why)
+}
+
+func (p *Project) runsToCompare(f *ForkMeta, name string) (done []savedRun, warnings []string, err error) {
+	runs, err := p.savedRuns(f.Name)
+	if err != nil {
+		return nil, nil, err
+	}
+	f.Runs, f.FailedRuns = len(runs.done), runs.failed
+	if runs.unreadable != nil {
+		return nil, nil, runs.unreadable
+	}
+	if f.Runs == 0 {
+		return nil, nil, errorf(ErrForkNotRun, "fork %s has no completed run; run it first", name)
+	}
+	if runs.failed > 0 {
+		warnings = append(warnings, fmt.Sprintf("fork %s has %d failed runs: their calls are left out, but any database and file changes they made are included", name, runs.failed))
+	}
+	if runs.died > 0 {
+		warnings = append(warnings, fmt.Sprintf("fork %s: the app died during %d of its runs, so they may be incomplete", name, runs.died))
+	}
+	return runs.done, warnings, nil
 }
 
 type Listing struct {

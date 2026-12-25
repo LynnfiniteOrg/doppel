@@ -4,7 +4,6 @@ import (
 	"fmt"
 	"maps"
 	"net/http"
-	"path/filepath"
 	"regexp"
 	"strings"
 
@@ -249,14 +248,14 @@ func (p *Project) failedRunWarnings(forks ...string) []string {
 		if name == "" {
 			continue
 		}
-		done, _, _, err := p.completedRuns(name)
+		runs, err := p.savedRuns(name)
 		if err != nil {
 			continue
 		}
 		failed := 0
-		for _, dir := range done {
-			var r RunResult
-			if readJSON(filepath.Join(dir, "run.json"), &r) != nil {
+		for _, run := range runs.done {
+			r, err := readRun(run.dir)
+			if err != nil {
 				continue
 			}
 			if !r.OK && !r.AppExited {
@@ -267,7 +266,7 @@ func (p *Project) failedRunWarnings(forks ...string) []string {
 			}
 		}
 		if failed > 0 {
-			out = append(out, fmt.Sprintf("fork %s: the scenario failed in %d of its %d runs, so matching results may only mean both sides stopped early", name, failed, len(done)))
+			out = append(out, fmt.Sprintf("fork %s: the scenario failed in %d of its %d runs, so matching results may only mean both sides stopped early", name, failed, len(runs.done)))
 		}
 	}
 	return out

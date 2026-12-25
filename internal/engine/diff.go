@@ -175,7 +175,7 @@ func (p *Project) withForkReadCached(ctx context.Context, names []string, prepar
 		p.touchFork(name)
 	}
 	forks := make([]*ForkMeta, len(names))
-	runDirs := make([][]string, len(names))
+	runs := make([][]savedRun, len(names))
 	snaps := map[string]*SnapshotMeta{}
 	var warnings []string
 	snapshotLocks := map[string]bool{}
@@ -193,18 +193,12 @@ func (p *Project) withForkReadCached(ctx context.Context, names []string, prepar
 		if err != nil {
 			return err
 		}
-		done, failed, died, _ := p.completedRuns(f.Name)
-		f.Runs, f.FailedRuns = len(done), len(failed)
-		forks[i], runDirs[i] = f, done
-		if f.Runs == 0 {
-			return errorf(ErrForkNotRun, "fork %s has no completed run; run it first", name)
+		done, runWarnings, err := p.runsToCompare(f, name)
+		if err != nil {
+			return err
 		}
-		if f.FailedRuns > 0 {
-			warnings = append(warnings, fmt.Sprintf("fork %s has %d failed runs: their calls are left out, but any database and file changes they made are included", name, f.FailedRuns))
-		}
-		if died > 0 {
-			warnings = append(warnings, fmt.Sprintf("fork %s: the app died during %d of its runs, so they may be incomplete", name, died))
-		}
+		forks[i], runs[i] = f, done
+		warnings = append(warnings, runWarnings...)
 		if !snapshotLocks[f.Snapshot] {
 			unlock, err := p.lockSnapshot(ctx, f.Snapshot, false)
 			if err != nil {
@@ -296,7 +290,7 @@ func (p *Project) withForkReadCached(ctx context.Context, names []string, prepar
 		} else {
 			read(func() error {
 				var err error
-				side.Calls, err = readCalls(runDirs[i])
+				side.Calls, err = readCalls(f.Name, runs[i])
 				return err
 			})
 		}
@@ -464,16 +458,13 @@ func readFiles(dir string, build bool) (*files.Tree, error) {
 	return t, nil
 }
 
-func readCalls(dirs []string) ([]record.Call, error) {
+func readCalls(fork string, runs []savedRun) ([]record.Call, error) {
 	var all []record.Call
 	finish := 0
-	for _, dir := range dirs {
-		calls, err := record.Load(filepath.Join(dir, "calls.jsonl"))
-		if errors.Is(err, os.ErrNotExist) {
-			continue
-		}
+	for _, run := range runs {
+		calls, err := loadCalls(run)
 		if err != nil {
-			return nil, fmt.Errorf("%s: %w", dir, err)
+			return nil, unreadableRun(fork, run.dir, err)
 		}
 		earlier := finish
 		for _, c := range calls {
@@ -485,6 +476,37 @@ func readCalls(dirs []string) ([]record.Call, error) {
 		all = append(all, calls...)
 	}
 	return all, nil
+}
+
+func loadCalls(run savedRun) ([]record.Call, error) {
+	calls, err := record.Load(filepath.Join(run.dir, "calls.jsonl"))
+	missing := errors.Is(err, os.ErrNotExist)
+	if err != nil && !missing {
+		return nil, fmt.Errorf("calls.jsonl: %w", err)
+	}
+	if err := checkCallCounts(calls, run.calls); err != nil {
+		if missing {
+			err = errors.New("calls.jsonl is missing")
+		}
+		return nil, err
+	}
+	return calls, nil
+}
+
+func checkCallCounts(calls []record.Call, counted map[string]int) error {
+	found := map[string]int{}
+	for _, c := range calls {
+		if c.Service == "" {
+			return errors.New("calls.jsonl has a line that is not a call")
+		}
+		found[c.Service]++
+	}
+	for service, made := range counted {
+		if found[service] < made {
+			return errors.New("calls.jsonl has fewer calls than run.json counted")
+		}
+	}
+	return nil
 }
 
 func readTables(path string) ([]state.Table, []byte, error) {

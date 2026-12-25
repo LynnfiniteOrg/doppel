@@ -165,10 +165,9 @@ func (p *Project) compareWithReusedBaseBranch(ctx context.Context, cached *cache
 	if err != nil {
 		return nil, err
 	}
-	done, failed, died, _ := p.completedRuns(f.Name)
-	f.Runs, f.FailedRuns = len(done), len(failed)
-	if f.Runs == 0 {
-		return nil, errorf(ErrForkNotRun, "fork %s has no completed run; run it first", controlName)
+	done, runWarnings, err := p.runsToCompare(f, controlName)
+	if err != nil {
+		return nil, err
 	}
 
 	unlockSnap, err := p.lockSnapshot(ctx, f.Snapshot, false)
@@ -192,13 +191,7 @@ func (p *Project) compareWithReusedBaseBranch(ctx context.Context, cached *cache
 		return nil, errFallbackFullCompare
 	}
 
-	warnings := append([]string(nil), cached.warnings...)
-	if f.FailedRuns > 0 {
-		warnings = append(warnings, fmt.Sprintf("fork %s has %d failed runs: their calls are left out, but any database and file changes they made are included", controlName, f.FailedRuns))
-	}
-	if died > 0 {
-		warnings = append(warnings, fmt.Sprintf("fork %s: the app died during %d of its runs, so they may be incomplete", controlName, died))
-	}
+	warnings := append(append([]string(nil), cached.warnings...), runWarnings...)
 
 	if stale, _ := p.staleness(s.Inputs); stale != inputs.Fresh {
 		return nil, errFallbackFullCompare
@@ -235,7 +228,7 @@ func (p *Project) compareWithReusedBaseBranch(ctx context.Context, cached *cache
 	} else {
 		read(func() error {
 			var err error
-			controlSide.Calls, err = readCalls(done)
+			controlSide.Calls, err = readCalls(f.Name, done)
 			return err
 		})
 	}

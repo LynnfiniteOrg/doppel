@@ -24,6 +24,7 @@ const (
 	ErrForkBusy               ErrorCode = "fork_busy"
 	ErrForkFilesLeft          ErrorCode = "fork_files_left"
 	ErrForkNotRun             ErrorCode = "fork_not_run"
+	ErrRunUnreadable          ErrorCode = "run_unreadable"
 	ErrStateMismatch          ErrorCode = "state_mismatch"
 	ErrStateMissing           ErrorCode = "state_missing"
 	ErrScenarioRequired       ErrorCode = "scenario_required"

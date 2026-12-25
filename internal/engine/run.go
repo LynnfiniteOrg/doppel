@@ -544,6 +544,9 @@ func (p *Project) run(ctx context.Context, c *config.Config, snap SnapshotMeta, 
 		return fmt.Errorf("stop state: %w", stopErr)
 	}
 	calls, cerr := rec.Load()
+	if cerr == nil {
+		cerr = checkCallCounts(calls, res.Calls)
+	}
 	callsOK := cerr == nil
 	if cerr != nil {
 		res.Warnings = append(res.Warnings, "load calls for coverage: "+cerr.Error())
