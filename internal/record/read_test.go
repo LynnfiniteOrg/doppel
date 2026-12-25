@@ -174,9 +174,9 @@ func TestReadLimitsTheLengthOfALine(t *testing.T) {
 	if calls, err := Read(bytes.NewReader(line)); err != nil || len(calls) != 1 || !reflect.DeepEqual(calls[0].Request, call.Request) {
 		t.Fatalf("a 5 MiB line, as one pipelined Redis call can write: %d calls, %v", len(calls), err)
 	}
-	const twiceTheLimit = 128 << 20
-	calls, err := Read(io.MultiReader(bytes.NewReader(line), io.LimitReader(endlessLine{}, twiceTheLimit)))
+	const limit = 64 << 20
+	calls, err := Read(io.MultiReader(bytes.NewReader(line), io.LimitReader(endlessLine{}, limit)))
 	if !errors.Is(err, bufio.ErrTooLong) || len(calls) != 1 {
-		t.Fatalf("a line over 64 MiB: %d calls, %v, want the call before it and %v", len(calls), err, bufio.ErrTooLong)
+		t.Fatalf("64 MiB without a line end: %d calls, %v, want the call before it and %v", len(calls), err, bufio.ErrTooLong)
 	}
 }
