@@ -336,6 +336,7 @@ Set `"real_hosts": false` inside any fake's config to disable transparent routin
 - Clients that pin public keys or certificates.
 - Clients ignoring proxy/trust env vars (Go on macOS/Windows, Java `cacerts`, .NET, Windows Schannel `curl.exe`, Secure Transport). Configure those clients with the fake's `DOPPEL_FAKE_*_URL` env var instead.
 - Clients in native code, and programs other than Node, Python and Ruby, whose start command or loaded `.env` file sets [`NO_PROXY`](#outbound-calls).
+- Ruby apps that name a proxy of their own in code, such as in `Net::HTTP.new`, or that turn the proxy off there.
 - This is cooperation-based detection for local runs, not a security sandbox; use `runtime.image` for Linux network-namespace isolation.
 
 ## Inbound traffic and readiness

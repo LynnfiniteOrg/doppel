@@ -1044,9 +1044,9 @@ module DoppelShim
     end
 
     # Net::HTTP and most HTTP gems find doppel's outbound proxy in the
-    # environment, and pass it by for the hosts in NO_PROXY. A value from the
-    # app (its start command, or a .env file it loads) is replaced by doppel's,
-    # which child processes then inherit too.
+    # environment. NoProxyPatch decides which hosts may pass it by, whatever
+    # NO_PROXY the app sets and however it does so. EnvPatch keeps doppel's
+    # value in ENV for child processes and for gems that read it themselves.
     if !ENV["DOPPEL_OUTBOUND_PROXY"].to_s.empty?
       # Without ::1, which URI::Generic.use_proxy? reads as "1", so that every
       # host ending in .1 would pass the proxy by. Ruby goes directly to names
@@ -1054,73 +1054,49 @@ module DoppelShim
       # reach them.
       NO_PROXY = "localhost,127.0.0.1"
 
+      # URI::Generic#find_proxy and Net::HTTP both ask here.
+      module NoProxyPatch
+        def use_proxy?(hostname, addr, port, _no_proxy)
+          super(hostname, addr, port, NO_PROXY)
+        end
+      end
+
       def self.pin_no_proxy
         %w[NO_PROXY no_proxy].each do |key|
           ENV[key] = NO_PROXY if ENV[key] != NO_PROXY
         end
       end
 
-      # The value to store for key: doppel's in place of one of the app's. One
-      # that ENV refuses is left alone, so that the app gets Ruby's own error.
-      def self.own_no_proxy(key, value)
-        return value unless key.is_a?(String) && key.casecmp("no_proxy") == 0 && value.is_a?(String)
-        return value if !value.encoding.ascii_compatible? || value.include?("\0")
-
-        NO_PROXY
-      end
-
-      def self.own_no_proxy_in(vars)
-        hash = Hash.try_convert(vars)
-        return vars if hash.nil? || hash.all? { |key, value| own_no_proxy(key, value).equal?(value) }
-
-        hash = hash.dup
-        hash.each { |key, value| hash[key] = own_no_proxy(key, value) }
-      end
-
       module EnvPatch
-        def []=(key, value)
-          super(key, DoppelShim.own_no_proxy(key, value))
-          value
+        def []=(*)
+          super
         ensure
           DoppelShim.pin_no_proxy
         end
 
-        def store(key, value)
-          super(key, DoppelShim.own_no_proxy(key, value))
-          value
+        def store(*)
+          super
         ensure
           DoppelShim.pin_no_proxy
         end
 
-        def update(*vars)
-          DoppelShim.pin_no_proxy
-          if block_given?
-            # Both names are set, so the block decides about them. It gets the
-            # app's values, and only its result is replaced.
-            super(*vars) { |key, old, new| DoppelShim.own_no_proxy(key, yield(key, old, new)) }
-          else
-            super(*vars.map { |v| DoppelShim.own_no_proxy_in(v) })
-          end
+        def update(*)
+          super
         ensure
           DoppelShim.pin_no_proxy
         end
 
         # Ruby 2.6 has no ENV.merge!.
         if ENV.respond_to?(:merge!)
-          def merge!(*vars)
-            DoppelShim.pin_no_proxy
-            if block_given?
-              super(*vars) { |key, old, new| DoppelShim.own_no_proxy(key, yield(key, old, new)) }
-            else
-              super(*vars.map { |v| DoppelShim.own_no_proxy_in(v) })
-            end
+          def merge!(*)
+            super
           ensure
             DoppelShim.pin_no_proxy
           end
         end
 
-        def replace(vars)
-          super(DoppelShim.own_no_proxy_in(vars))
+        def replace(*)
+          super
         ensure
           DoppelShim.pin_no_proxy
         end
@@ -1431,6 +1407,10 @@ module DoppelShim
       return unless in_main_ractor?
 
       patch_servers if APP_RUNTIME
+      if defined?(NoProxyPatch) && !@use_proxy_patched && defined?(::URI::Generic)
+        @use_proxy_patched = true
+        ::URI::Generic.singleton_class.prepend(NoProxyPatch)
+      end
       if INITIAL_CLOCK_NS && !@date_patched && defined?(::Date)
         @date_patched = true
         ::Date.singleton_class.prepend(DatePatch)

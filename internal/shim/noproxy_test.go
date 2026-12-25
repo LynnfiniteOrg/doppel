@@ -363,24 +363,55 @@ func TestRubyBlocksACallDuringAnUpdate(t *testing.T) {
 		env = append(env, k+"="+v)
 	}
 	got := runRuby(t, ruby, "", `
+require "delegate"
+require "json"
 require "net/http"
-ENV["B"] = "1"
-vars = { "NO_PROXY" => ".vendor.test", "no_proxy" => ".vendor.test", "B" => "2" }
+out = {}
+get = lambda do |name|
+  host = "#{name}.vendor.test"
+  out[host + ":80"] = begin
+    Net::HTTP.get_response(URI("http://#{host}/")).code
+  rescue SocketError, SystemCallError => e
+    e.class.name
+  end
+end
+list = ".vendor.test"
+cases = {
+  "plain" => [{ "NO_PROXY" => list, "no_proxy" => list, "B" => "2" }],
+  "delegator" => [{ "NO_PROXY" => SimpleDelegator.new(list), "no_proxy" => SimpleDelegator.new(list), "B" => "2" }]
+}
+several = Gem::Version.new(RUBY_VERSION) >= Gem::Version.new("3.2")
+cases["deleted"] = [{ "NO_PROXY" => nil, "no_proxy" => nil }, { "no_proxy" => list, "B" => "2" }] if several
 methods = [:update]
 methods << :merge! if ENV.respond_to?(:merge!)
-methods.each do |m|
-  ENV.send(m, vars) do |key, _, new|
-    print Net::HTTP.get_response(URI("http://#{m.to_s.tr("!", "")}.vendor.test/")).code, " " if key == "B"
+methods.product(cases.to_a) do |m, (name, vars)|
+  ENV["B"] = "1"
+  ENV.send(m, *vars) do |key, _, new|
+    Thread.new { get.("#{name}-#{m.to_s.tr("!", "")}") }.join if key == "B"
     new
   end
 end
+direct = Net::HTTP.new("argument.vendor.test", 80, URI(ENV["http_proxy"]).host, URI(ENV["http_proxy"]).port, nil, nil, list)
+out["argument.vendor.test:80"] = direct.get("/").code rescue out["argument.vendor.test:80"] = $!.class.name
+own = ENV.to_h.merge("no_proxy" => list)
+out["find_proxy"] = URI("http://own.vendor.test/").find_proxy(own) ? "403" : "direct"
+puts JSON.generate(out)
 `, env...)
-	want := map[string]int{"update.vendor.test:80": 1}
-	if strings.Count(got, "403") == 2 {
-		want["merge.vendor.test:80"] = 1
+	var codes map[string]string
+	if err := json.Unmarshal([]byte(got), &codes); err != nil || len(codes) < 4 {
+		t.Fatalf("bad output: %s", got)
 	}
-	if !strings.HasPrefix(got, "403") || !maps.Equal(p.Calls(), want) {
-		t.Errorf("got %s, blocked %v", got, p.Calls())
+	want := map[string]int{}
+	for host, code := range codes {
+		if code != "403" {
+			t.Errorf("%s: %s, want doppel's 403", host, code)
+		}
+		if host != "find_proxy" {
+			want[host] = 1
+		}
+	}
+	if calls := p.Calls(); !maps.Equal(calls, want) {
+		t.Errorf("blocked calls %v, want %v", calls, want)
 	}
 }
 
